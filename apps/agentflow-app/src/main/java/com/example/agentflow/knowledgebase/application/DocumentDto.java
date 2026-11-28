@@ -30,7 +30,9 @@ public record DocumentDto(UUID documentId, UUID knowledgeBaseId, DocumentUploadS
 
   /**
    * @return the current lifecycle state (the upload returns {@link DocumentUploadStatus#UPLOADED};
-   *     the enqueue flow's outbox event moves it to {@link DocumentUploadStatus#QUEUED})
+   *     the enqueued outbox event is the signal, not a status assignment — the row stays {@link
+   *     DocumentUploadStatus#UPLOADED} until a worker claims it, {@code UPLOADED → PROCESSING};
+   *     {@link DocumentUploadStatus#QUEUED} is persisted only by the retry/release edges)
    */
   public DocumentUploadStatus status() {
     return status;
