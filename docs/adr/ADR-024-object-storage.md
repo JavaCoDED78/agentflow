@@ -210,6 +210,8 @@ never contain credentials, document text, prompts or object content.
 `storage`'s error taxonomy carries no secret-shaped values either (see
 `ADR-020` for the shared redaction gate).
 
+- *Observability settings (concrete, `S07-06I`).* Every contract operation (`put` / `get` / `head` / `list` / `delete`) is metered on the shared registry: `agentflow.storage.operation.total` (counter: `operation` + `result`, `result` ∈ {`succeeded` / `failed`}), `agentflow.storage.operation.errors.total` (counter: `operation`) and `agentflow.storage.operation.latency.seconds` (timer: `operation` + `result`, percentiles-histogram opt-in). Labels are bounded closed sets from `TelemetryCatalogue` — never a tenant, key, filename, object id or request identifier. A missing object is a *successful* outcome (`Optional.empty()` / `ALREADY_ABSENT`), so a typed miss is never the errors counter. The health side of the wiring — `StorageHealthIndicator` — probes the Garage endpoint with a bounded single-key list request (`maxKeys=1`, no prefix, no content read) and reports `UP` / `DOWN` with a fixed safe detail (never the endpoint, bucket, request id or exception class), deliberately excluded from the readiness/liveness probes (a non-critical contributor, the same shape as the Redis `cache` group) so a down Garage is an operator observation on `/health`, never a pod re-routing signal. The wiring is gated on the same opt-in condition as the adapter (`agentflow.storage.enabled=true`) and carries no credential field — credentials stay in the shared client.
+
 ## Alternatives considered
 
 1. **Store the bytes in PostgreSQL (`bytea` / `large objects`).** Simpler
@@ -283,6 +285,11 @@ never contain credentials, document text, prompts or object content.
   - `S07-06G` (landed) — the storage access policy: least-privilege runtime
     credentials, public access not configurable, no administrative operations at the
     runtime credential, tenant authorization left to the consuming application service.
+  - `S07-06I` (landed) — the storage health/metrics wiring: bounded `agentflow.storage.operation.*`
+    metrics (operation/result labels, never a tenant/key/filename) registered on the shared meter
+    registry, and `StorageHealthIndicator` — a bounded single-key list probe on a non-critical
+    health group, so a down Garage is an operator observation on `/health`, never a pod re-routing
+    signal.
   - `S10-02F` — the orphan cleanup / reconciliation sweep (`list` over
     tenant-scoped prefixes + `head` + a diff against the metadata rows,
     operator-visible output, never blind deletion).

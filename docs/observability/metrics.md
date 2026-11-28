@@ -6,7 +6,8 @@
   (the shared Prometheus registry in the app), never a hand-rolled global.
 - **Scope:** the `workflowexecution` family (`S13-11`), the `messaging` family (`S13-12`), the
   `ai` / `usage` / `knowledgebase` / `toolexecution` / `ingestion` families (`S13-13`), the `redis`
-  family (`S12-19`, `S13-22`) and the Boot-native HTTP/JVM/DB-pool meters (`S13-14` — the dashboard's data source).
+  family (`S12-19`, `S13-22`), the `storage` family (`S07-06I`) and the Boot-native HTTP/JVM/DB-pool
+  meters (`S13-14` — the dashboard's data source).
 
 ## Machine-checked catalogue (`S13-19`)
 
@@ -151,6 +152,25 @@ human-facing group name, and the enum name maps 1:1 to it in `RateLimitGroup`. T
 deviation from the plan's `route_group` label name: the plan text predates the S13-19 shape rule, and
 the machine-checked catalogue wins over the prose. Bounded labels only: no `tenantId`, `userId`,
 `runId`, principal hash or key — the `<module>`/`<object>` in the name carries the signal's home.
+
+## Storage metrics (`S07-06I`)
+
+- **Owner:** `storage` (`com.example.agentflow.storage.adapter.GarageS3Adapter`) — the bounded
+  `put`/`get`/`head`/`list`/`delete` operations. The whole command surface is metered with only
+  bounded labels — never a tenant / key / filename / identifier (invariant 9 and the S13-19
+  machine-checked catalogue).
+
+| Metric | Type | Unit / dimension | Labels | Meaning |
+|---|---|---|---|---|
+| `agentflow.storage.operation.total` | Counter | count | `operation` (closed: `put` / `get` / `head` / `list` / `delete`) · `result` (closed: `succeeded` / `failed`) | One increment per contract operation, wrapped from just before the operation through its conclusion — every path: success, typed miss, provider fault, validation rejection. |
+| `agentflow.storage.operation.errors.total` | Counter | count | `operation` (closed: `put` / `get` / `head` / `list` / `delete`) | One increment per failed operation (a provider fault, a validation rejection — a missing object is **not** a failure). |
+| `agentflow.storage.operation.latency.seconds` | Timer | seconds | `operation` (closed: `put` / `get` / `head` / `list` / `delete`) · `result` (closed: `succeeded` / `failed`) | One latency sample per contract operation. Buckets are opt-in (`percentiles-histogram` in `application.yml`) so the storage dashboard can render p95/p99 operation latency. |
+
+A *miss* is a successful outcome, not a failure: a `head` on a missing key (`Optional.empty()`) and a
+`delete` of an absent key (`ALREADY_ABSENT`) increment the `succeeded` counter and record a latency
+sample — never the errors counter. Metering never fails a business operation: a registry error is a
+debug-level swallow, and a `null` registry (the no-observability / standby path — the two-argument
+constructor) skips the metering silently.
 
 ## HTTP/JVM/DB-pool metrics (`S13-14`)
 

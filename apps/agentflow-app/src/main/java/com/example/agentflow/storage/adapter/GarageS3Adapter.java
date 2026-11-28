@@ -9,6 +9,9 @@ import com.example.agentflow.storage.ObjectStorageErrorCode;
 import com.example.agentflow.storage.ObjectStorageException;
 import com.example.agentflow.storage.ObjectStoragePort;
 import com.example.agentflow.storage.OpenedObject;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import java.io.IOException;
 import java.io.InputStream;
 import java.security.MessageDigest;
@@ -20,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
@@ -112,8 +117,19 @@ public class GarageS3Adapter implements ObjectStoragePort {
   /** Metadata key under which the declared checksum is stamped on the stored object. */
   private static final String CHECKSUM_METADATA_KEY = "checksum-sha256";
 
+  /**
+   * S07-06I metric names — the single machine-checked catalogue ({@code TelemetryCatalogue}) owns
+   * these.
+   */
+  private static final String OPERATION_TOTAL_METRIC = "agentflow.storage.operation.total";
+
+  private static final String OPERATION_ERRORS_METRIC = "agentflow.storage.operation.errors.total";
+  private static final String OPERATION_LATENCY_METRIC =
+      "agentflow.storage.operation.latency.seconds";
+
   private final S3Client s3Client;
   private final String bucket;
+  private final MeterRegistry meterRegistry;
 
   /**
    * @param s3Client the shared {@link S3Client} built by {@code StorageClientConfiguration} (never
@@ -121,16 +137,119 @@ public class GarageS3Adapter implements ObjectStoragePort {
    * @param bucket the configured bucket the adapter is bound to; never blank
    */
   public GarageS3Adapter(S3Client s3Client, String bucket) {
+    this(s3Client, bucket, null);
+  }
+
+  /**
+   * @param s3Client the shared {@link S3Client} built by {@code StorageClientConfiguration} (never
+   *     per-request)
+   * @param bucket the configured bucket the adapter is bound to; never blank
+   * @param meterRegistry the shared registry the S07-06I meters register on — {@code null} is
+   *     tolerated (the no-observability / standby path), in which case metering is skipped silently
+   */
+  public GarageS3Adapter(S3Client s3Client, String bucket, MeterRegistry meterRegistry) {
     this.s3Client = Objects.requireNonNull(s3Client, "s3 client must not be null");
     if (bucket == null || bucket.isBlank()) {
       throw new IllegalArgumentException(
           "agentflow.storage.bucket must not be blank — the Garage adapter is bound to its configured bucket");
     }
     this.bucket = bucket;
+    this.meterRegistry = meterRegistry;
+  }
+
+  /**
+   * Run one contract operation under the bounded-label metering wrapper (S07-06I): every operation
+   * increments the operation/result counter and records one latency sample; a failed operation also
+   * increments the errors counter. Metering never fails a business operation — a registry error is
+   * a debug-level swallow, never a call failure, and a {@code null} registry (the test / standby
+   * path) skips all metering silently.
+   *
+   * @param operation the bounded contract operation name ({@code put}/{@code get}/{@code
+   *     head}/{@code list}/{@code delete}) — never a key, filename or identifier
+   * @param body the operation body
+   * @param <T> the operation's result type
+   */
+  private <T> T metered(String operation, Supplier<T> body) {
+    if (meterRegistry == null) {
+      return body.get();
+    }
+    long startNanos = System.nanoTime();
+    boolean succeeded = false;
+    try {
+      T result = body.get();
+      succeeded = true;
+      return result;
+    } finally {
+      recordOperation(operation, succeeded, startNanos);
+    }
+  }
+
+  private void recordOperation(String operation, boolean succeeded, long startNanos) {
+    String result = succeeded ? "succeeded" : "failed";
+    recordOperationTotal(operation, result);
+    if (!succeeded) {
+      recordOperationError(operation);
+    }
+    recordLatency(operation, result, startNanos);
+  }
+
+  /** One increment of the operation/result counter (bounded labels, never an id). */
+  private void recordOperationTotal(String operation, String result) {
+    if (meterRegistry == null) {
+      return;
+    }
+    try {
+      Counter.builder(OPERATION_TOTAL_METRIC)
+          .tag("operation", operation)
+          .tag("result", result)
+          .description("Storage operations (S07-06I); bounded operation/result labels")
+          .register(meterRegistry)
+          .increment();
+    } catch (RuntimeException | Error ignored) {
+      // Metering must never fail a business call.
+    }
+  }
+
+  /** One increment of the errors counter (bounded operation label). */
+  private void recordOperationError(String operation) {
+    if (meterRegistry == null) {
+      return;
+    }
+    try {
+      Counter.builder(OPERATION_ERRORS_METRIC)
+          .tag("operation", operation)
+          .description("Storage operation failures (S07-06I); bounded operation label")
+          .register(meterRegistry)
+          .increment();
+    } catch (RuntimeException | Error ignored) {
+      // Metering must never fail a business call.
+    }
+  }
+
+  /** One latency sample for the bounded operation/result timer. */
+  private void recordLatency(String operation, String result, long startNanos) {
+    if (meterRegistry == null) {
+      return;
+    }
+    try {
+      Timer.builder(OPERATION_LATENCY_METRIC)
+          .tag("operation", operation)
+          .tag("result", result)
+          .description(
+              "Storage operation latency in seconds (S07-06I); bounded operation/result labels")
+          .register(meterRegistry)
+          .record(Math.max(0L, System.nanoTime() - startNanos), TimeUnit.NANOSECONDS);
+    } catch (RuntimeException | Error ignored) {
+      // Metering must never fail a business call.
+    }
   }
 
   @Override
   public ObjectReference put(CreateObjectRequest request) throws ObjectStorageException {
+    return metered("put", () -> putInternal(request));
+  }
+
+  private ObjectReference putInternal(CreateObjectRequest request) throws ObjectStorageException {
     Objects.requireNonNull(request, "request must not be null");
 
     long declaredLength = request.contentLength() == null ? -1 : request.contentLength();
@@ -191,6 +310,10 @@ public class GarageS3Adapter implements ObjectStoragePort {
 
   @Override
   public OpenedObject get(String key) throws ObjectStorageException {
+    return metered("get", () -> getInternal(key));
+  }
+
+  private OpenedObject getInternal(String key) throws ObjectStorageException {
     // Key validation is caller-side and deterministic — it never reaches the network. The same
     // rules are re-checked by the ObjectMetadata constructor that follows (via the contract's
     // value types), so a rejected key never escapes twice with different codes.
@@ -315,6 +438,10 @@ public class GarageS3Adapter implements ObjectStoragePort {
    */
   @Override
   public Optional<ObjectMetadata> head(String key) throws ObjectStorageException {
+    return metered("head", () -> headInternal(key));
+  }
+
+  private Optional<ObjectMetadata> headInternal(String key) throws ObjectStorageException {
     validateKey(key);
     HeadObjectResponse response;
     try {
@@ -343,6 +470,11 @@ public class GarageS3Adapter implements ObjectStoragePort {
    */
   @Override
   public ObjectListPage list(String prefix, String cursor, int limit)
+      throws ObjectStorageException {
+    return metered("list", () -> listInternal(prefix, cursor, limit));
+  }
+
+  private ObjectListPage listInternal(String prefix, String cursor, int limit)
       throws ObjectStorageException {
     if (limit < 1 || limit > MAX_LIST_LIMIT) {
       throw new ObjectStorageException(
@@ -414,6 +546,10 @@ public class GarageS3Adapter implements ObjectStoragePort {
    */
   @Override
   public DeleteResult delete(String key) throws ObjectStorageException {
+    return metered("delete", () -> deleteInternal(key));
+  }
+
+  private DeleteResult deleteInternal(String key) throws ObjectStorageException {
     validateKey(key);
     try {
       s3Client.headObject(HeadObjectRequest.builder().bucket(bucket).key(key).build());

@@ -179,7 +179,25 @@ public final class TelemetryCatalogue {
               MetricType.COUNTER,
               "count",
               label("group", "create_run", "upload", "search_debug", "ops"),
-              label("result", "allowed", "limited", "fallback")));
+              label("result", "allowed", "limited", "fallback")),
+          // Storage family (S07-06I)
+          metric(
+              "agentflow.storage.operation.total",
+              MetricType.COUNTER,
+              "count",
+              label("operation", "put", "get", "head", "list", "delete"),
+              label("result", "succeeded", "failed")),
+          metric(
+              "agentflow.storage.operation.errors.total",
+              MetricType.COUNTER,
+              "count",
+              label("operation", "put", "get", "head", "list", "delete")),
+          metric(
+              "agentflow.storage.operation.latency.seconds",
+              MetricType.TIMER,
+              "seconds",
+              label("operation", "put", "get", "head", "list", "delete"),
+              label("result", "succeeded", "failed")));
 
   /**
    * Label names that are forbidden in EVERY metric, in every position — high-cardinality

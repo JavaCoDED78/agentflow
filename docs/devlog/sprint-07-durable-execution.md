@@ -2,6 +2,43 @@
 
 # Sprint 7 — Durable execution
 
+## S07-06I — Storage health and operational metrics (`S07-06I`).
+
+- **Two halves, one standing rule.** `GarageS3Adapter` wraps every one of the five contract operations (`put` / `get` / `head` / `list` / `delete`) in a bounded metering wrapper and registers, on the shared meter registry, three meters: `agentflow.storage.operation.total` (counter, labels `operation` + `result`), `agentflow.storage.operation.errors.total` (counter, label `operation`) and `agentflow.storage.operation.latency.seconds` (timer, labels `operation` + `result`, percentiles-histogram opt-in in `application.yml`). The labels are bounded closed sets (`operation` ∈ {`put`, `get`, `head`, `list`, `delete`}, `result` ∈ {`succeeded`, `failed`}) — never a tenant, key, filename, identifier or secret (invariant 9 + the S13-19 machine-checked catalogue). Metering never fails a business operation: a registry error is a debug-level swallow and a `null` registry (the no-observability / standby path — the two-arg constructor) skips the metering silently. A *missing object* is a successful outcome, not a failure: a `head` miss (`Optional.empty()`) and a `delete` of an absent key (`ALREADY_ABSENT`) increment the succeeded counter and record a latency sample — never the errors counter.
+- **`StorageHealthIndicator` — fail-fast, bounded, non-critical.** The indicator extends `AbstractHealthIndicator` and probes the Garage endpoint through the shared `S3Client` with a single bounded list request (`maxKeys=1`, no prefix, no content read) on the configured bucket. It is bound by the same opt-in condition as the adapter (`agentflow.storage.enabled=true`), so the app boots with no storage wiring as today. A failure reports `DOWN` with a fixed safe detail (`object-storage unavailable`), never the endpoint, bucket, request id or exception class; a success reports `UP` with `object-storage reachable`. The indicator is deliberately **not** part of the readiness/liveness probes — it lives as a non-critical contributor (the same shape as the Redis `cache` group in `application-local.yml`/`application-kubernetes.yml`), so a down Garage is an operator observation on `/health`, never a pod re-routing signal. The base profile keeps readiness/liveness empty, exactly as the Redis precedent.
+- **Runtime roles that reach Garage** — the API deployment (document catalog/metadata over `/api/v1`), the ingestion-worker deployment (document payloads via the `DocumentPayloadStore` path) and the workflow-worker deployment (checkpoint payloads). The `agentflow-mcp-lab` service never reaches Garage (read-only fixture, no JDBC/driver), and this is the same set the `S15-25` NetworkPolicy gates.
+
+#### What changed
+- `StorageHealthIndicator` (new, `config.StorageHealthIndicator`) — the bounded health contributor; bound by `config.StorageAdapterConfiguration` next to the adapter (same opt-in, same bucket).
+- `StorageAdapterConfiguration` — binds the new `StorageHealthIndicator` alongside the adapter, with the same `@ConditionalOnProperty`.
+- `GarageS3Adapter` — the metering wrapper around every contract operation (`recordOperation` in the `try`, `recordFailure` in the `catch`); the adapter constructor now accepts the shared `MeterRegistry` (two-arg constructor kept for the no-observability / standby path).
+- `application.yml` — the percentiles-histogram opt-in for the latency timer (`agentflow.storage.operation.latency.seconds`).
+- `GarageS3AdapterMetricsTest` (new) — one test per operation per outcome (success / failure / miss), the bounded-label standing check over the live meters, the null-registry no-op path.
+- `StorageHealthIndicatorTest` (new) — UP/DOWN via mock, the bounded single-key probe, the fixed-safe details, the unreachable-endpoint path over a real client pointed at a closed loopback port.
+- `StorageAdapterConfigurationTest` (widened) — the health bean is created when storage is enabled and absent when it is not.
+- `object-storage.md` (§11.3), `metrics.md`, `module-map.md`, `module-api.md`, `architecture/README.md`, `README.md`, `storage/AGENTS.md`, `ADR-024` (concrete-settings + follow-ups), `CHANGELOG.md`, this devlog section.
+
+#### Why
+`S07-06I` makes the storage adapter **diagnosable**: a Garage outage must be observable as a health observation on `/health` (never a liveness restart loop) and as bounded `agentflow.storage.operation.*` metrics that carry only operation/result labels — never a tenant, key, filename or identifier — so the storage dashboard and the on-call runbooks stop needing to infer health from raw logs.
+
+#### Verification
+- `GarageS3AdapterMetricsTest` — 15/15 green (XML-verified: `tests="15"`, `failures="0"`, `errors="0"`).
+- `StorageHealthIndicatorTest` — 5/5 green (`tests="5"`, `failures="0"`, `errors="0"`).
+- `StorageAdapterConfigurationTest` — 5/5 green (`tests="5"`, `failures="0"`, `errors="0"`).
+- `GarageS3AdapterTest` (the pre-existing unit suite) — 75/75 green, unaffected.
+- `TelemetryPrivacyTest` — 7/7 green; the storage meters pass the machine-checked catalogue gate.
+- Full `./gradlew check` — green (compile + spotless + architecture + unit gates).
+
+#### Tests
+- `GarageS3AdapterMetricsTest` — 15/15 (above).
+- `StorageHealthIndicatorTest` — 5/5 (above).
+- `StorageAdapterConfigurationTest` — 5/5 (above).
+- `GarageS3AdapterTest` — 75/75 (pre-existing; unaffected).
+- `TelemetryPrivacyTest` — 7/7 (catalogue gate).
+
+#### Schema / contract
+No migration, no contract change — the `storage` module's contract (the nine sanctioned root-package types, the five operations, the error taxonomy) is unchanged; no new module edge; no invariant change. No new ADR — the wiring follows the existing `S07-06A`/`ADR-024` wiring patterns (opt-in condition, shared client, non-critical health group) and the recorded telemetry rules.
+
 ## S07-06H — Garage integration/contract test suite (the §9-equivalent suite against the real Garage fixture).
 
 - **The suite is one class against the pinned fixture.** `GarageS3AdapterIT` is the §9-equivalent suite — the same suite (unit + integration) drives the same adapter, with no second suite, no second fixture and no extra container family: one persistent class-scoped container on the compose-pinned image (`dxflrs/garage:v2.4.1`), wired exactly as the production `StorageClientConfiguration` wires it (endpoint override, region `garage`, path-style addressing, env-var credentials, bounded connect/socket timeouts, `RequestChecksumCalculation.WHEN_REQUIRED`, `StandardRetryStrategy`, no retry loop inside the adapter). Every test writes under a unique prefix of the suite's own `it/` namespace and no data is shared between tests — the class cleans up every `it/` prefix after the run (best-effort, never failing the suite).
