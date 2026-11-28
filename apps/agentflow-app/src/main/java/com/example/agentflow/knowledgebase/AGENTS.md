@@ -33,6 +33,27 @@ byte is written to object storage and before a single `documents` row is committ
 The upload API, the storage client, the `documents` schema (`S10-05`) and the ingestion worker are
 separate; this layer only validates, it owns no row.
 
+## Document originals storage (`S10-02B`)
+
+`knowledgebase` owns the document-originals storage path on top of the provider-neutral `ObjectStoragePort`
+(`storage` module, contract `S07-06B`):
+
+- [`application.DocumentObjectStorageService`](application/DocumentObjectStorageService.java) is the
+  storage adapter for the document originals: it takes the verified tenant, the server-issued
+  `documentId`, the optimistic-lock row `version` and the streamed payload — never a bucket, key or
+  client filename (a client-supplied key is a contract violation, `ADR-024` rule 6) — and returns the
+  verified `ObjectReference` (bucket, key, content type, size, computed SHA-256). It generates the
+  tenant-scoped key through the [`domain.DocumentObjectKey`](domain/DocumentObjectKey.java) builder
+  (`documents/<tenantId>/<documentId>`), stamps the row `version` as the bounded metadata marker
+  `document.version`, transfers the stream to the `ObjectStoragePort` (never the adapter) and fails
+  loudly at call time on an absent port. The caller's stream stays caller-owned; the declared
+  `sha256` is verified against the computed digest before the reference is returned — a mismatch or a
+  storage failure propagates as a typed exception (`ObjectStorageException`, `IllegalStateException`),
+  never a plausible reference.
+- The orchestration that wires the validator (`S10-03`) + this service + the `documents` row
+  (`S10-02C`) is deliberately separate — this layer stores bytes and nothing else; no `DataSource`, no
+  `Kafka`, no Garage/AWS type may leak past the public API.
+
 ## Vector retrieval (`S10-14`)
 
 `knowledgebase` owns the tenant/ACL-filtered vector search the glossary "Retrieval" names:
