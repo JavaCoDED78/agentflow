@@ -2,6 +2,7 @@ package com.example.agentflow.knowledgebase.application;
 
 import com.example.agentflow.knowledgebase.domain.DocumentObjectKey;
 import com.example.agentflow.storage.CreateObjectRequest;
+import com.example.agentflow.storage.DeleteResult;
 import com.example.agentflow.storage.ObjectReference;
 import com.example.agentflow.storage.ObjectStoragePort;
 import java.io.InputStream;
@@ -153,5 +154,37 @@ public class DocumentObjectStorageService {
     Map<String, String> metadata = Map.of(VERSION_METADATA_KEY, String.valueOf(version));
     return storagePort.put(
         new CreateObjectRequest(key, stream, contentType, contentLength, sha256, metadata));
+  }
+
+  /**
+   * Delete the original object of a document through the storage port ({@code S10-02C}
+   * compensation).
+   *
+   * <p>Idempotent — a missing object is an idempotent success ({@link
+   * DeleteResult#ALREADY_ABSENT}), never a failure. The key is generated server-side from the
+   * tenant and the document id, exactly like {@link #storeOriginal}; the caller transfers no key,
+   * never a path.
+   *
+   * @param tenantId the verified tenant the document belongs to (invariant 1)
+   * @param documentId the server-issued id of the {@code documents} row; part of the key
+   * @return the delete outcome ({@link DeleteResult#DELETED} or {@link
+   *     DeleteResult#ALREADY_ABSENT})
+   * @throws IllegalArgumentException when {@code tenantId} or {@code documentId} is {@code null}
+   * @throws IllegalStateException when no object-storage port is wired — the service cannot delete
+   *     without one
+   * @throws com.example.agentflow.storage.ObjectStorageException the port's own failure, unmodified
+   */
+  public DeleteResult deleteOriginal(UUID tenantId, UUID documentId) {
+    if (tenantId == null) {
+      throw new IllegalArgumentException("tenantId must not be null");
+    }
+    if (documentId == null) {
+      throw new IllegalArgumentException("documentId must not be null");
+    }
+    if (storagePort == null) {
+      throw new IllegalStateException(
+          "no object-storage port is wired — the document original cannot be deleted (ADR-014)");
+    }
+    return storagePort.delete(DocumentObjectKey.of(tenantId, documentId).value());
   }
 }

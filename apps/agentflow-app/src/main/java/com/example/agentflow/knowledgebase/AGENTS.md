@@ -54,6 +54,30 @@ separate; this layer only validates, it owns no row.
   (`S10-02C`) is deliberately separate — this layer stores bytes and nothing else; no `DataSource`, no
   `Kafka`, no Garage/AWS type may leak past the public API.
 
+## Upload orchestration (`S10-02C`)
+
+`knowledgebase` owns the upload orchestration — the single entry point that turns a validated upload
+into a durable, queued document. It composes the existing pieces (`DocumentUploadValidator` (`S10-03`)
++ `DocumentObjectStorageService` (`S10-02B`) + the `documents` row + the outbox record
+(`S10-06`)) and adds exactly one `knowledgebase → messaging` edge already in place (`ADR-015`):
+
+- `application.DocumentUploadCommitter` is the single transaction that commits the `documents` row
+  and its `agentflow.document.ingestion-requested.v1` event together (`ADR-024` rule 2 / invariant 3 /
+  `ADR-004`). The object is deliberately NOT written there — the storage call is a network call that must
+  never hold a pooled connection, so the committer is invoked only after the store succeeds, and a row
+  is never committed without its event.
+- `application.DocumentService#upload` drives the flow in the `ADR-024` rule 2 order: the duplicate
+  check (`(tenant_id, sha256)`, `S10-19`) → server-issued `documentId` + `object_key` → the original is
+  stored + checksum-verified (`DocumentObjectStorageService#storeOriginal`) → the committer commits row +
+  event in one transaction → `UPLOADED` is returned (`202 Accepted`). A store failure leaves nothing
+  committed and propagates the port's error; a commit failure after a successful store makes a best-effort
+  delete of the object (idempotent — a missing key is a success), logs the reference and rethrows the
+  original failure. The planned `UPLOAD_PENDING` initial state is NOT persisted — `ADR-024` rule 2 forbids
+  a metadata row before the object exists. The event is correlation metadata only (opaque ids +
+  `CorrelationHeaders`), never a secret or document content.
+- `application.DocumentObjectStorageService#deleteOriginal` is the idempotent delete used by the
+  commit-failure compensation and by the `S10-02E` delete path (`ALREADY_ABSENT` is a success).
+
 ## Vector retrieval (`S10-14`)
 
 `knowledgebase` owns the tenant/ACL-filtered vector search the glossary "Retrieval" names:

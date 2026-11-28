@@ -3,11 +3,13 @@ package com.example.agentflow.knowledgebase.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.agentflow.storage.CreateObjectRequest;
+import com.example.agentflow.storage.DeleteResult;
 import com.example.agentflow.storage.ObjectReference;
 import com.example.agentflow.storage.ObjectStorageErrorCode;
 import com.example.agentflow.storage.ObjectStorageException;
@@ -392,6 +394,68 @@ class DocumentObjectStorageServiceTest {
                     PAYLOAD.length,
                     DECLARED_SHA256))
         .isSameAs(failure);
+  }
+
+  /**
+   * The delete is the {@code S10-02C} compensation path: it deletes the object under the
+   * server-generated key (tenant + document id, deterministic) and returns the outcome — never a
+   * caller-supplied key.
+   */
+  @Test
+  void delete_original_deletes_the_server_generated_key() {
+    when(storagePort.delete(anyString())).thenReturn(DeleteResult.DELETED);
+
+    DeleteResult result = service.deleteOriginal(TENANT, DOCUMENT);
+
+    verify(storagePort).delete(KEY);
+    assertThat(result).isEqualTo(DeleteResult.DELETED);
+  }
+
+  /**
+   * Delete is idempotent ({@code S07-06B}): a missing object is {@code ALREADY_ABSENT} — a success,
+   * never a failure — so a retry after a commit failure or an orphan-sweep re-run is always safe.
+   */
+  @Test
+  void delete_original_returns_already_absent_for_a_missing_object() {
+    when(storagePort.delete(anyString())).thenReturn(DeleteResult.ALREADY_ABSENT);
+
+    DeleteResult result = service.deleteOriginal(TENANT, DOCUMENT);
+
+    verify(storagePort).delete(KEY);
+    assertThat(result).isEqualTo(DeleteResult.ALREADY_ABSENT);
+  }
+
+  @Test
+  void delete_original_null_tenant_is_rejected() {
+    assertThatThrownBy(() -> service.deleteOriginal(null, DOCUMENT))
+        .isInstanceOf(IllegalArgumentException.class);
+    verify(storagePort, never()).delete(anyString());
+  }
+
+  @Test
+  void delete_original_null_document_id_is_rejected() {
+    assertThatThrownBy(() -> service.deleteOriginal(TENANT, null))
+        .isInstanceOf(IllegalArgumentException.class);
+    verify(storagePort, never()).delete(anyString());
+  }
+
+  @Test
+  void delete_original_fails_loudly_when_no_port_is_wired() {
+    DocumentObjectStorageService withoutPort =
+        new DocumentObjectStorageService((ObjectStoragePort) null);
+
+    assertThatThrownBy(() -> withoutPort.deleteOriginal(TENANT, DOCUMENT))
+        .isInstanceOf(IllegalStateException.class);
+    verify(storagePort, never()).delete(anyString());
+  }
+
+  @Test
+  void delete_original_propagates_the_port_failure_unmodified() {
+    ObjectStorageException failure =
+        new ObjectStorageException(ObjectStorageErrorCode.UNAVAILABLE, "garage unreachable");
+    when(storagePort.delete(anyString())).thenThrow(failure);
+
+    assertThatThrownBy(() -> service.deleteOriginal(TENANT, DOCUMENT)).isSameAs(failure);
   }
 
   @Test
