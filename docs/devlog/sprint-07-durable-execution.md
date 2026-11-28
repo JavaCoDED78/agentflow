@@ -465,6 +465,22 @@ None — documentation-only addition; no code, test, contract, migration or modu
 `CHANGELOG.md` `[Unreleased] → Added`; this devlog section; the runbook (`workflow-recovery.md`) and the
 `durable-execution.md` engineering guide (both `S07-17`).
 
+#### Docs — follow-up (checkpoint references, S07-17)
+
+The checkpoint sections are now the single place that wires the durable-execution model to the
+storage contract: `durable-execution.md` §5.1 documents the `checkpoints/<tenantId>/<runId>/<stepRunId>`
+key convention (`CheckpointObjectKey`), the put-then-persist sequencing and the best-effort
+compensating delete (`ADR-024` §9), the retention rule (`ADR-024` rule 8 — the application-side
+fix-up that deletes the object and clears `output_ref` at terminal state is not yet a shipped code
+path) and the cleanup rules (never delete a checkpoint object by hand; orphan reconciliation is the
+`S10-02F` sweep, not yet built); the `Related` section links the storage guide
+(`docs/storage/garage-s3.md`) and the contract spec. `docs/runbooks/workflow-recovery.md` gains a
+checkpoint-payload-state query and the same two cleanup rules (the row is authoritative; never
+hand-delete; report, don't fix), and cites the S07-15 kill/restart test (`WorkflowWorkerCrashRecoveryIT`)
+as the verification of the automatic recovery path, plus the checkpoint key convention in the
+reference table. `docs/README.md` and `docs/architecture/README.md` already link these files; no
+new index entry is needed.
+
 #### Schema / contract
 None — no change to the state machine, the lease model, migrations, the module boundary, any API
 endpoint, or any production call path. The cancel/attempt/read APIs already exist (S07-08/S07-12/S07-14);
