@@ -2,7 +2,7 @@
 
 > **Owner:** `storage` — provider-neutral object storage contract and the Garage adapter that
 > implements it.
-> **Applies:** `S02-18` (ownership), `S02-19` (contract, [`object-storage.md`](../../../../../../../../../docs/architecture/object-storage.md)), `S07-06B` (contract in code), `S07-06C` (adapter `put` in code), `S07-06D` (adapter `get` in code), `S07-06E` (adapter `head`/`list`/`delete` in code), `S07-06F` (unified error policy in code), `S07-06G` (storage access policy in code).
+> **Applies:** `S02-18` (ownership), `S02-19` (contract, [`object-storage.md`](../../../../../../../../../docs/architecture/object-storage.md)), `S07-06B` (contract in code), `S07-06C` (adapter `put` in code), `S07-06D` (adapter `get` in code), `S07-06E` (adapter `head`/`list`/`delete` in code), `S07-06F` (unified error policy in code), `S07-06G` (storage access policy in code), `S07-06H` (integration/contract suite in code).
 > **Authority:** `docs/architecture/object-storage.md` (the contract), `docs/adr/ADR-024-object-storage.md`
 > (consistency/security/lifecycle policy), `docs/architecture/module-map.md` (owners + dependency
 > direction) and `docs/architecture/module-api.md` (public-API boundary). They are the single source
@@ -54,7 +54,7 @@ PostgreSQL rows.
 ```text
 com.example.agentflow.storage/               ← public API boundary (this file)
 ├── (root)           contract: port, value types, error taxonomy, StorageValidation (internal)
-└── adapter/         GarageS3Adapter — the one adapter, internal — `put`, `get`, `head`, `list` and `delete` landed (S07-06C/`S07-06D`/`S07-06E`); one `mapFailure` mapper for every operation (`S07-06F`); the full §9 suite lands with `S07-06H`
+└── adapter/         GarageS3Adapter — the one adapter, internal — `put`, `get`, `head`, `list` and `delete` landed (S07-06C/`S07-06D`/`S07-06E`); one `mapFailure` mapper for every operation (`S07-06F`); the full §9-equivalent suite landed with `S07-06H` (`GarageS3AdapterIT`, real Garage)
 ```
 
 The root package is public: another module may import only the nine types above. `adapter`
@@ -100,5 +100,5 @@ The root package is public: another module may import only the nine types above.
   not require the stored-checksum anchor; every operation classifies failures through one shared
   `mapFailure` mapper (`S07-06F`) — only `UNAVAILABLE`/`TIMEOUT` are retryable (the retry loop
   lives in the bounded wired client, never in the adapter), and the provider request/correlation id is
-  preserved on the exception when supplied; the full §9-equivalent suite lands with `S07-06H`.
+  preserved on the exception when supplied; the full §9-equivalent suite landed with `S07-06H` — `GarageS3AdapterIT` runs the scenario set (put/get/head/list/delete, streaming, metadata, missing object, repeats, different-content replace, stream-ownership on success and failure, invalid credentials with a leak-checked canary, the network-timeout classification) against the real pinned Garage image, with a best-effort sweep of every `it/` prefix after the run.
 - A new `module → module` edge requires an ADR (root `AGENTS.md`).

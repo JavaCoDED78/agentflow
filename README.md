@@ -228,7 +228,14 @@ a model-level `400`, a `408`/`504` or a transport fault; only `UNAVAILABLE`/`TIM
 (the retry loop itself lives in the bounded wired client, `StandardRetryStrategy` with
 `max-retry-attempts + 1` attempts, bounded connect/socket timeouts — never in the adapter) and the
 provider's request/correlation id, when supplied, is preserved on the exception
-(`ObjectStorageException.requestId()`), never fabricated.
+(`ObjectStorageException.requestId()`), never fabricated. The §9-equivalent
+integration/contract suite is in code (`S07-06H`): `GarageS3AdapterIT` runs the
+full contract scenario set — put/get/head/list/delete paths, streaming, metadata, a
+missing object, repeat operations, different-content replace, stream-ownership on
+success and failure, invalid credentials (never a canary that leaks), the
+network-timeout classification — against the real pinned Garage image (the same one
+the Compose stack runs), with a best-effort sweep of every `it/` prefix after the
+run.
 
 The rules every object flow obeys (fixed in
 [`ADR-024`](docs/adr/ADR-024-object-storage.md)):
@@ -303,7 +310,7 @@ run). The git-ignored local `.env` provides the localhost defaults — see
 ## Tests
 
 - `./gradlew check` — unit tests, the module-boundary and no-cycles architecture gates, the formatting gate (`spotlessCheck`) and the OpenAPI contract gate. Runs without Docker.
-- `./gradlew integrationTest` — Testcontainers suites on the real PostgreSQL/pgvector, Kafka, Redis and Keycloak images (the same images the Compose profiles pin). The identity security suite is two tiers: `SecurityFilterChainTest` (fast, `src/test`, locally-signed JWT) proves the HTTP boundary, while `KeycloakRealmContractTest` and `RealJwtDecoderTest` (`src/integrationTest`, real Keycloak) prove the realm contract and the production JWT decoder — see `docs/security/authentication-authorization.md`.
+- `./gradlew integrationTest` — Testcontainers suites on the real PostgreSQL/pgvector, Kafka, Redis, Keycloak and Garage images (the same images the Compose profiles pin) — the Garage suite (`GarageS3AdapterIT`) runs the §9-equivalent contract suite against the pinned Garage image. The identity security suite is two tiers: `SecurityFilterChainTest` (fast, `src/test`, locally-signed JWT) proves the HTTP boundary, while `KeycloakRealmContractTest` and `RealJwtDecoderTest` (`src/integrationTest`, real Keycloak) prove the realm contract and the production JWT decoder — see `docs/security/authentication-authorization.md`.
 
 The unit/integration split is explicit: `integrationTest` runs a separate source set (`src/integrationTest`), and the fast `test` gate additionally excludes `*IT` classes so a test class is one tier and never both. The integration tier is designed for stability, not first-minute luck:
 

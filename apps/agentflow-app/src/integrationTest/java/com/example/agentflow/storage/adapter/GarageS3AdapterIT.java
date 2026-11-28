@@ -14,11 +14,16 @@ import com.example.agentflow.storage.OpenedObject;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -35,16 +40,21 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.checksums.RequestChecksumCalculation;
+import software.amazon.awssdk.core.client.config.ClientOverrideConfiguration;
 import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.retries.StandardRetryStrategy;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.S3Configuration;
 import software.amazon.awssdk.services.s3.model.HeadBucketRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Response;
+import software.amazon.awssdk.services.s3.model.S3Object;
 
 /**
- * Integration test for {@code S07-06C/D/E} — the {@code GarageS3Adapter} put, get and
+ * Integration test for {@code S07-06C/D/E/H} — the {@code GarageS3Adapter} put, get and
  * head/list/delete paths against a real Garage container (the same image the compose stack runs,
  * {@code dxflrs/garage:v2.4.1}).
  *
@@ -61,6 +71,14 @@ import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
  * <p>No bucket or key is accepted from the test body beyond what the adapter is configured — the
  * adapter is bound to its configured bucket — so every assertion uses the adapter's own reference
  * plus the raw SDK confirmation.
+ *
+ * <p><b>S07-06H — the §9-equivalent suite.</b> This class is the Garage integration suite for the
+ * full §9 contract suite against the real fixture: put/get/head/list/delete, streaming, metadata,
+ * missing object, repeat operations, different-content replace, pagination, stream ownership,
+ * invalid credentials and network timeout — plus the cleanup sweep of every test prefix after the
+ * run. The suite runs against the same pinned image and the same Garage S3 API locally and in CI,
+ * never requires an external account or network beyond the pinned local image, and leaves the
+ * bucket clean so a repeated run starts from an empty suite.
  */
 @Testcontainers
 @DisplayName(
@@ -73,6 +91,15 @@ class GarageS3AdapterIT {
       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
   private static final String RPC_SECRET =
       "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+  /**
+   * A canary secret the invalid-credentials test insists never reaches a message, {@code
+   * toString()} or the Garage service — the bad credentials in that test are shaped like a real
+   * secret so a leak would be observable.
+   */
+  private static final String CANARY_SECRET =
+      "canary-should-never-appear-00000000000000000000000000000000000000000";
+
   private static final String GARAGE_TOML =
       "metadata_dir = \"/var/lib/garage/meta\"\n"
           + "data_dir = \"/var/lib/garage/data\"\n"
@@ -114,6 +141,7 @@ class GarageS3AdapterIT {
               tomlFile.toAbsolutePath().toString(), "/etc/garage.toml", BindMode.READ_ONLY)
           .withExposedPorts(3900);
 
+  private static String endpoint;
   private static S3Client s3Client;
   private static GarageS3Adapter adapter;
 
@@ -124,7 +152,7 @@ class GarageS3AdapterIT {
    */
   @BeforeAll
   static void wire() {
-    String endpoint = "http://" + garage.getHost() + ":" + garage.getMappedPort(3900);
+    endpoint = "http://" + garage.getHost() + ":" + garage.getMappedPort(3900);
     s3Client =
         S3Client.builder()
             .endpointOverride(URI.create(endpoint))
@@ -146,9 +174,59 @@ class GarageS3AdapterIT {
   }
 
   @AfterAll
-  static void close() {
-    if (s3Client != null) {
-      s3Client.close();
+  static void close_and_cleanup() {
+    // S07-06H — every test writes under a unique prefix of the suite's own "it/" namespace; sweep
+    // all of it away so the suite leaves the bucket clean for the next run. Best effort: a
+    // cleanup failure must never mask the suite's actual outcome, so it logs and does not throw.
+    try {
+      cleanupTestPrefixes();
+    } catch (Throwable cleanupFailure) {
+      System.err.println("GarageS3AdapterIT cleanup sweep failed: " + cleanupFailure);
+    } finally {
+      if (s3Client != null) {
+        s3Client.close();
+      }
+    }
+  }
+
+  private static void cleanupTestPrefixes() {
+    if (s3Client == null || adapter == null) {
+      return;
+    }
+    List<String> keys = new ArrayList<>();
+    String cursor = null;
+    try {
+      do {
+        ListObjectsV2Request.Builder builder =
+            ListObjectsV2Request.builder().bucket(BUCKET).prefix("it/").maxKeys(100);
+        if (cursor != null) {
+          builder.continuationToken(cursor);
+        }
+        ListObjectsV2Response response = s3Client.listObjectsV2(builder.build());
+        for (S3Object object : response.contents()) {
+          if (object != null && object.key() != null && !object.key().isBlank()) {
+            keys.add(object.key());
+          }
+        }
+        if (Boolean.TRUE.equals(response.isTruncated())
+            && response.nextContinuationToken() != null
+            && !response.nextContinuationToken().isBlank()) {
+          cursor = response.nextContinuationToken();
+        } else {
+          cursor = null;
+        }
+      } while (cursor != null);
+    } catch (Throwable listFailure) {
+      System.err.println("GarageS3AdapterIT cleanup could not list the it/ prefix: " + listFailure);
+      return;
+    }
+    for (String key : keys) {
+      try {
+        adapter.delete(key);
+      } catch (Throwable deleteFailure) {
+        System.err.println(
+            "GarageS3AdapterIT cleanup could not delete " + key + ": " + deleteFailure);
+      }
     }
   }
 
@@ -844,5 +922,374 @@ class GarageS3AdapterIT {
             e ->
                 assertThat(((ObjectStorageException) e).code())
                     .isEqualTo(ObjectStorageErrorCode.INVALID_KEY));
+  }
+
+  // -------------------------------------------------------------------------------------------
+  // S07-06H — the §9-equivalent suite against the real Garage fixture
+  // -------------------------------------------------------------------------------------------
+
+  @Test
+  @DisplayName("a different-content re-put replaces the object — one logical object, new bytes")
+  void different_content_re_put_replaces_the_object() throws Exception {
+    byte[] first = "replacing object — first content".getBytes();
+    byte[] second = "replacement content — different bytes entirely".getBytes();
+    String key = uniqueKey("it/replace");
+
+    adapter.put(
+        new CreateObjectRequest(
+            key,
+            new ByteArrayInputStream(first),
+            "application/octet-stream",
+            (long) first.length,
+            sha256(first),
+            Map.of()));
+
+    ObjectReference replaced =
+        adapter.put(
+            new CreateObjectRequest(
+                key,
+                new ByteArrayInputStream(second),
+                "application/octet-stream",
+                (long) second.length,
+                sha256(second),
+                Map.of()));
+
+    assertThat(replaced.size()).isEqualTo(second.length);
+    assertThat(replaced.sha256()).isEqualTo(sha256(second));
+
+    ObjectMetadata metadata = adapter.head(key).orElseThrow();
+    assertThat(metadata.size()).isEqualTo(second.length);
+    assertThat(metadata.sha256()).isEqualTo(sha256(second));
+
+    try (OpenedObject opened = adapter.get(key)) {
+      assertThat(readAll(opened.stream())).isEqualTo(second);
+    }
+
+    HeadObjectResponse head = head(key);
+    assertThat(head.contentLength()).isEqualTo(second.length);
+  }
+
+  @Test
+  @DisplayName("put releases the caller's incoming stream on success")
+  void put_releases_the_incoming_stream_on_success() {
+    byte[] bytes = "owned-by-adapter".getBytes();
+    String key = uniqueKey("it/ownership-put-success");
+    boolean[] closed = {false};
+    InputStream observable =
+        new InputStream() {
+          private final ByteArrayInputStream delegate = new ByteArrayInputStream(bytes);
+
+          @Override
+          public int read() throws IOException {
+            return delegate.read();
+          }
+
+          @Override
+          public int read(byte[] b, int off, int len) throws IOException {
+            return delegate.read(b, off, len);
+          }
+
+          @Override
+          public void close() throws IOException {
+            closed[0] = true;
+            delegate.close();
+          }
+        };
+
+    adapter.put(
+        new CreateObjectRequest(
+            key,
+            observable,
+            "application/octet-stream",
+            (long) bytes.length,
+            sha256(bytes),
+            Map.of()));
+
+    assertThat(closed[0]).as("the adapter must release the caller's stream on success").isTrue();
+  }
+
+  @Test
+  @DisplayName("put releases the caller's incoming stream even when the stream fails midway")
+  void put_releases_the_incoming_stream_on_failure() {
+    byte[] bytes = new byte[200 * 1024]; // larger than one bounded read window
+    String key = uniqueKey("it/ownership-put-failure");
+    boolean[] closed = {false};
+    int[] position = {0};
+    InputStream observable =
+        new InputStream() {
+          @Override
+          public int read() throws IOException {
+            return -1;
+          }
+
+          @Override
+          public int read(byte[] b, int off, int len) throws IOException {
+            if (position[0] < bytes.length) {
+              int n = Math.min(len, bytes.length - position[0]);
+              System.arraycopy(bytes, position[0], b, off, n);
+              position[0] += n;
+              return n;
+            }
+            throw new IOException("stream broke midway");
+          }
+
+          @Override
+          public void close() throws IOException {
+            closed[0] = true;
+          }
+        };
+
+    assertThatThrownBy(
+            () ->
+                adapter.put(
+                    new CreateObjectRequest(
+                        key,
+                        observable,
+                        "application/octet-stream",
+                        (long) bytes.length,
+                        null,
+                        Map.of())))
+        .isInstanceOf(ObjectStorageException.class);
+
+    assertThat(closed[0]).as("the adapter must release the caller's stream on failure").isTrue();
+  }
+
+  @Test
+  @DisplayName("the returned stream is released when the caller closes the object")
+  void get_releases_the_returned_stream_on_close() throws Exception {
+    byte[] bytes = "stream-release body".getBytes();
+    String key = uniqueKey("it/ownership-get");
+    adapter.put(
+        new CreateObjectRequest(
+            key,
+            new ByteArrayInputStream(bytes),
+            "application/octet-stream",
+            (long) bytes.length,
+            sha256(bytes),
+            Map.of()));
+
+    OpenedObject opened = adapter.get(key);
+    InputStream stream = opened.stream();
+    assertThat(stream.read()).isNotEqualTo(-1);
+
+    opened.close();
+    assertThatThrownBy(opened::stream).isInstanceOf(IllegalStateException.class);
+    // Closing twice is idempotent — never a failure.
+    opened.close();
+  }
+
+  @Test
+  @DisplayName("invalid credentials are rejected as ACCESS_DENIED and leak nothing")
+  void invalid_credentials_are_rejected_without_leaking_the_canary() {
+    String badKey = "invalid-access-key-0123456789";
+    String key = uniqueKey("it/invalid-credentials");
+    byte[] bytes = "invalid credential object".getBytes();
+    adapter.put(
+        new CreateObjectRequest(
+            key,
+            new ByteArrayInputStream(bytes),
+            "application/octet-stream",
+            (long) bytes.length,
+            sha256(bytes),
+            Map.of()));
+
+    S3Client badClient =
+        S3Client.builder()
+            .endpointOverride(URI.create(endpoint))
+            .region(Region.of("garage"))
+            .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
+            .credentialsProvider(
+                StaticCredentialsProvider.create(AwsBasicCredentials.create(badKey, CANARY_SECRET)))
+            .httpClientBuilder(
+                Apache5HttpClient.builder()
+                    .connectionTimeout(Duration.ofSeconds(5))
+                    .socketTimeout(Duration.ofSeconds(30)))
+            .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
+            .build();
+    try {
+      GarageS3Adapter badAdapter = new GarageS3Adapter(badClient, BUCKET);
+
+      assertThatThrownBy(() -> badAdapter.head(key))
+          .isInstanceOf(ObjectStorageException.class)
+          .satisfies(
+              e -> {
+                ObjectStorageException ise = (ObjectStorageException) e;
+                assertThat(ise.code()).isEqualTo(ObjectStorageErrorCode.ACCESS_DENIED);
+                assertThat(ise.getMessage()).doesNotContain(CANARY_SECRET);
+                assertThat(ise.getMessage()).doesNotContain(badKey);
+                assertThat(ise.toString()).doesNotContain(CANARY_SECRET);
+              });
+
+      assertThatThrownBy(
+              () ->
+                  badAdapter.put(
+                      new CreateObjectRequest(
+                          uniqueKey("it/invalid-credentials-put"),
+                          new ByteArrayInputStream(bytes),
+                          "application/octet-stream",
+                          (long) bytes.length,
+                          sha256(bytes),
+                          Map.of())))
+          .isInstanceOf(ObjectStorageException.class)
+          .satisfies(
+              e -> {
+                ObjectStorageException ise = (ObjectStorageException) e;
+                assertThat(ise.code()).isEqualTo(ObjectStorageErrorCode.ACCESS_DENIED);
+                assertThat(ise.getMessage()).doesNotContain(CANARY_SECRET);
+              });
+    } finally {
+      badClient.close();
+    }
+  }
+
+  @Test
+  @DisplayName("a network timeout is classified as transient (UNAVAILABLE or TIMEOUT)")
+  void a_network_timeout_is_classified_as_transient() throws IOException {
+    try (StallServer stall = new StallServer()) {
+      S3Client timeoutClient =
+          S3Client.builder()
+              .endpointOverride(URI.create("http://127.0.0.1:" + stall.port()))
+              .region(Region.of("garage"))
+              .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
+              .credentialsProvider(
+                  StaticCredentialsProvider.create(
+                      AwsBasicCredentials.create(ACCESS_KEY, SECRET_KEY)))
+              .httpClientBuilder(
+                  Apache5HttpClient.builder()
+                      .connectionTimeout(Duration.ofSeconds(5))
+                      .socketTimeout(Duration.ofSeconds(2)))
+              .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
+              .overrideConfiguration(
+                  ClientOverrideConfiguration.builder()
+                      .retryStrategy(StandardRetryStrategy.builder().maxAttempts(1).build())
+                      .build())
+              .build();
+      try {
+        GarageS3Adapter timeoutAdapter = new GarageS3Adapter(timeoutClient, BUCKET);
+        String key = uniqueKey("it/timeout");
+
+        assertThatThrownBy(() -> timeoutAdapter.head(key))
+            .isInstanceOf(ObjectStorageException.class)
+            .satisfies(
+                e -> {
+                  ObjectStorageException ise = (ObjectStorageException) e;
+                  assertThat(ise.code())
+                      .satisfies(
+                          c ->
+                              assertThat(
+                                      c == ObjectStorageErrorCode.UNAVAILABLE
+                                          || c == ObjectStorageErrorCode.TIMEOUT)
+                                  .as("a stalled endpoint is a transient failure, never terminal")
+                                  .isTrue());
+                  assertThat(ise.code().retryable()).isTrue();
+                  assertThat(ise.getMessage()).doesNotContain(key);
+                });
+      } finally {
+        timeoutClient.close();
+      }
+    }
+  }
+
+  @Test
+  @DisplayName("an unreachable endpoint is classified as transient, never terminal")
+  void an_unreachable_endpoint_is_classified_as_transient() throws IOException {
+    int port;
+    try (ServerSocket probe = new ServerSocket(0)) {
+      port = probe.getLocalPort();
+    }
+    S3Client deadClient =
+        S3Client.builder()
+            .endpointOverride(URI.create("http://127.0.0.1:" + port))
+            .region(Region.of("garage"))
+            .serviceConfiguration(S3Configuration.builder().pathStyleAccessEnabled(true).build())
+            .credentialsProvider(
+                StaticCredentialsProvider.create(
+                    AwsBasicCredentials.create(ACCESS_KEY, SECRET_KEY)))
+            .httpClientBuilder(
+                Apache5HttpClient.builder()
+                    .connectionTimeout(Duration.ofSeconds(2))
+                    .socketTimeout(Duration.ofSeconds(2)))
+            .requestChecksumCalculation(RequestChecksumCalculation.WHEN_REQUIRED)
+            .overrideConfiguration(
+                ClientOverrideConfiguration.builder()
+                    .retryStrategy(StandardRetryStrategy.builder().maxAttempts(1).build())
+                    .build())
+            .build();
+    try {
+      GarageS3Adapter deadAdapter = new GarageS3Adapter(deadClient, BUCKET);
+
+      assertThatThrownBy(() -> deadAdapter.head(uniqueKey("it/unreachable")))
+          .isInstanceOf(ObjectStorageException.class)
+          .satisfies(
+              e -> {
+                ObjectStorageException ise = (ObjectStorageException) e;
+                assertThat(ise.code().retryable()).isTrue();
+                assertThat(ise.code())
+                    .satisfies(
+                        c ->
+                            assertThat(
+                                    c == ObjectStorageErrorCode.UNAVAILABLE
+                                        || c == ObjectStorageErrorCode.TIMEOUT)
+                                .as("an unreachable endpoint is transient, never terminal")
+                                .isTrue());
+              });
+    } finally {
+      deadClient.close();
+    }
+  }
+
+  /**
+   * A minimal local TCP server that accepts connections and never answers — the honest stand-in for
+   * a network that stalls mid-request. The SDK's socket timeout fires deterministically.
+   */
+  private static final class StallServer implements AutoCloseable {
+
+    private final ServerSocket server;
+    private final List<Socket> sockets =
+        java.util.Collections.synchronizedList(new ArrayList<Socket>());
+    private final Thread acceptor;
+    private volatile boolean running = true;
+
+    StallServer() throws IOException {
+      server = new ServerSocket();
+      server.setReuseAddress(true);
+      server.bind(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+      acceptor =
+          new Thread(
+              () -> {
+                while (running) {
+                  try {
+                    sockets.add(server.accept());
+                  } catch (IOException acceptFailure) {
+                    break;
+                  }
+                }
+              },
+              "stall-server-acceptor");
+      acceptor.setDaemon(true);
+      acceptor.start();
+    }
+
+    int port() {
+      return server.getLocalPort();
+    }
+
+    @Override
+    public void close() {
+      running = false;
+      for (Socket socket : new ArrayList<>(sockets)) {
+        try {
+          socket.close();
+        } catch (IOException ignored) {
+          // best effort
+        }
+      }
+      try {
+        server.close();
+      } catch (IOException ignored) {
+        // best effort
+      }
+      acceptor.interrupt();
+    }
   }
 }
