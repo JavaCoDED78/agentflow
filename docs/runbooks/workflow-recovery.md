@@ -31,6 +31,14 @@ Because of this, **most runs fix themselves within ~35 s** (lease lifetime
 config). Do not intervene on a run that is still `RUNNING`. Check metrics and logs
 first (§2–3); only act if it does not move.
 
+The automatic path above is **verified, not aspirational**: the S07-15 kill/restart
+fault-injection test (`WorkflowWorkerCrashRecoveryIT`, `integrationTest`) kills a
+worker that holds a run mid-step, waits for the lease to expire, raises a second
+worker and asserts the re-claim — ownership transfer fenced by `lease_epoch` — within
+60 s of the lease expiry (see `durable-execution.md` §10). If a deploy shows the
+`recovery pass reclaimed ...` line for a run that was in flight, that IS the verified
+path working, not an anomaly.
+
 The one case that does **not** recover on its own is a run parked in
 `WAITING_FOR_APPROVAL` (an approval) or `RETRY_WAIT` (retry backoff) — it is waiting
 for something outside the engine (§6).
@@ -135,6 +143,43 @@ FROM   workflow_events
 WHERE  tenant_id = ? AND run_id = ?
 ORDER BY occurred_at;
 ```
+
+**Checkpoint payload state** — a step's output larger than the inline bound lives in object
+storage, never in a column; the row keeps only the reference. Check which steps hold an external
+checkpoint and verify the reference decodes before assuming the checkpoint is reusable:
+
+```sql
+SELECT s.step_key,
+       s.output_schema_version,
+       CASE WHEN s.output_inline IS NOT NULL THEN 'inline'
+            WHEN s.output_ref    IS NOT NULL THEN 'external'
+            ELSE 'none' END AS checkpoint_kind,
+       s.output_ref
+FROM   workflow_step_runs s
+JOIN   workflow_runs r ON r.id = s.run_id
+WHERE  r.tenant_id = ? AND s.run_id = ?;
+```
+
+An `external` row points at `checkpoints/<tenantId>/<runId>/<stepRunId>` in Garage — the key is
+server-generated from the step-run id (`CheckpointObjectKey`, never a client value), and the
+stored `output_ref` decodes to bucket/key/size/SHA-256/content-type. A row whose reference cannot
+be decoded, or whose bytes fail the checksum re-verification, is **not** a reusable checkpoint —
+recovery re-executes the step rather than trusting it. If the object is gone while the row is live,
+the consumer reports the loss honestly (a `get`/`head` miss); this is not a reason to hand-delete
+anything — see the cleanup rules below.
+
+**Artifact cleanup rules (checkpoints).** Two facts, both enforced in code:
+
+1. **Never delete a checkpoint object by hand** to "fix" a drift. The PostgreSQL row is authoritative
+   for ownership; an orphaned object is reconciled by the operator-visible orphan sweep
+   (`S10-02F`, not yet built — see `docs/storage/garage-s3.md` §9), which reports and lets an
+   operator decide. Deleting objects by hand is not a supported recovery action.
+2. **Retention is the owner's lifecycle rule** (`ADR-024` rule 8): a checkpoint is retained until
+   the run reaches a terminal state and the checkpoint is no longer needed for recovery — the
+   application-side fix-up that deletes the object and clears `output_ref` is **not yet a shipped
+   code path**. Today the worker deletes an object only in the best-effort compensation path after
+   a failed put-then-persist (`CheckpointAdapter`, `ADR-024` §9), never as a terminal-state sweep.
+   If a checkpoint object is stale or orphaned, report it — do not delete it.
 
 ---
 
@@ -322,3 +367,5 @@ If an approval was granted but the run stays `WAITING_FOR_APPROVAL`:
 | Cancel API | `POST /api/v1/runs/{runId}/cancel` → `202 CANCEL_REQUESTED` |
 | Retry decision | `error_class` token (transient → retry, else terminate) — `error-taxonomy.md` |
 | Exactly-once policy | `ADR-003`, invariant 6 — tool idempotency (registry risk class + retry metadata) |
+| Large checkpoint payload | `checkpoints/<tenantId>/<runId>/<stepRunId>` in Garage (not in the row — ref in `workflow_step_runs.output_ref`); key = `CheckpointObjectKey`; `S10-02F` orphan sweep (not yet built), `docs/storage/garage-s3.md` §9 |
+| Kill/restart verification | `WorkflowWorkerCrashRecoveryIT` (`integrationTest`, S07-15) — re-claim within 60 s of lease expiry |

@@ -275,6 +275,36 @@ checkpoint only when the stored `output_schema_version` matches the step's curre
 version (invariant 13); a mismatch re-executes the step rather than serving a stale value. Reuse is
 a recovery-time decision, independent of the transition itself.
 
+### 5.1 Large-payload checkpoints — object storage and artifact cleanup
+
+A large payload never reaches a column. The bytes are externalized through the object-storage port
+(`storage`, provider-neutral) under the server-generated, tenant-scoped key
+`checkpoints/<tenantId>/<runId>/<stepRunId>` (`CheckpointObjectKey` — the server-issued step-run id,
+never a client-supplied filename or key; `ADR-024` rule 6), and the row keeps only the reference —
+bucket, key, size, SHA-256 and content type — in `output_ref`. The provider-facing contract — five
+operations, the error classification, the bounded retry policy — is
+[`docs/storage/garage-s3.md`](../storage/garage-s3.md) (and the contract spec
+[`object-storage.md`](object-storage.md)); the PostgreSQL row is authoritative for ownership and
+the object is never the authorization source.
+
+The two writes are sequenced **put-then-persist** — the upload is a network call and never holds a
+pooled connection. On any failure after the put, the object is deleted **best-effort**
+(`ADR-024` §9: no untracked object bytes persist); the cleanup fault is logged and never masks the
+original failure, which is always rethrown so the worker can classify it. Neither write is
+idempotent on purpose — the row write is the fencing record and the storage write is a
+replace-on-repeat upsert. Checkpoint retention is the owner's lifecycle rule (`ADR-024` rule 8:
+retained until the run reaches a terminal state and the checkpoint is no longer needed for
+recovery — an application-side fix-up that deletes the object and clears `output_ref` is not yet a
+shipped code path); the checkpoint is not deleted merely because a step is done, and no code path
+in the worker does so today.
+
+**Artifact cleanup rules.** A stray checkpoint object is **never** deleted by hand to "fix" a drift:
+the row is authoritative for ownership; an orphan object is reconciled by the operator-visible
+orphan sweep (`S10-02F`, not yet built — `garage-s3.md` §9), which reports and lets an operator
+decide; and a row whose object is gone is reported honestly (a `get`/`head` miss), never silently
+accepted. A checkpoint whose stored reference cannot be decoded, or whose bytes do not re-check
+(truncated or hash-mismatched), is a failure, never a reusable checkpoint.
+
 ---
 
 ## 6. Attempt history — the crash window made diagnosable
@@ -428,6 +458,9 @@ recovery proves.
   lease, checkpoint, attempt).
 - **Operator recovery** — [`docs/runbooks/workflow-recovery.md`](../runbooks/workflow-recovery.md)
   (stuck runs, diagnostics, safe recovery).
+- **Large-payload checkpoints (object storage)** — [`docs/storage/garage-s3.md`](../storage/garage-s3.md)
+  (the checkpoint key convention, the five-operation contract, the cleanup/orphan rule) and the
+  contract spec [`object-storage.md`](object-storage.md).
 - **Module public API** — [`module-api.md`](module-api.md); **module ownership** —
   [`module-map.md`](module-map.md).
 - **Migration** — [`V3_3_6__create_workflow_runs_and_steps.sql`](../../apps/agentflow-app/src/main/resources/migrations/V3_3_6__create_workflow_runs_and_steps.sql),
