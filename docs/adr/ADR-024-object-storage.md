@@ -271,9 +271,15 @@ never contain credentials, document text, prompts or object content.
     requirement needs physical per-tenant isolation, that is a new ADR — not a
     one-line change.
 - **Follow-ups:**
-  - `S07-06C`/`S07-06D`/`S07-06H` — the Garage adapter implements the contract
-    against this policy (streaming put/get, `head`, idempotent `delete`,
+  - `S07-06C`/`S07-06D`/`S07-06E`/`S07-06F` — the Garage adapter implements the contract
+    against this policy (streaming put/get, `head`, `list`, idempotent `delete`,
     checksum-verified writes, error classification).
+  - `S07-06H` (landed) — the §9-equivalent integration/contract suite against the
+    real pinned Garage fixture (`GarageS3AdapterIT`): the full contract scenario set —
+    put/get/head/list/delete, streaming, metadata, missing object, repeats, different-content
+    replace, stream-ownership on success and failure, invalid credentials (leak-checked against
+    a canary, never the provider), the network-timeout classification — with a best-effort
+    sweep of every `it/` prefix after the run.
   - `S07-06G` (landed) — the storage access policy: least-privilege runtime
     credentials, public access not configurable, no administrative operations at the
     runtime credential, tenant authorization left to the consuming application service.

@@ -41,7 +41,7 @@ timeout, a throttling classification or `429`/`5xx`, a `401`/`403`, a model-leve
 or a transport fault; only `UNAVAILABLE`/`TIMEOUT` are retryable (the retry loop itself lives in the
 bounded wired client, never in the adapter) and the provider's request/correlation id, when supplied,
 is preserved on the contract exception.
-The storage access policy landed with `S07-06G` — the runtime credential is least-privilege (read/write/head/list/delete on the working bucket only, never an administrative operation) and is never placed in object metadata, logs, traces or Kafka; public access is not configurable (fail-closed); tenant authorization stays with the consuming application service by PostgreSQL ownership record, never the adapter — see §11.2.
+The storage access policy landed with `S07-06G` — the runtime credential is least-privilege (read/write/head/list/delete on the working bucket only, never an administrative operation) and is never placed in object metadata, logs, traces or Kafka; public access is not configurable (fail-closed); tenant authorization stays with the consuming application service by PostgreSQL ownership record, never the adapter — see §11.2. The §9-equivalent integration/contract suite landed with `S07-06H`: `GarageS3AdapterIT` runs the full suite against the real pinned Garage fixture (the same image the compose stack runs) — put/get/head/list/delete, streaming, metadata, missing object, repeat operations, different-content replace, pagination, stream ownership, invalid credentials and the network-timeout classification — plus a best-effort sweep of every `it/` prefix after the run.
 Java-shaped signatures below are **indicative contract sketches** where they differ from the code;
 where the code is exact, the code is normative. Naming, annotations and exact method shapes must not
 deviate from this contract without an ADR.
@@ -276,7 +276,8 @@ the single substitution point. The suite lives next to the adapter (e.g. a share
 and a fixture per run. The unit suite over the contract itself lands with `S07-06B`; the adapter's own
 unit suite (`GarageS3AdapterTest`) and integration suite (`GarageS3AdapterIT`, real Garage) land with
 `S07-06C` (put path), `S07-06D` (get path) and `S07-06E` (head/list/delete); the full (§9-equivalent)
-suite against the real Garage fixture lands with `S07-06H`; this section is its specification.
+suite against the real Garage fixture landed with `S07-06H` (`GarageS3AdapterIT`); this section is
+its specification.
 The unit suite covers the contract's invariants directly: type safety, provider neutrality, validation
 and failure encoding — it is not a Garage suite (that is `S07-06H`).
 
@@ -345,7 +346,7 @@ while (page.hasMore()) { page = storage.list("checkpoints/" + tenantId + "/", pa
 | `S07-06E` (landed) | `head` + paginated `list` + idempotent `delete` |
 | `S07-06F` (landed) | Unified error policy — one mapper for every operation, retryable/permanent classification, requestId correlation |
 | `S07-06G` (landed) | Storage access policy — least-privilege runtime credentials, public access not configurable, no administrative operations at the runtime credential, tenant authorization stays in the consuming application service |
-| `S07-06H` | Garage integration/contract test suite (the §9 suite against a real Garage) |
+| `S07-06H` (landed) | Garage integration/contract test suite — the §9 suite against the real Garage fixture (`GarageS3AdapterIT`) |
 
 The contract is **sufficient** for both document originals and workflow artifacts and is **not** a
 Garage-specific type. Unit tests for future adapters are specified in §9 and land with `S07-06B` /
@@ -368,7 +369,7 @@ against this contract and ADR-024, never as shipped behaviour:
 | 7 | `S07-06E` (landed) | `head` + paginated `list` (server-side prefix only) + idempotent `delete` |
 | 7 | `S07-06F` (landed) | Unified error policy — one mapper for every operation, `UNAVAILABLE`/`TIMEOUT` retryable, everything else not; requestId preserved when supplied |
 | 7 | `S07-06G` (landed) | Credentials: provisioning/admin vs runtime separation; public access not configurable (fail-closed); tenant authorization stays in the consuming application service — never the adapter |
-| 7 | `S07-06H` | Garage integration/contract test suite — the §9 suite against a real Garage fixture |
+| 7 | `S07-06H` (landed) | Garage integration/contract test suite — the §9 suite against the real Garage fixture (`GarageS3AdapterIT`) |
 | 7 | `S07-06I` | `StorageHealthIndicator` + bounded storage metrics (`operation`, `result` — never tenant/key/filename) |
 | 7 | `S07-06J` | Garage adapter developer guide (`docs/storage/garage-s3.md`) |
 | 7 | `S07-07` | Workflow checkpoints — `output_ref` (ref + checksum + size + `output_schema_version`) + the large-payload path; checkpoint key convention `checkpoints/<tenantId>/<runId>/<stepRunId>[.<ext>]` |
