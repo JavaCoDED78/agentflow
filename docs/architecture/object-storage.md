@@ -260,7 +260,7 @@ never constrains a consumer's lifecycle.
 - `knowledgebase` generates the document key: `documents/<tenantId>/<documentId>[.<ext>]`, with the
   extension a content-type hint (a closed whitelist) and never a path segment — so a hostile or
   prompt-injected filename can never become an object path or leak across tenants.
-- `workflowexecution` generates the checkpoint key (its convention is `S07-07`'s, not yet built).
+- `workflowexecution` generates the checkpoint key: `checkpoints/<tenantId>/<runId>/<stepRunId>` (`S07-07`, landed — the key carries the server-issued step-run id, never a client identifier).
 - The port treats the key as an opaque, structurally-validated string; it never interprets it.
   `storage` never derives, rewrites or validates tenant scope from the key.
 - A client-supplied key is a contract violation: the port validates the key structurally (blank,
@@ -354,13 +354,10 @@ The contract is **sufficient** for both document originals and workflow artifact
 Garage-specific type. Unit tests for future adapters are specified in §9 and land with `S07-06B` /
 `S07-06H`.
 
-### 11.1 Integration scenarios — Sprint 7 / 10 / 15 (planned)
+### 11.1 Integration scenarios — Sprint 7 / 10 / 15 (planned; the S07-07 checkpoint scenario is landed)
 
 These are the cross-module scenarios that exercise the contract end to end. The
-`storage` root-package contract is in code (`S07-06B`, landed) and the adapter's `put`
-is in code (`S07-06C`/`S07-06D`, landed); the consuming paths are not — so the scenarios are recorded
-here as planned, each checked
-against this contract and ADR-024, never as shipped behaviour:
+`storage` root-package contract is in code (`S07-06B`, landed) and the adapter's `put`/`get`/`head`/`list`/`delete` paths are in code (`S07-06C`…`S07-06I`, landed); the consuming paths are partially landed — the `workflowexecution` large-payload checkpoint path (`S07-07`) is in code, while the `knowledgebase` document originals path (S10-02) is not — so the scenarios are recorded here as planned, each checked against this contract and ADR-024, never as shipped behaviour:
 
 | Sprint | Task | Scenario (planned) |
 |---|---|---|
@@ -374,7 +371,7 @@ against this contract and ADR-024, never as shipped behaviour:
 | 7 | `S07-06H` (landed) | Garage integration/contract test suite — the §9 suite against the real Garage fixture (`GarageS3AdapterIT`) |
 | 7 | `S07-06I` (landed) | Storage health/metrics wiring (`StorageHealthIndicator` + `agentflow.storage.operation.*` metrics) |
 | 7 | `S07-06J` (landed) | Garage adapter developer guide — [`docs/storage/garage-s3.md`](../storage/garage-s3.md) |
-| 7 | `S07-07` | Workflow checkpoints — `output_ref` (ref + checksum + size + `output_schema_version`) + the large-payload path; checkpoint key convention `checkpoints/<tenantId>/<runId>/<stepRunId>[.<ext>]` |
+| 7 | `S07-07` (landed) | Workflow checkpoints — `output_ref` (ref + checksum + size + `output_schema_version`) + the large-payload path; checkpoint key convention `checkpoints/<tenantId>/<runId>/<stepRunId>[.<ext>]` |
 | 10 | `S10-02` | Garage bucket provisioning + key convention (`documents/<tenantId>/<documentId>[.<ext>]`, private bucket) |
 | 10 | `S10-02A` | Idempotent bucket provisioning Job/script; bucket exists check before storage integration tests |
 | 10 | `S10-02B` | `DocumentObjectStorageService` — server-generated keys via a key builder, checksum + metadata, provider-neutral `ObjectReference` |

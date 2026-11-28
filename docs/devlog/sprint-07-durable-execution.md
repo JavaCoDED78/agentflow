@@ -820,41 +820,63 @@ No new migration — the `workflow_step_runs` columns (`step_key`, `output_inlin
 ## S07-07 — Persist a redacted, reusable per-step checkpoint for recovery (S07-07).
 
 - **Persist a redacted, reusable per-step checkpoint for recovery (S07-07).** A completed step's
-  output is now stored as a checkpoint the recovery path can reuse instead of re-executing the
-  step. The output is stored inline in the new nullable `workflow_step_runs.output_inline`, with
-  its `output_schema_version`, bounded to `agentflow.checkpoint.max-inline-bytes` (256 KiB by
-  default). It is redacted before it is persisted (invariant 8), and recovery reuses it only when
-  the stored schema version matches the step's current output-schema version (invariant 13); a
-  mismatch re-executes rather than serving a stale value. `output_ref` stays NULL — the
-  large-payload path (object storage + ref/checksum) is `S15-06`.
+  output is stored as a checkpoint the recovery path can reuse instead of re-executing the step.
+  The output is stored inline in the nullable `workflow_step_runs.output_inline`, with its
+  `output_schema_version`, bounded to `agentflow.checkpoint.max-inline-bytes` (256 KiB by default).
+  It is redacted before it is persisted (invariant 8), and recovery reuses it only when the stored
+  schema version matches the step's current output-schema version (invariant 13); a mismatch
+  re-executes rather than serving a stale value. A step whose redacted output exceeds the inline
+  bound is <b>externalized to object storage</b> instead: only its schema version, the object
+  reference (bucket/key/size/SHA-256) and nothing else lands in the row, the binary content never
+  does.
 - **`CheckpointAdapter` — the single seam that saves and reuses a step's checkpoint.** It redacts
   the output via `CheckpointRedactor`, bounds it to `agentflow.checkpoint.max-inline-bytes`,
-  persists it through `WorkflowStepRunRepository.saveCheckpoint` (guarded by the tenant, the
-  `lease_epoch` fence and a `SUCCEEDED` step), and answers the reuse decision `canReuseCheckpoint`
-  (stored `output_schema_version` matches the current version and the output is inline). It is the
-  seam the future step executor calls on `SUCCEEDED` and before a re-run; here it is exercised by
-  unit tests directly.
+  persists the inline path through `WorkflowStepRunRepository.saveCheckpoint`, and — for a large
+  output — externalizes the payload through `ObjectStoragePort` (the large-payload path), persisting
+  only the reference via `saveExternalCheckpoint`. On any failure after the put — an unresolvable
+  step row, a rejected guarded write, a storage failure — the uploaded object is deleted best-effort
+  (ADR-024 §9: no untracked object bytes), and the original failure is always rethrown so the
+  caller can classify it (a storage outage is transient, a rejected write is a fence failure). The
+  reuse decision `canReuseCheckpoint` and the `loadExternalOutputs` read path (tenant-scoped, size
+  and checksum verified, schema-version gated) answer the recovery and downstream-wiring consumers.
+- **Object-storage key and reference discipline.** A large checkpoint is written under
+  `checkpoints/<tenant-id>/<run-id>/<step-run-id>` (never a raw output or run-scoped identifier),
+  addressed by a server-generated `ObjectReference` whose bucket/key/size/SHA-256 the repository
+  validates before the row is written. The row stores exactly one of `output_inline` or
+  `output_ref` — never both (the `CHECK(output_ref IS NULL OR output_inline IS NULL)`, enforced by
+  V3_3_15).
 - **A configurable size bound for inline checkpoints.** `agentflow.checkpoint.max-inline-bytes`
   defaults to `262_144` (256 KiB); a value below 1 fails startup (`@Min(1)`).
+- **A bounded read cap for external payloads.** The externalized read path refuses a reference whose
+  declared size is out of range (negative or above the step-output bound,
+  `agentflow.execution.max-output-bytes`) before it allocates or reads a single byte — the stored
+  reference is server-written but the row is not strictly trusted.
 
 #### What changed
 - Migration `V3_3_15__add_step_checkpoint_outputs.sql` (`owner: workflowexecution`) adds the
   nullable `workflow_step_runs.output_inline TEXT` and `output_schema_version TEXT`, each carrying a
   `COMMENT` attributing it to S07-07 / `workflowexecution` and invariant 8. A `CHECK(output_ref IS
-  NULL OR output_inline IS NULL)` enforces that a row never carries both an inline checkpoint and
-  an object-storage ref.
-- `workflowexecution.domain.Checkpoint` is the persisted value type (`schemaVersion`, `output`);
-  `workflowexecution.persistence.CheckpointSnapshot` is the row-mapped projection.
+  NULL OR output_inline IS NULL)` enforces that a row never carries both an inline checkpoint and an
+  object-storage ref.
+- `workflowexecution.domain.Checkpoint` is the persisted inline value type (`schemaVersion`, `output`);
+  `workflowexecution.persistence.CheckpointSnapshot` is the row-mapped projection (`schemaVersion`,
+  `outputInline`, `ref`).
 - `workflowexecution.persistence.WorkflowStepRunRepository` gains `saveCheckpoint(tenantId, runId,
   stepKey, expectedLeaseEpoch, Checkpoint)` (a guarded conditional update that joins `workflow_runs`
-  for the tenant, fences by `lease_epoch`, and matches only a `SUCCEEDED` step) and
-  `findCheckpoint(tenantId, runId, stepKey)` (tenant-scoped, returns the snapshot or empty).
-- `workflowexecution.application.CheckpointRedactor` redacts bearer/authorization headers, common
-  secret JSON keys (`password`, `token`, `api_key`, `access_token`, `client_secret`, …),
-  social-security numbers, credit-card numbers and emails before persist.
-- Unit tests cover the redactor rules, the adapter's redact/size-reuse decisions, the repository's
-  tenant/lease/status guard, and the migration's nullable columns, S07-07 attribution and
-  `output_ref`/`output_inline` mutual exclusion (integration).
+  for the tenant, fences by `lease_epoch`, and matches only a `SUCCEEDED` step), `findCheckpoint`
+  (tenant-scoped), `findStepId` (the step-run id used to build the object-storage key),
+  `saveExternalCheckpoint` (the guarded reference write — same tenant/fence/status guard, never
+  overwrites an inline value) and `findExternalCheckpoints` (tenant-scoped extraction of the
+  externalized references).
+- `workflowexecution.application.CheckpointAdapter` is the single seam: redact → size-bound → persist
+  (inline or external). `CheckpointRedactor` redacts bearer/authorization headers, common secret JSON
+  keys (`password`, `token`, `api_key`, `access_token`, `client_secret`, …), social-security numbers,
+  credit-card numbers and emails before persist.
+- `workflowexecution.application.WorkflowWorker` persists a checkpoint on `SUCCEEDED` through the
+  adapter (best-effort — a storage fault leaves the run untouched and the next poll re-drives it), and
+  enriches the input-wiring map from `loadExternalOutputs` so large outputs reach downstream
+  consumers.
+- `AgentFlowProperties.Checkpoint.max-inline-bytes` (default 256 KiB) bounds the inline path.
 
 #### Why
 Recovery must be able to answer "is this step's result still valid?" without re-executing a step.
@@ -862,19 +884,28 @@ The checkpoint is the idempotency-key pattern (`S07-01`, dedupe by input) extend
 recovery compares the stored schema version with the current one, and only when they match accepts
 the stored output. Redaction before persist (invariant 8) keeps secrets out of the row; the size
 bound keeps the hot path small; the schema-version gate (invariant 13) makes a changed output
-contract a re-execution rather than a silent stale value. `output_ref` is left NULL because the
-object-storage path is out of scope until `S15-06`, so the mutual-exclusion `CHECK` simply protects
-that invariant for the future.
+contract a re-execution rather than a silent stale value. The large-payload path bounds the row to a
+reference — never binary content — so the `workflow_step_runs` table stays a metadata-only index
+while a multi-megabyte payload lives in object storage (ADR-024). The size and checksum of the stored
+reference are re-verified before any payload is returned, so a corrupt row fails loudly rather than
+serving a stale or truncated value.
 
 #### Verification
-No exact test-count is recorded in the S07-07 entry (the verification was recorded in the S07-07 CHANGELOG summary and in sibling tasks' records); what the entry fixes and proves:
-- Unit tests cover the redactor rules, the adapter's redact/size-reuse decisions, and the repository's tenant/lease/status guard.
-- The migration is verified by the integration suite (`MigrationsTest`): `workflow_step_runs` nullable checkpoint columns, the S07-07/`workflowexecution` attribution and the `output_ref`/`output_inline` mutual exclusion.
+- Unit tests cover the redactor rules, the adapter's redact/size/external/reuse decisions, the
+  repository's tenant/lease/status guard on both write methods, the guarded external write and the
+  stale-schema reuse decision.
+- `CheckpointLargePayloadIT` (integration, real PostgreSQL + in-memory fake storage port) —
+  externalizes a large output and reads it back verified over real SQL; a stale fence deletes the
+  uploaded object (no untracked bytes) and propagates the fence failure; a cross-tenant read is
+  indistinguishable from missing; a stale-schema checkpoint is skipped.
+- `MigrationsTest` (integration, real PostgreSQL) — the nullable columns, the S07-07 attribution and
+  the `output_ref`/`output_inline` mutual exclusion.
 
 #### Tests
 - `CheckpointRedactor` — the redaction rules (bearer/authorization headers, secret JSON keys, social-security numbers, credit-card numbers, emails).
-- `CheckpointAdapter` — the redact/size-reuse decisions (stored `output_schema_version` match; inline-only output).
-- `WorkflowStepRunRepository` — the tenant/lease/status guard on `saveCheckpoint` (tenant-scoped, `lease_epoch` fence, `SUCCEEDED` step only).
+- `CheckpointAdapter` — the redact/size/external/reuse decisions (inline path; large path; size cap; reuse with a matching schema).
+- `WorkflowStepRunRepository` — the tenant/lease/status guard on `saveCheckpoint`; the guarded write on `saveExternalCheckpoint`; the tenant-scoped reads.
+- `CheckpointLargePayloadIT` (integration, real PostgreSQL + in-memory fake storage port) — the large-payload path end to end (externalize → verify on load → stale-fence cleanup → cross-tenant denial → stale-schema skip).
 - `MigrationsTest` (integration, real PostgreSQL) — the nullable columns, the S07-07 attribution and the `output_ref`/`output_inline` mutual exclusion.
 
 #### Docs
