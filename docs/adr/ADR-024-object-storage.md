@@ -290,6 +290,12 @@ never contain credentials, document text, prompts or object content.
     registry, and `StorageHealthIndicator` — a bounded single-key list probe on a non-critical
     health group, so a down Garage is an operator observation on `/health`, never a pod re-routing
     signal.
+  - `S10-02A` (landed) — the idempotent bucket provisioning script
+    (`scripts/garage-provision-bucket.sh`) — creates or verifies the private bucket via the
+    container-local admin path (never the app's runtime credential), refuses a public bucket with
+    a non-zero exit and a manual recovery note, and is re-runnable at any time — plus the
+    bucket-existence/configuration pre-check in `GarageS3AdapterIT` (`awaitBucket()` +
+    `verifyBucketPrivacy()`, website access off before any test runs).
   - `S10-02F` — the orphan cleanup / reconciliation sweep (`list` over
     tenant-scoped prefixes + `head` + a diff against the metadata rows,
     operator-visible output, never blind deletion).

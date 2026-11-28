@@ -79,6 +79,15 @@ import software.amazon.awssdk.services.s3.model.S3Object;
  * run. The suite runs against the same pinned image and the same Garage S3 API locally and in CI,
  * never requires an external account or network beyond the pinned local image, and leaves the
  * bucket clean so a repeated run starts from an empty suite.
+ *
+ * <p><b>S10-02A — bucket existence/configuration pre-check.</b> Before any test runs, the suite
+ * proves the auto-bootstrapped bucket exists <em>and</em> is configured correctly: website (public)
+ * access disabled, so the bucket stays private. The existence half is {@link #awaitBucket()} (a
+ * bounded {@code headBucket}); the configuration half is {@link #verifyBucketPrivacy()}, which
+ * shells into the container over the same admin path the provisioning script ({@code
+ * scripts/garage-provision-bucket.sh}) uses — the container-local RPC secret, never the app's
+ * runtime credential. A public bucket fails the suite fast instead of the tests exercising an
+ * unintended configuration.
  */
 @Testcontainers
 @DisplayName(
@@ -171,6 +180,9 @@ class GarageS3AdapterIT {
             .build();
     adapter = new GarageS3Adapter(s3Client, BUCKET);
     awaitBucket();
+    // S10-02A — existence (headBucket) and configuration (bucket is private) both verified
+    // before any test runs.
+    verifyBucketPrivacy();
   }
 
   @AfterAll
@@ -252,6 +264,62 @@ class GarageS3AdapterIT {
           throw new IllegalStateException("interrupted waiting for bucket readiness", exception2);
         }
       }
+    }
+  }
+
+  /**
+   * S10-02A — verify the bucket is <b>private</b>, before any test runs: the auto-bootstrapped
+   * bucket must not expose website (public) access. The existence half is {@link #awaitBucket()};
+   * this method is the configuration half. It shells into the container over the same admin path
+   * {@code scripts/garage-provision-bucket.sh} uses (the container-local RPC secret — never the
+   * app's runtime credential) and reads the Garage CLI's {@code bucket info} output. A bucket that
+   * is missing (already proven present by {@link #awaitBucket()}), or that reports website access
+   * on, fails the suite loudly: an unintended configuration must never be exercised as a test.
+   */
+  private static void verifyBucketPrivacy() {
+    try {
+      org.testcontainers.containers.Container.ExecResult result =
+          garage.execInContainer("/garage", "bucket", "info", BUCKET);
+      String stdout = result.getStdout() == null ? "" : result.getStdout();
+      String stderr = result.getStderr() == null ? "" : result.getStderr();
+      if (result.getExitCode() != 0) {
+        throw new IllegalStateException(
+            "garage bucket info exited "
+                + result.getExitCode()
+                + " for bucket "
+                + BUCKET
+                + ": "
+                + stderr);
+      }
+      String websiteLine =
+          stdout
+              .lines()
+              .filter(line -> line.startsWith("Website access:"))
+              .findFirst()
+              .orElseThrow(
+                  () ->
+                      new IllegalStateException(
+                          "could not read 'Website access' from 'garage bucket info' output: "
+                              + stdout));
+      if (websiteLine.contains("true")) {
+        throw new IllegalStateException(
+            "bucket "
+                + BUCKET
+                + " has website (public) access enabled — the suite refuses to exercise an"
+                + " unintended public bucket");
+      }
+      if (!websiteLine.contains("false")) {
+        throw new IllegalStateException(
+            "could not determine website access ('" + websiteLine + "') — failing closed");
+      }
+    } catch (InterruptedException exception) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted checking bucket configuration", exception);
+    } catch (IllegalStateException exception) {
+      throw exception;
+    } catch (Exception exception) {
+      throw new IllegalStateException(
+          "cannot verify bucket " + BUCKET + " configuration (S10-02A)", exception);
     }
   }
 

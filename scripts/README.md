@@ -37,6 +37,43 @@ cluster, this probe proves a Compose-network client can reach the S3 API. A real
 S3 client (list/put/get, signing) is the `S10-03` / Sprint 7 deliverable, not
 this smoke gate.
 
+## `garage-provision-bucket.sh` (S10-02A)
+
+The Garage bucket provisioning gate. Idempotently creates (or verifies) the
+private object-storage bucket for a running compose stack — the provisioning
+contract behind the `core` profile's `--default-bucket` convenience:
+
+```bash
+bash scripts/garage-provision-bucket.sh                      # default: agentflow-garage / agentflow
+bash scripts/garage-provision-bucket.sh --container agentflow-garage --bucket agentflow
+bash scripts/garage-provision-bucket.sh --help
+```
+
+It is the admin/provisioning path (`ADR-024` rule 5): it shells into the Garage
+container over the container-local RPC (the RPC secret lives in the container)
+and never sees or uses the app's runtime credential
+(`AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `..._SECRET_KEY`). The app reaches the
+bucket only through its runtime key over the S3 API. Bucket/key creation, rotation
+and policies are operator-driven, out of the app process.
+
+Behaviour:
+
+- bucket **absent** — it creates it, then re-verifies;
+- bucket **present** — it changes nothing and re-verifies;
+- either way it then asserts the bucket exists and that **website (public) access
+  is off** — a public bucket is refused with a non-zero exit and a manual recovery
+  note, never silently "fixed" or silently accepted;
+- if provisioning fails partway (container down, cluster not healthy, RPC error,
+  insufficient RPC privilege), it exits non-zero with a recovery note naming the
+  next safe step — re-running it is always safe, and a partially created bucket is
+  left alone for the operator to inspect (`docker exec agentflow-garage /garage
+  bucket list` / `bucket info <name>`);
+- repeated runs are safe (a no-op verify on a correctly configured bucket).
+
+What it never does: enable website access, mint a public URL, create or modify S3
+keys, or touch the runtime credential. The `GarageS3AdapterIT` suite proves the
+same contract before any test runs (`verifyBucketPrivacy()`).
+
 ## `observability-clean-start-test.sh` (S13-20)
 
 The observability clean-start test. Drops the observability stack's state volumes
