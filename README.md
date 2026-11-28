@@ -237,6 +237,34 @@ network-timeout classification — against the real pinned Garage image (the sam
 the Compose stack runs), with a best-effort sweep of every `it/` prefix after the
 run.
 
+The observability wiring lands with `S07-06I`:
+
+- `GarageS3Adapter` wraps every contract operation in a bounded metering
+  wrapper — `agentflow.storage.operation.total` (counter, `operation` closed set +
+  `result` closed set), `agentflow.storage.operation.errors.total` (counter,
+  `operation`) and `agentflow.storage.operation.latency.seconds` (timer,
+  `operation` + `result`, percentiles-histogram opt-in via `application.yml`) —
+  registered on the shared meter registry, with bounded labels only (no tenant /
+  key / filename / identifier, never a secret). A missing object (`head` →
+  `Optional.empty()`, `delete` → `ALREADY_ABSENT`) is a successful outcome — it
+  never increments the errors counter. A `null` registry (the no-observability /
+  standby path) makes the metering a silent no-op.
+- `StorageHealthIndicator` probes the Garage endpoint with a bounded single-key
+  list request (`maxKeys=1`, no prefix, no content read) and reports `UP` / `DOWN`
+  with a fixed safe detail (never the endpoint, bucket, request id or exception
+  class). Like the Redis `cache` group, it is deliberately excluded from the
+  readiness/liveness probes — a down Garage is an operator observation on
+  `/health`, never a pod re-routing signal. Both sides of the wiring are gated on
+  the same opt-in condition as the adapter (`agentflow.storage.enabled=true`) and
+  carry no credential field.
+- **Runtime roles that reach Garage:** the API deployment (document catalog/metadata
+  over `/api/v1`), the ingestion-worker deployment (document payloads via the
+  `DocumentPayloadStore` path) and the workflow-worker deployment (checkpoint
+  payloads) — all three drive consumers of `storage` (`knowledgebase → storage`,
+  `workflowexecution → storage`). The `agentflow-mcp-lab` service never reaches
+  Garage (read-only fixture, no JDBC/driver), and this is the same set the `S15-25`
+  NetworkPolicy gates.
+
 The rules every object flow obeys (fixed in
 [`ADR-024`](docs/adr/ADR-024-object-storage.md)):
 

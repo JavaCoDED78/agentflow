@@ -4,10 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.agentflow.config.StorageAdapterConfiguration;
 import com.example.agentflow.config.StorageClientConfiguration;
+import com.example.agentflow.config.StorageHealthIndicator;
 import com.example.agentflow.storage.adapter.GarageS3Adapter;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
+import org.springframework.boot.health.contributor.HealthIndicator;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.boot.validation.autoconfigure.ValidationAutoConfiguration;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -24,6 +26,12 @@ import software.amazon.awssdk.services.s3.S3Client;
  *   <li>the adapter bean is created only when its client is created (same condition), so an enabled
  *       context can never construct an adapter over a missing client.
  * </ul>
+ *
+ * <p>S07-06I extends the wiring with the bounded storage metering (the {@code
+ * agentflow.storage.operation.*} meters) and the storage health indicator: the adapter is
+ * constructed with the shared meter registry through {@code ObjectProvider} (absent in a sliced
+ * context — metering is a silent no-op), and the {@link StorageHealthIndicator} bean is owned by
+ * the same opt-in condition as the adapter.
  *
  * <p>{@link GarageS3Adapter} holds no secrets itself — the credentials stay inside the shared
  * client — so there is nothing credential-shaped to assert on the adapter beyond safe toString.
@@ -78,6 +86,40 @@ class StorageAdapterConfigurationTest {
               assertThat(client)
                   .as("an adapter needs a shared client — the same wiring condition must gate both")
                   .isNotNull();
+            });
+  }
+
+  @Test
+  void storage_health_indicator_is_absent_when_storage_is_disabled() {
+    runner()
+        .run(
+            context -> {
+              assertThat(context.getStartupFailure()).isNull();
+              assertThat(context.getBeanNamesForType(HealthIndicator.class)).isEmpty();
+            });
+  }
+
+  @Test
+  void storage_health_indicator_is_wired_when_storage_is_enabled() {
+    runner(
+            "agentflow.storage.enabled=true",
+            "agentflow.storage.endpoint=http://garage.test:3900",
+            "agentflow.storage.bucket=agentflow-it",
+            "AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY=access-key-stand-in",
+            "AGENTFLOW_OBJECT_STORAGE_SECRET_KEY=secret-key-stand-in")
+        .run(
+            context -> {
+              assertThat(context.getStartupFailure()).isNull();
+              // The bean name is storageHealthIndicator — Spring Boot's contributor id is that name
+              // with the HealthIndicator suffix stripped, i.e. "storage".
+              HealthIndicator indicator =
+                  context.getBean("storageHealthIndicator", HealthIndicator.class);
+              assertThat(indicator).isNotNull();
+              assertThat(indicator).isInstanceOf(StorageHealthIndicator.class);
+              // The enabled context owns exactly one health indicator — no second contributor
+              // shadows or duplicates the storage one.
+              assertThat(context.getBeanNamesForType(HealthIndicator.class))
+                  .containsExactly("storageHealthIndicator");
             });
   }
 
