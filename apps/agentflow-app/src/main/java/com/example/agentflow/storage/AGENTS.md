@@ -2,7 +2,7 @@
 
 > **Owner:** `storage` — provider-neutral object storage contract and the Garage adapter that
 > implements it.
-> **Applies:** `S02-18` (ownership), `S02-19` (contract, [`object-storage.md`](../../../../../../../../../docs/architecture/object-storage.md)), `S07-06B` (contract in code), `S07-06C` (adapter `put` in code), `S07-06D` (adapter `get` in code), `S07-06E` (adapter `head`/`list`/`delete` in code), `S07-06F` (unified error policy in code), `S07-06G` (storage access policy in code), `S07-06H` (integration/contract suite in code), `S07-06I` (health/metrics wiring in code).
+> **Applies:** `S02-18` (ownership), `S02-19` (contract, [`object-storage.md`](../../../../../../../../../docs/architecture/object-storage.md)), `S07-06B` (contract in code), `S07-06C` (adapter `put` in code), `S07-06D` (adapter `get` in code), `S07-06E` (adapter `head`/`list`/`delete` in code), `S07-06F` (unified error policy in code), `S07-06G` (storage access policy in code), `S07-06H` (integration/contract suite in code), `S07-06I` (health/metrics wiring in code), `S10-02A` (idempotent bucket provisioning script + bucket-existence/privacy pre-check in the integration suite).
 > **Authority:** `docs/architecture/object-storage.md` (the contract), `docs/adr/ADR-024-object-storage.md`
 > (consistency/security/lifecycle policy), `docs/architecture/module-map.md` (owners + dependency
 > direction) and `docs/architecture/module-api.md` (public-API boundary). They are the single source

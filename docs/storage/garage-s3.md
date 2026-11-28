@@ -123,6 +123,44 @@ The runtime/admin credential separation is the standing rule (`ADR-024` rule 5):
 creation, rotation and policies are operator-driven, out of the app process, never through the app's
 runtime key. Do not grant the app's runtime key any administrative operation.
 
+### 3.2 Provisioning the bucket (`S10-02A`)
+
+The `core` profile's `garage` service auto-bootstraps a single-node cluster with a default bucket
+(`agentflow`) on first start (`--default-bucket`), so a clean environment prepares the bucket with
+one `docker compose ... up -d`. **That bootstrap is a convenience, not the provisioning contract.**
+The provisioning contract — idempotent, verified, private, never admin-credential-in-the-app — is
+the script below:
+
+```bash
+# From the repository root. One command against a running compose stack:
+bash scripts/garage-provision-bucket.sh
+# Custom container / bucket (e.g. a renamed compose target):
+bash scripts/garage-provision-bucket.sh --container agentflow-garage --bucket agentflow
+```
+
+The script is the admin/provisioning path (`ADR-024` rule 5): it shells into the garage container
+(`docker exec ... /garage`) and never sees or uses the app's runtime credential (`AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY`
+/ `..._SECRET_KEY`) — the RPC secret lives in the container. It is **idempotent**:
+
+- bucket **absent** → it runs `garage bucket create <name>` (via the container-local RPC), then re-verifies;
+- bucket **present** → it changes nothing and verifies it is still configured correctly;
+- either way it then asserts the bucket exists and that **website (public) access is off** — a bucket
+  with website access enabled is a public bucket by construction and is refused with a non-zero exit
+  and a manual recovery note, never silently "fixed".
+
+What the script does **not** do: it never enables website access, never mints a public URL, never
+creates or modifies S3 keys, and never touches the runtime credential — Garage grants access at the
+key level, so the runtime credential (granted on the bucket by whoever owns provisioning) is the only
+path objects are reachable through. If provisioning fails partway (container down, cluster not
+healthy, RPC error), the script exits non-zero with a recovery note; re-running it is always safe,
+and a partially created bucket is left alone for the operator to inspect
+(`docker exec agentflow-garage /garage bucket list` / `bucket info <name>`).
+
+The `GarageS3AdapterIT` suite proves the same contract before any test runs: `awaitBucket()` proves
+the auto-bootstrapped bucket exists, then `verifyBucketPrivacy()` shells into the container and
+asserts website (public) access is off — a public bucket fails the suite fast rather than being
+exercised as a test fixture.
+
 ## 4. The operations contract (`ObjectStoragePort`)
 
 The port exposes **exactly five operations** — nothing else is public. The nine root-package types
@@ -286,6 +324,11 @@ best-effort after the run.
 The suite is Docker-backed and is not part of `./gradlew check` (a separate source set —
 `src/integrationTest`). Run it before touching the adapter, the wiring or the contract. The suite
 leaves the bucket clean afterwards, so re-running it starts from an empty suite.
+
+Before any test runs, the suite proves the fixture's own contract: `awaitBucket()` confirms the
+auto-bootstrapped bucket exists (bounded `headBucket`), then `verifyBucketPrivacy()` (S10-02A)
+shells into the container over the admin path and asserts website (public) access is off — a public
+bucket fails the suite fast (Section 3.2).
 
 ## 8. How to wire a new consumer
 

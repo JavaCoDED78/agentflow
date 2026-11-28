@@ -208,6 +208,12 @@ provider-neutral `ObjectStoragePort`, never the adapter (see
 [`docs/storage/garage-s3.md`](docs/storage/garage-s3.md) is the operator/developer
 guide — local run, configuration, the contract in practice, stream ownership,
 error/retry mapping, integration tests and troubleshooting.
+The bucket is provisioned idempotently by
+[`scripts/garage-provision-bucket.sh`](scripts/garage-provision-bucket.sh) (`S10-02A`):
+create-or-verify through the container-local admin path (never the app's runtime
+credential), refuse a public bucket with a non-zero exit, re-runnable at any time
+— and the storage integration suite (`GarageS3AdapterIT`) pre-checks the bucket's
+existence and privacy before any test runs.
 The contract is in code (`S07-06B`): `ObjectStoragePort` and the value types
 (`ObjectReference`, `ObjectMetadata`, `CreateObjectRequest`, `OpenedObject`,
 `ObjectListPage`, `DeleteResult`) plus the `ObjectStorageException` +
