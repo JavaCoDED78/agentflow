@@ -90,6 +90,8 @@ docs/
 ├── evaluation/
 │   ├── README.md                      ← Planner baseline eval cases (S09-14)
 │   └── rag/                           README.md ← how the RAG eval works (S10-20); corpus.md ← the fixed sample documents, questions and reference pages/chunks (S10-20)
+├── storage/
+│   └── garage-s3.md                   ← Garage adapter developer guide: local run, configuration, the contract in practice, stream ownership, error/retry mapping, integration tests, troubleshooting (S07-06J)
 ├── runbooks/                          ← operational runbooks: workflow-recovery.md (S07-17); local-auth.md (S04-14); dlq-redrive.md (S12-12); redis-outage.md (S12-21)
 ├── observability/                     README.md (S13-21) ← the observability handbook; standards.md (S13-01) ← telemetry conventions; metrics.md (S13-11) ← metric catalogue (machine-checked, S13-19); SLOs ⚠ planned (S14-16/S16-14)
 ├── testing/                           README.md (⚠ planned — Sprint 14 test strategy, S14-17); failure-matrix.md (S14-01) ← outage scenarios for every critical dependency
@@ -135,6 +137,7 @@ documentation, `contracts/` holds machine-readable integration contracts.
 | Usage, costs, budgets | `docs/usage-and-costs.md` | S12-15 |
 | Redis helper reference (applications, key format + TTL, failure policy, config, metrics) | `docs/architecture/redis-usage.md` | S12-21 |
 | Object storage contract & policy (operations, `ObjectReference`, stream ownership, idempotency, error policy — S02-19; PostgreSQL-metadata/Garage-bytes, tenant-scoped keys, checksum, streaming, no logging of credentials/content — ADR-024, S02-20; planned Sprint 7/10/15 integration scenarios — S02-21) | `docs/architecture/object-storage.md` | S02-19 / S02-20 / S02-21 |
+| Object storage developer guide (Garage: local run, config, contract in practice, stream ownership, error/retry mapping, integration tests, troubleshooting — S07-06J) | `docs/storage/garage-s3.md` | S07-06J |
 | Operational runbooks (Redis outage) | `docs/runbooks/redis-outage.md` | S12-21 |
 | Audit action catalogue (audit contract) | `docs/security/audit-contract.md` | S12-07 |
 | HTTP API (`/api/v1`) | `contracts/openapi/` | `../contracts/openapi/README.md` |
