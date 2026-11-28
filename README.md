@@ -214,6 +214,17 @@ create-or-verify through the container-local admin path (never the app's runtime
 credential), refuse a public bucket with a non-zero exit, re-runnable at any time
 — and the storage integration suite (`GarageS3AdapterIT`) pre-checks the bucket's
 existence and privacy before any test runs.
+
+The document-originals upload path is in code (`S10-02B`):
+`com.example.agentflow.knowledgebase.application.DocumentObjectStorageService` — the storage
+service on top of the contract. It takes the verified tenant, the server-issued `documentId`, the
+optimistic-lock `version` of the `documents` row and the streamed payload (never a bucket, key or
+client filename), validates the inputs, generates the tenant-scoped key through the
+`DocumentObjectKey` builder, transfers the stream to the `ObjectStoragePort` (never the adapter)
+and returns the verified `ObjectReference` — bucket, key, content type, size and the computed
+SHA-256 of the stored bytes. The declared checksum is verified against that computed digest before
+the reference is returned; stream ownership stays caller-owned; failures propagate as the typed
+`ObjectStorageException` taxonomy.
 The contract is in code (`S07-06B`): `ObjectStoragePort` and the value types
 (`ObjectReference`, `ObjectMetadata`, `CreateObjectRequest`, `OpenedObject`,
 `ObjectListPage`, `DeleteResult`) plus the `ObjectStorageException` +
