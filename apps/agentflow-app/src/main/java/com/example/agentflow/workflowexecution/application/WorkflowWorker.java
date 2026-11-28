@@ -1,6 +1,7 @@
 package com.example.agentflow.workflowexecution.application;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.storage.ObjectStorageException;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionService;
 import com.example.agentflow.workflowdefinition.domain.WorkflowGraph;
 import com.example.agentflow.workflowdefinition.domain.WorkflowNode;
@@ -537,7 +538,29 @@ public class WorkflowWorker implements DisposableBean {
                       StepStatusRow::status,
                       (a, b) -> a,
                       LinkedHashMap::new));
-      Map<String, String> outputs = stepRepository.findStepOutputs(tenantId, runId);
+      Map<String, String> outputs =
+          new LinkedHashMap<>(stepRepository.findStepOutputs(tenantId, runId));
+      // S07-07: a SUCCEEDED step whose output was too large to store inline lives in object storage
+      // —
+      // the inline map above misses it. Merge the external outputs in so the input wiring sees
+      // large
+      // payloads too. A storage fault (unavailable / timeout) leaves the run untouched: the steps
+      // stay
+      // non-terminal, the run stays RUNNING and the next poll re-drives it once the fault clears —
+      // a
+      // transient outage must never close the run into a controlled FAILED. A corrupt reference or
+      // integrity failure propagates (the row/payload is a data-integrity fault and must fail
+      // loudly).
+      try {
+        outputs.putAll(
+            checkpointAdapter.loadExternalOutputs(tenantId, runId, STEP_OUTPUT_SCHEMA_VERSION));
+      } catch (ObjectStorageException e) {
+        log.warn(
+            "external checkpoints unavailable this pass ({}); leaving run {} for the next poll",
+            e.code(),
+            runId);
+        return;
+      }
       // The readiness gate is pure and reads only the persisted states: a PENDING step is ready
       // only when every predecessor has SUCCEEDED, is cascade-skipped by a FAILED / SKIPPED
       // predecessor, and is cancelled by a CANCELLED predecessor (invariant 7 — the graph is
@@ -675,8 +698,20 @@ public class WorkflowWorker implements DisposableBean {
         enforceOutputSize(monitor, result.output());
         transitionStep(
             tenantId, runId, stepKey, WorkflowStepState.SUCCEEDED, "step.succeeded", leaseEpoch);
-        checkpointAdapter.saveCheckpoint(
-            tenantId, runId, stepKey, leaseEpoch, STEP_OUTPUT_SCHEMA_VERSION, result.output());
+        // S07-07: persist the checkpoint best-effort. The checkpoint is a reuse optimization, never
+        // a gate: a save fault (object-storage outage, a rejected write, a corrupt reference) must
+        // not roll a step that already transitioned to SUCCEEDED back to RETRY_WAIT — that would
+        // re-run a side-effect-bearing step. Log and continue: the step is done, and recovery
+        // re-executes the step only if it was never persisted.
+        try {
+          checkpointAdapter.saveCheckpoint(
+              tenantId, runId, stepKey, leaseEpoch, STEP_OUTPUT_SCHEMA_VERSION, result.output());
+        } catch (Throwable checkpointFailure) {
+          log.warn(
+              "step '{}' checkpoint save failed (non-fatal, the step is already SUCCEEDED): {}",
+              stepKey,
+              CheckpointRedactor.redact(checkpointFailure.toString()));
+        }
       } else {
         // A non-throwing FAILED is a decided domain outcome: permanent, no fault to classify.
         transitionStep(

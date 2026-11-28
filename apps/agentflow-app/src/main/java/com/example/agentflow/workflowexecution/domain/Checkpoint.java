@@ -8,11 +8,13 @@ package com.example.agentflow.workflowexecution.domain;
  * <em>output</em>: recovery compares the stored {@link #schemaVersion()} with the step's current
  * schema version and, when they match, can accept the stored {@link #output()} as the step result.
  *
- * <p>The value is stored inline in {@code workflow_step_runs.output_inline}; it is redacted before
- * it is written (invariant 8 — secrets never land in a row), and its size is bounded to {@code
- * agentflow.checkpoint.max-inline-bytes}. A step whose redacted output is too large to store inline
- * is not checkpointed inline (its output is externalized to object storage by the large-payload
- * path, S15-06); such a step is treated as non-reusable and is re-executed on recovery.
+ * <p>The value is persisted inline in {@code workflow_step_runs.output_inline}; it is redacted
+ * before it is written (invariant 8 — secrets never land in a row), and its size is bounded to
+ * {@code agentflow.checkpoint.max-inline-bytes}. A step whose redacted output is too large to store
+ * inline is externalized to object storage (the large-payload path, {@code ObjectStoragePort}) — in
+ * that case the row carries the schema version, the object reference, its size and its checksum and
+ * nothing else (never the binary content). Such a step remains reusable when its stored reference
+ * is still present and the stored schema version still matches the step's current contract.
  *
  * @param schemaVersion the version of the step's output schema used when the output was produced
  *     (the "still valid?" key); never {@code null} for a live checkpoint

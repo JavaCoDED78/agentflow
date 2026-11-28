@@ -191,7 +191,7 @@ public class AgentFlowProperties {
      * workflow_step_runs.output_inline} column. Outputs up to this bound are persisted in the row
      * (the small, hot path for pure steps such as a calculator result); a larger output is written
      * to object storage and only its reference is kept in {@code workflow_step_runs.output_ref}
-     * (the large-payload path, S15-06). Default 256 KiB; a value below 1 fails startup.
+     * (the large-payload path, S07-07). Default 256 KiB; a value below 1 fails startup.
      */
     @Min(value = 1, message = "agentflow.checkpoint.max-inline-bytes must be at least 1")
     private int maxInlineBytes = 262_144;

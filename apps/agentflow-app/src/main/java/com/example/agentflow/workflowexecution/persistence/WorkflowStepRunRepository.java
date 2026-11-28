@@ -1,5 +1,6 @@
 package com.example.agentflow.workflowexecution.persistence;
 
+import com.example.agentflow.storage.ObjectReference;
 import com.example.agentflow.workflowexecution.domain.Checkpoint;
 import com.example.agentflow.workflowexecution.domain.ConflictException;
 import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
@@ -13,6 +14,7 @@ import javax.sql.DataSource;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Tenant-scoped read / conditional-write path for the {@code workflow_step_runs} table, owned by
@@ -41,6 +43,9 @@ import org.springframework.stereotype.Repository;
 public class WorkflowStepRunRepository {
 
   private static final String TABLE = "workflow_step_runs";
+
+  /** JSON codec for the {@code output_ref} payload (S07-07, the large-payload path). */
+  private static final ObjectMapper REF_MAPPER = new ObjectMapper();
 
   private final JdbcTemplate jdbc;
 
@@ -208,11 +213,99 @@ public class WorkflowStepRunRepository {
   }
 
   /**
+   * Persist a large-payload checkpoint (S07-07): the object lives in object storage (the bytes are
+   * externalized through {@code ObjectStoragePort} by the caller); this write keeps only the
+   * reference — bucket, key, size, checksum, content type — in {@code output_ref} (as a JSON
+   * document) plus the schema version in {@code output_schema_version}, leaving {@code
+   * output_inline} {@code NULL} (the {@code output_ref / output_inline} mutual-exclusion CHECK,
+   * V3_3_15). The write is guarded by the same tenant + {@code lease_epoch} fence + {@code
+   * SUCCEEDED} step as {@link #saveCheckpoint}. A zero-rows update is mapped to a {@link
+   * ConflictException}, so a stale or non-terminal worker can never persist a bogus checkpoint.
+   *
+   * @param tenantId the owning tenant (matched against the parent run in the {@code WHERE})
+   * @param runId the run the step belongs to
+   * @param stepKey the graph node the step runs
+   * @param expectedLeaseEpoch the fence the row must still hold
+   * @param schemaVersion the step output-schema version (the "still valid?" key)
+   * @param reference the stored object reference (bucket, key, size, sha256, contentType) the
+   *     caller already uploaded through the storage port
+   * @throws ConflictException if zero rows match (missing / cross-tenant / not SUCCEEDED / stale
+   *     lease epoch)
+   */
+  public void saveExternalCheckpoint(
+      UUID tenantId,
+      UUID runId,
+      String stepKey,
+      int expectedLeaseEpoch,
+      String schemaVersion,
+      ObjectReference reference) {
+    String refJson;
+    try {
+      refJson = REF_MAPPER.writeValueAsString(reference);
+    } catch (Exception e) {
+      throw new IllegalArgumentException("cannot encode the checkpoint reference (S07-07)", e);
+    }
+    int affected =
+        jdbc.update(
+            "UPDATE "
+                + TABLE
+                + " s SET output_schema_version = ?, output_ref = ?, output_inline = NULL,"
+                + " updated_at = now()"
+                + " FROM workflow_runs r"
+                + " WHERE s.run_id = r.id AND r.tenant_id = ? AND s.run_id = ?"
+                + " AND s.step_key = ? AND s.status = 'SUCCEEDED' AND s.lease_epoch = ?",
+            ps -> {
+              ps.setString(1, schemaVersion);
+              ps.setString(2, refJson);
+              ps.setObject(3, tenantId);
+              ps.setObject(4, runId);
+              ps.setString(5, stepKey);
+              ps.setInt(6, expectedLeaseEpoch);
+            });
+    if (affected == 0) {
+      throw new ConflictException(
+          "step '"
+              + stepKey
+              + "' on run "
+              + runId
+              + " is not checkpointable (not SUCCEEDED) or out of date (lease epoch "
+              + expectedLeaseEpoch
+              + ")");
+    }
+  }
+
+  /**
+   * Read one step's row id, tenant-scoped (S07-07, the large-payload path). The checkpoint key is
+   * derived from the step row's server-issued id, so the adapter asks for it before writing the
+   * object — deterministic per step, never from a caller-supplied key.
+   *
+   * @param tenantId the owning tenant (matched against the parent run in the {@code WHERE})
+   * @param runId the run the step belongs to
+   * @param stepKey the graph node the step runs
+   * @return the step row id, or {@link Optional#empty()} when no step matches for this tenant
+   */
+  public Optional<UUID> findStepId(UUID tenantId, UUID runId, String stepKey) {
+    List<UUID> results =
+        jdbc.query(
+            "SELECT s.id FROM "
+                + TABLE
+                + " s JOIN workflow_runs r ON s.run_id = r.id"
+                + " WHERE s.run_id = ? AND s.step_key = ? AND r.tenant_id = ?",
+            (rs, rowNum) -> rs.getObject("id", UUID.class),
+            runId,
+            stepKey,
+            tenantId);
+    return results.isEmpty() ? Optional.empty() : Optional.of(results.get(0));
+  }
+
+  /**
    * Read a completed step's stored checkpoint (S07-07), scoped to the parent run's tenant. The
    * {@code tenant_id} predicate is part of the {@code JOIN ... WHERE} clause (invariant 1), so a
    * step whose parent run belongs to another tenant returns {@link Optional#empty()} &mdash;
    * indistinguishable from a step that never completed. This backs the reuse decision: recovery
-   * asks whether a matching checkpoint exists before re-executing the step.
+   * asks whether a matching checkpoint exists before re-executing the step. For a large-payload
+   * checkpoint the {@code output_ref} JSON document is decoded (a corrupt row fails loudly rather
+   * than being silently accepted as a missing checkpoint).
    *
    * @param tenantId the owning tenant (matched against the parent run in the {@code WHERE})
    * @param runId the run the step belongs to
@@ -222,13 +315,30 @@ public class WorkflowStepRunRepository {
   public Optional<CheckpointSnapshot> findCheckpoint(UUID tenantId, UUID runId, String stepKey) {
     List<CheckpointSnapshot> results =
         jdbc.query(
-            "SELECT s.output_schema_version, s.output_inline FROM "
+            "SELECT s.step_key, s.output_schema_version, s.output_inline, s.output_ref FROM "
                 + TABLE
                 + " s JOIN workflow_runs r ON s.run_id = r.id"
                 + " WHERE s.run_id = ? AND s.step_key = ? AND r.tenant_id = ?",
-            (rs, rowNum) ->
-                new CheckpointSnapshot(
-                    rs.getString("output_schema_version"), rs.getString("output_inline")),
+            (rs, rowNum) -> {
+              String outputInline = rs.getString("output_inline");
+              String refJson = rs.getString("output_ref");
+              Optional<ObjectReference> ref;
+              if (refJson == null || refJson.isBlank()) {
+                ref = Optional.empty();
+              } else {
+                try {
+                  ref = Optional.ofNullable(REF_MAPPER.readValue(refJson, ObjectReference.class));
+                } catch (Exception e) {
+                  throw new IllegalStateException(
+                      "stored checkpoint reference for step '"
+                          + rs.getString("step_key")
+                          + "' could not be decoded",
+                      e);
+                }
+              }
+              return new CheckpointSnapshot(
+                  rs.getString("output_schema_version"), outputInline, ref);
+            },
             runId,
             stepKey,
             tenantId);
@@ -328,5 +438,53 @@ public class WorkflowStepRunRepository {
         runId,
         tenantId);
     return outputs;
+  }
+
+  /**
+   * Read every large-payload (externalized) checkpoint of a run, tenant-scoped, keyed by step key
+   * (S07-07). This complements {@link #findStepOutputs}: the inline half comes from the inline map;
+   * this query returns the reference half so the caller can load and verify the payloads, without a
+   * lookup per step.
+   *
+   * <p>The {@code tenant_id} predicate is part of the {@code JOIN ... WHERE} clause (invariant 1),
+   * so a step whose parent run belongs to another tenant is invisible — a cross-tenant run yields
+   * an empty map, never a partial one. A stored row whose {@code output_ref} cannot be decoded
+   * throws an {@link IllegalStateException}: a corrupt reference is a data-integrity fault and must
+   * fail loudly, never be silently skipped (the caller re-drives the run).
+   *
+   * @param tenantId the owning tenant (matched against the parent run in the {@code WHERE})
+   * @param runId the run the checkpoints belong to
+   * @return the external checkpoints keyed by step key (one per step; insertion order follows the
+   *     storage row order); never {@code null}
+   */
+  public Map<String, CheckpointSnapshot> findExternalCheckpoints(UUID tenantId, UUID runId) {
+    Map<String, CheckpointSnapshot> external = new LinkedHashMap<>();
+    jdbc.query(
+        "SELECT s.step_key, s.output_schema_version, s.output_ref FROM "
+            + TABLE
+            + " s "
+            + "JOIN workflow_runs r ON s.run_id = r.id "
+            + "WHERE s.run_id = ? AND r.tenant_id = ? AND s.status = 'SUCCEEDED' "
+            + "AND s.output_ref IS NOT NULL",
+        (rs, rowNum) -> {
+          String stepKey = rs.getString("step_key");
+          String schemaVersion = rs.getString("output_schema_version");
+          String refJson = rs.getString("output_ref");
+          ObjectReference ref;
+          try {
+            ref = REF_MAPPER.readValue(refJson, ObjectReference.class);
+          } catch (Exception e) {
+            throw new IllegalStateException(
+                "stored external checkpoint reference for step '"
+                    + stepKey
+                    + "' could not be decoded",
+                e);
+          }
+          return external.put(
+              stepKey, new CheckpointSnapshot(schemaVersion, null, Optional.ofNullable(ref)));
+        },
+        runId,
+        tenantId);
+    return external;
   }
 }

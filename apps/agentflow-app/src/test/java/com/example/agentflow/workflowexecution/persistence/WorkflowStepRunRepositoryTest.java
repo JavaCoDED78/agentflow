@@ -6,25 +6,31 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.example.agentflow.storage.ObjectReference;
 import com.example.agentflow.workflowexecution.domain.Checkpoint;
 import com.example.agentflow.workflowexecution.domain.ConflictException;
 import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.PreparedStatementSetter;
 import org.springframework.jdbc.core.RowMapper;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * DB-free tests for the {@code workflow_step_runs} read / conditional-write path (S05-11). A step
@@ -37,6 +43,8 @@ import org.springframework.jdbc.core.RowMapper;
  * asserted directly.
  */
 class WorkflowStepRunRepositoryTest {
+
+  private static final ObjectMapper REF_MAPPER = new ObjectMapper();
 
   @Test
   @SuppressWarnings("unchecked")
@@ -352,7 +360,7 @@ class WorkflowStepRunRepositoryTest {
     verify(jdbc).query(sql.capture(), any(RowMapper.class), args.capture());
     // tenant isolation is a JOIN + WHERE predicate, not a post-filter (invariant 1)
     assertThat(sql.getValue())
-        .contains("SELECT s.output_schema_version, s.output_inline")
+        .contains("SELECT s.step_key, s.output_schema_version, s.output_inline, s.output_ref")
         .contains("JOIN workflow_runs r ON s.run_id = r.id")
         .contains("WHERE s.run_id = ? AND s.step_key = ? AND r.tenant_id = ?");
     assertThat(args.getValue()[0]).isEqualTo(runId);
@@ -390,5 +398,205 @@ class WorkflowStepRunRepositoryTest {
         .contains("workflow_runs")
         .contains("tenant_id");
     assertThat(args.getValue()).hasSize(3);
+  }
+
+  @Test
+  void save_external_checkpoint_persists_the_json_reference_and_fences_the_write()
+      throws SQLException {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowStepRunRepository repo = new WorkflowStepRunRepository(jdbc);
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    String stepKey = "calculator";
+    PreparedStatement ps = mock(PreparedStatement.class);
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<PreparedStatementSetter> setter =
+        ArgumentCaptor.forClass(PreparedStatementSetter.class);
+    doReturn(1).when(jdbc).update(anyString(), any(PreparedStatementSetter.class));
+    ObjectReference reference =
+        new ObjectReference(
+            "agentflow-checkpoints",
+            "checkpoints/" + tenant + "/" + runId + "/" + UUID.randomUUID(),
+            "application/octet-stream",
+            42,
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+
+    repo.saveExternalCheckpoint(tenant, runId, stepKey, 3, "v7", reference);
+
+    verify(jdbc).update(sql.capture(), setter.capture());
+    assertThat(sql.getValue())
+        .contains("output_ref = ?")
+        .contains("output_inline = NULL")
+        .contains("FROM workflow_runs r")
+        .contains("AND s.status = 'SUCCEEDED' AND s.lease_epoch = ?");
+    setter.getValue().setValues(ps);
+    verify(ps).setString(1, "v7");
+    ArgumentCaptor<String> refArg = ArgumentCaptor.forClass(String.class);
+    verify(ps).setString(eq(2), refArg.capture());
+    // the stored JSON decodes back to the same reference (the value the loader reads back)
+    ObjectReference decoded = REF_MAPPER.readValue(refArg.getValue(), ObjectReference.class);
+    assertThat(decoded).isEqualTo(reference);
+    verify(ps).setObject(3, tenant);
+    verify(ps).setObject(4, runId);
+    verify(ps).setString(5, stepKey);
+    verify(ps).setInt(6, 3);
+  }
+
+  @Test
+  void save_external_checkpoint_zero_rows_becomes_a_conflict() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowStepRunRepository repo = new WorkflowStepRunRepository(jdbc);
+    doReturn(0).when(jdbc).update(anyString(), any(PreparedStatementSetter.class));
+
+    assertThatThrownBy(
+            () ->
+                repo.saveExternalCheckpoint(
+                    UUID.randomUUID(),
+                    UUID.randomUUID(),
+                    "x",
+                    1,
+                    "v",
+                    new ObjectReference(
+                        "agentflow-checkpoints",
+                        "checkpoints/"
+                            + UUID.randomUUID()
+                            + "/"
+                            + UUID.randomUUID()
+                            + "/"
+                            + UUID.randomUUID(),
+                        "application/octet-stream",
+                        0,
+                        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")))
+        .isInstanceOf(ConflictException.class)
+        .hasMessageContaining("SUCCEEDED");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void find_step_id_joins_the_parent_run_and_scopes_by_tenant() throws SQLException {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowStepRunRepository repo = new WorkflowStepRunRepository(jdbc);
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    String stepKey = "calculator";
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+    doReturn(Collections.emptyList())
+        .when(jdbc)
+        .query(sql.capture(), any(RowMapper.class), args.capture());
+
+    assertThat(repo.findStepId(tenant, runId, stepKey)).isEmpty();
+
+    assertThat(sql.getValue())
+        .contains("SELECT s.id")
+        .contains("JOIN workflow_runs r ON s.run_id = r.id")
+        .contains("AND s.step_key = ? AND r.tenant_id = ?");
+    assertThat(args.getValue()[0]).isEqualTo(runId);
+    assertThat(args.getValue()[1]).isEqualTo(stepKey);
+    assertThat(args.getValue()[2]).isEqualTo(tenant);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void find_external_checkpoints_reads_the_stored_reference_and_scopes_by_tenant()
+      throws SQLException {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowStepRunRepository repo = new WorkflowStepRunRepository(jdbc);
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepRunId = UUID.randomUUID();
+    String key = "checkpoints/" + tenant + "/" + runId + "/" + stepRunId;
+    ObjectReference reference =
+        new ObjectReference(
+            "agentflow-checkpoints",
+            key,
+            "application/octet-stream",
+            42,
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    ResultSet rs = mock(ResultSet.class);
+    when(rs.getString("step_key")).thenReturn("calculator");
+    when(rs.getString("output_schema_version")).thenReturn("v3");
+    when(rs.getString("output_ref")).thenReturn(REF_MAPPER.writeValueAsString(reference));
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+    doAnswer(
+            inv -> {
+              RowMapper<Object> mapper = (RowMapper<Object>) inv.getArgument(1);
+              return new ArrayList<>(Collections.singletonList(mapper.mapRow(rs, 1)));
+            })
+        .when(jdbc)
+        .query(sql.capture(), any(RowMapper.class), args.capture());
+
+    Map<String, CheckpointSnapshot> external = repo.findExternalCheckpoints(tenant, runId);
+
+    assertThat(external).containsKey("calculator");
+    CheckpointSnapshot snapshot = external.get("calculator");
+    assertThat(snapshot.schemaVersion()).isEqualTo("v3");
+    assertThat(snapshot.outputInline()).isNull();
+    assertThat(snapshot.ref()).isPresent();
+    assertThat(snapshot.ref().get()).isEqualTo(reference);
+    assertThat(sql.getValue())
+        .contains("output_ref")
+        .contains("output_schema_version")
+        .contains("JOIN workflow_runs r")
+        .contains("tenant_id");
+    assertThat(args.getValue()[0]).isEqualTo(runId);
+    assertThat(args.getValue()[1]).isEqualTo(tenant);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void find_external_checkpoints_fails_loudly_on_an_undecodable_stored_reference()
+      throws SQLException {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowStepRunRepository repo = new WorkflowStepRunRepository(jdbc);
+    ResultSet rs = mock(ResultSet.class);
+    when(rs.getString("step_key")).thenReturn("calculator");
+    when(rs.getString("output_schema_version")).thenReturn("v3");
+    when(rs.getString("output_ref")).thenReturn("{not-json");
+    doAnswer(
+            inv -> {
+              RowMapper<Object> mapper = (RowMapper<Object>) inv.getArgument(1);
+              return new ArrayList<>(Collections.singletonList(mapper.mapRow(rs, 1)));
+            })
+        .when(jdbc)
+        .query(anyString(), any(RowMapper.class), any(Object[].class));
+
+    assertThatThrownBy(() -> repo.findExternalCheckpoints(UUID.randomUUID(), UUID.randomUUID()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("could not be decoded");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void find_checkpoint_decodes_a_stored_external_reference() throws SQLException {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowStepRunRepository repo = new WorkflowStepRunRepository(jdbc);
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepRunId = UUID.randomUUID();
+    ObjectReference reference =
+        new ObjectReference(
+            "agentflow-checkpoints",
+            "checkpoints/" + tenant + "/" + runId + "/" + stepRunId,
+            "application/octet-stream",
+            42,
+            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    ResultSet rs = mock(ResultSet.class);
+    when(rs.getString("step_key")).thenReturn("calculator");
+    when(rs.getString("output_schema_version")).thenReturn("v3");
+    when(rs.getString("output_inline")).thenReturn(null);
+    when(rs.getString("output_ref")).thenReturn(REF_MAPPER.writeValueAsString(reference));
+    doAnswer(
+            inv -> {
+              RowMapper<Object> mapper = (RowMapper<Object>) inv.getArgument(1);
+              return new ArrayList<>(Collections.singletonList(mapper.mapRow(rs, 1)));
+            })
+        .when(jdbc)
+        .query(anyString(), any(RowMapper.class), any(Object[].class));
+
+    Optional<CheckpointSnapshot> found = repo.findCheckpoint(tenant, runId, "calculator");
+    assertThat(found).isPresent();
+    assertThat(found.get().ref()).contains(reference);
   }
 }
