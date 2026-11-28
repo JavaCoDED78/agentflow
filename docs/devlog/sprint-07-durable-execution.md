@@ -2,6 +2,28 @@
 
 # Sprint 7 — Durable execution
 
+## S07-06J — Garage adapter developer guide (S07-06J).
+
+- **One operator-facing guide, no second truth.** `docs/storage/garage-s3.md` is the developer/operator guide for the Garage-backed object storage path — the `core` profile, the `.env` template, the typed `agentflow.storage.*` configuration and the opt-in adapter wiring, the five operations and their error/retry classification, the observability wiring (`agentflow.storage.operation.*` metrics, `StorageHealthIndicator`), the `GarageS3AdapterIT` command and what it proves, how a consumer is wired (checklist), an honest troubleshooting table, and pointers to the contract, ADR-024 and the module map. It links to `object-storage.md`, ADR-024 and the Garage module's rules instead of re-stating them — anything not in that guide is in one of those documents or in the code.
+- **Content is pinned to what exists today.** Every claim in the guide was checked against the landed code and the landed suites before publishing: the five operations and their conformance rules (`put`/`get`/`head`/`list`/`delete`, undeclared `contentLength` required, streaming `get`, idempotent `delete`, the `checksum-sha256` anchor); the error taxonomy and which codes are retryable (only `UNAVAILABLE`/`TIMEOUT`); the opt-in configuration (`agentflow.storage.enabled`, endpoint/credential required only when enabled, `enabled=false` boots with no wiring); the wearables (metrics + health contributor on `/health`, excluded from readiness/liveness, labels never a tenant/key/filename); the Garage compose pin (`dxflrs/garage:v2.4.1`, the `core` profile, the auto-bootstrap `/garage server --single-node --default-bucket`, `.env` variables, the `docker compose … ps garage` health check and `docker exec … garage` admin escape); and the integration command (`./gradlew :apps:agentflow-app:integrationTest --tests '*GarageS3AdapterIT'` — verified green, 33/33, before the guide was committed).
+
+#### What changed
+- `docs/storage/garage-s3.md` — the new guide (the `storage/` directory, linked from `docs/README.md`, `docs/architecture/object-storage.md` §11/§11.1 and `docs/architecture/README.md`, with an entry in `docs/README.md`'s tree and table). No code, no config, no contracts — this is a pure documentation task.
+
+#### Why
+`S07-06J` closes the documentation loop for the `storage` module: the `core` profile and the opt-in wiring exist and are exercised by the `GarageS3AdapterIT` suite, but a developer or operator landing on the Garage path had only the contract doc and the ACLs to work from. A single guide — with a runnable `core` profile, the opt-in configuration, the contract in practice (stream ownership, required `contentLength`, the checksum anchor, idempotent delete, the error/retry classification), the observability wiring, the integration-test command, a consumer-wiring checklist and an honest troubleshooting table — is the on-ramp. It is a documentation-only task, so every command and fact in it was exercised before it was committed.
+
+#### Verification
+- `docker compose --file infra/compose/docker-compose.yml --profile core config --quiet` — exit 0 (compose syntax valid).
+- `./gradlew :apps:agentflow-app:integrationTest --tests '*GarageS3AdapterIT'` — **33/33 green** (XML-verified: `tests="33"`, `failures="0"`, `errors="0"`, `skipped="0"`).
+- `./gradlew check` — green (docs-only change).
+
+#### Tests
+None added — this is a documentation-only task. The suite that verifies the guide's claims — `GarageS3AdapterIT` (33/33) — was run after the doc was written and leaves the bucket clean.
+
+#### Schema / contract
+No migration, no contract change — the `storage` module's contract (the nine sanctioned root-package types, the five operations, the error taxonomy) is unchanged; no new module edge; no invariant change. No new ADR — the guide is a documentation task over an already-landed contract/policy (ADR-013/024); nothing new is being decided.
+
 ## S07-06I — Storage health and operational metrics (`S07-06I`).
 
 - **Two halves, one standing rule.** `GarageS3Adapter` wraps every one of the five contract operations (`put` / `get` / `head` / `list` / `delete`) in a bounded metering wrapper and registers, on the shared meter registry, three meters: `agentflow.storage.operation.total` (counter, labels `operation` + `result`), `agentflow.storage.operation.errors.total` (counter, label `operation`) and `agentflow.storage.operation.latency.seconds` (timer, labels `operation` + `result`, percentiles-histogram opt-in in `application.yml`). The labels are bounded closed sets (`operation` ∈ {`put`, `get`, `head`, `list`, `delete`}, `result` ∈ {`succeeded`, `failed`}) — never a tenant, key, filename, identifier or secret (invariant 9 + the S13-19 machine-checked catalogue). Metering never fails a business operation: a registry error is a debug-level swallow and a `null` registry (the no-observability / standby path — the two-arg constructor) skips the metering silently. A *missing object* is a successful outcome, not a failure: a `head` miss (`Optional.empty()`) and a `delete` of an absent key (`ALREADY_ABSENT`) increment the succeeded counter and record a latency sample — never the errors counter.

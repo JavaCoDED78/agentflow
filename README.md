@@ -205,6 +205,9 @@ Two consumers share this one contract: `knowledgebase` (document originals) and
 `workflowexecution` (large-payload checkpoints) — both go through the
 provider-neutral `ObjectStoragePort`, never the adapter (see
 [`docs/architecture/object-storage.md`](docs/architecture/object-storage.md)).
+[`docs/storage/garage-s3.md`](docs/storage/garage-s3.md) is the operator/developer
+guide — local run, configuration, the contract in practice, stream ownership,
+error/retry mapping, integration tests and troubleshooting.
 The contract is in code (`S07-06B`): `ObjectStoragePort` and the value types
 (`ObjectReference`, `ObjectMetadata`, `CreateObjectRequest`, `OpenedObject`,
 `ObjectListPage`, `DeleteResult`) plus the `ObjectStorageException` +
