@@ -314,7 +314,7 @@ response-field set. It is implemented on top of the hybrid fusion (`S10-16`); th
   including the citation types (`CitationDto`, `CitationBuilder`) and the no-evidence types
   (`GroundedAnswer`, `GroundingPolicy`) the retrieval layer extends.
 - [`architecture/document-lifecycle.md`](../architecture/document-lifecycle.md) — the
-  `UPLOADED → QUEUED → PROCESSING → INDEXED` lifecycle a chunk and its embedding ride on.
+  `UPLOADED → QUEUED → PROCESSING → INDEXED` lifecycle (plus `UPLOAD_PENDING`, planned with the upload orchestration, `S10-02C`) a chunk and its embedding ride on.
 - [`adr/ADR-006-untrusted-planner.md`](../adr/ADR-006-untrusted-planner.md),
   [`adr/ADR-007-tenant-isolation.md`](../adr/ADR-007-tenant-isolation.md),
   [`adr/ADR-009-…`](../adr/ADR-009-single-persistence-spring-data-jdbc.md) — the planner, tenant

@@ -23,7 +23,7 @@ flowchart TB
     subgraph Write["Write direction — upload → chunk → embed → index (async, off-path)"]
         U["knowledgebase.application<br/>DocumentService#upload<br/>accept + bound + idempotent (S10-03/04/19)"]
         OV["DocumentObjectKey<br/>documents/&lt;tenantId&gt;/&lt;documentId&gt;[.&lt;ext&gt;]<br/>(sanitised ext, ADR-013)"]
-        OUT["outbox → document.ingestion-requested.v1<br/>UPLOADED → QUEUED (S10-06)"]
+        OUT["outbox → document.ingestion-requested.v1<br/>row committed as UPLOADED, event enqueued (S10-06)"]
         W["ingestion.worker.DocumentIndexingWorker<br/>topic agentflow.document.ingestion-requested.v1"]
         EX["extract (Tika + PDFBox) (S10-07)"]
         CK["chunk — Chunker.pipelineVersion = 'rag-ingest-pipeline-v1' (S10-09)"]
@@ -57,7 +57,7 @@ flowchart TB
     HYB -. "chunks + citations (untrusted USER content, never policy)" .-> CIT
 ```
 
-The write side is a state machine (`document-lifecycle.md`): a document is `UPLOADED` while its bytes sit in object storage, then `QUEUED` once the `ingestion-requested` event is enqueued, `PROCESSING` while a worker holds the lease, and `INDEXED` (terminal) when every chunk is persisted. `FAILED` (permanent / retry budget exhausted) and the two-phase `DELETE_REQUESTED → DELETED` are the failure and deletion terminal states. The read side is a single tenant-scoped `RetrievalService` call that returns ranked chunks, one citation per chunk, and a grounding decision.
+The write side is a state machine (`document-lifecycle.md`): a document starts `UPLOADED` — the metadata row is committed in the same transaction as the enqueued `ingestion-requested` event (the row stays `UPLOADED` until a worker claims it; `QUEUED` is persisted only by the retry/release edges) — moves to `PROCESSING` while a worker holds the lease, and to `INDEXED` (terminal) when every chunk is persisted. `FAILED` (permanent / retry budget exhausted) is the failure terminal state — absorbing for automatic work, with exactly one outgoing edge (the explicit manual retry `FAILED → QUEUED`, `S10-19`) — and the planned two-phase `DELETE_REQUESTED → DELETED` are the deletion terminal states. The read side is a single tenant-scoped `RetrievalService` call that returns ranked chunks, one citation per chunk, and a grounding decision.
 
 ## 2. The write direction — upload → chunk → embed → index
 
@@ -161,7 +161,7 @@ The corpus (`docs/evaluation/rag/corpus.md`) is three synthetic, third-party-fre
 |---|---|---|---|
 | Upload accept/bound + idempotent duplicate / retry | `knowledgebase` | `DocumentService`, `DocumentUploadValidator`, `DocumentRepository` | `S10-03` / `S10-04` / `S10-19` |
 | Object-key generation (server-owned, sanitised ext) | `knowledgebase` | `DocumentObjectKey` | `S10-04` |
-| Upload enqueue (`UPLOADED → QUEUED`) | `knowledgebase` | `DocumentTransitionService` + outbox | `S10-06` |
+| Upload enqueue (row committed as `UPLOADED`; `ingestion-requested` event enqueued) | `knowledgebase` | `DocumentService` + outbox | `S10-06` |
 | Extraction + deterministic chunking | `ingestion` | `DocumentIndexingWorker`, `Chunker` | `S10-07` / `S10-09` |
 | Embedding production (batched, resilient) | `ai` → `ingestion` | `EmbeddingPort`, `EmbeddingGenerationService` | `S10-12` (`ADR-016`) |
 | Idempotent indexing + indexed event | `ingestion` / `knowledgebase` | `IngestionService`, `ChunkIndexingService`, `DocumentTransitionService` | `S10-13` |
@@ -184,7 +184,7 @@ The concrete, verifiable boundary between "implemented" and "planned" right now 
 ## 8. Related documents
 
 - **[`docs/rag/README.md`](README.md)** — the implemented-vs-planned split, the invariant-shaped retrieval diagram, and the per-task implementation notes (`S10-11` … `S10-18`).
-- **[`docs/architecture/document-lifecycle.md`](../architecture/document-lifecycle.md)** — the `UPLOADED → QUEUED → PROCESSING → INDEXED` (+ `FAILED` / `DELETE_REQUESTED` / `DELETED`) state machine the write direction drives.
+- **[`docs/architecture/document-lifecycle.md`](../architecture/document-lifecycle.md)** — the `UPLOADED → QUEUED → PROCESSING → INDEXED` (+ `FAILED` / `DELETE_REQUESTED` / `DELETED`; `UPLOAD_PENDING` planned with the upload orchestration) state machine the write direction drives.
 - **[`docs/architecture/module-map.md`](../architecture/module-map.md)** / **[`docs/architecture/module-api.md`](../architecture/module-api.md)** — owners and public-API boundaries per module.
 - **[`docs/domain-glossary.md` §7/§8](../domain-glossary.md)** — *Retrieval*, *Chunk*, *Citation*, *Embedding*, *Knowledge base*.
 - **[`docs/evaluation/rag/README.md`](../evaluation/rag/README.md)** / **[`docs/evaluation/rag/corpus.md`](../evaluation/rag/corpus.md)** — the eval command, the fixed corpus, and the recorded baseline rendering.
