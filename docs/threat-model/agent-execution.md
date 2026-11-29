@@ -179,11 +179,12 @@ UUID" from "missing" by the error.
 — the extraction primitive. The `(tenant_id, resource_id)` SQL scope is covered by the
 persistence-layer tests in each owning module.
 
-**Residual risk.** The **local-skeleton tenant default** (`${agentflow.local.tenant-id}`) is a
-documented tenant-isolation bypass ([`ADR-012`](../adr/ADR-012-local-tenant-default-bypass.md)).
-It was moved out of the production artifact (S04-10): the production and Kubernetes profiles
-never boot a permissive principal. It is accepted on local/dev only and recorded, not a
-production exposure.
+**Residual risk.** The local-skeleton tenant default is **removed**: every business endpoint
+resolves the tenant from the verified `TenantContext` through `TenantContextResolver`
+([`ADR-026`](../adr/ADR-026-tenant-context-http-edges.md), superseding
+[`ADR-012`](../adr/ADR-012-local-tenant-default-bypass.md)). A missing or unresolvable tenant is
+answered with `401` — there is no tenant fallback. The production and Kubernetes profiles
+additionally never boot a permissive principal (S04-10, pinned by the boot regression test).
 
 ### 4. Malicious document upload
 
@@ -310,7 +311,7 @@ deliberately overlapping — defense in depth, not exactly-once.
 |---|---|---|
 | Prompt injection | No text classifier routes documents to the red-team harness yet | Accepted; the gate holds regardless of classification |
 | SSRF | 3xx redirect target / DNS re-resolution at open time not re-checked | Documented extension; up-front classification is the current control |
-| Tenant leakage | Local-skeleton tenant default (`${agentflow.local.tenant-id}`) | Accepted on local/dev only (`ADR-012`), absent from production profiles |
+| Tenant leakage | Tenant resolved from a non-verified source | Closed — the tenant default was removed (`ADR-026`); unauthenticated/unresolvable requests are denied `401` |
 | Overprivileged tools | Live-registry facts for the post-plan recheck need a production `PlanExecutor` | Degrades to the S08-09 backstop; never an open gate |
 | Malicious documents | Tika is lenient on corrupt bytes; extraction stays untrusted content | Control is the content-type + bounds policy, not the parser |
 
@@ -324,6 +325,6 @@ deliberately overlapping — defense in depth, not exactly-once.
 - [`docs/security/agent-actions.md`](../security/agent-actions.md) (S11-15) — the operational security guide: the same controls anchored to code, traversed in order, from the trusted request path to the audit.
 - [`docs/threat-model/README.md`](README.md) — the index; the planner-plan policy-bypass and MCP-SSRF sections.
 - [`docs/architecture/system-context.md`](../architecture/system-context.md) — C4 context diagram, process boundaries and trust boundaries.
-- [`docs/adr/ADR-006-untrusted-planner.md`](../adr/ADR-006-untrusted-planner.md) · [`ADR-007-tenant-isolation.md`](../adr/ADR-007-tenant-isolation.md) · [`ADR-012-local-tenant-default-bypass.md`](../adr/ADR-012-local-tenant-default-bypass.md) · [`ADR-017-tool-risk-classification.md`](../adr/ADR-017-tool-risk-classification.md) — the decisions these controls implement.
+- [`docs/adr/ADR-006-untrusted-planner.md`](../adr/ADR-006-untrusted-planner.md) · [`ADR-007-tenant-isolation.md`](../adr/ADR-007-tenant-isolation.md) · [`ADR-026-tenant-context-http-edges.md`](../adr/ADR-026-tenant-context-http-edges.md) · [`ADR-017-tool-risk-classification.md`](../adr/ADR-017-tool-risk-classification.md) — the decisions these controls implement.
 - `docs/devlog/sprint-11-human-approval-mcp-security.md` — the per-task implementation narrative for S11-01…S11-13.
 - `docs/domain-glossary.md` — canonical names for every type referenced above.

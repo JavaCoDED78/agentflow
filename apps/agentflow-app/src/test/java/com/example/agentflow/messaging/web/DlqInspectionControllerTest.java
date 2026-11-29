@@ -3,6 +3,7 @@ package com.example.agentflow.messaging.web;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -12,6 +13,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.agentflow.common.error.GlobalExceptionHandler;
+import com.example.agentflow.identity.application.TenantContext;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.messaging.application.DlqInspectionService;
 import com.example.agentflow.messaging.application.DlqMessageDetailDto;
 import com.example.agentflow.messaging.application.DlqMessageDto;
@@ -40,20 +43,29 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 @ExtendWith(MockitoExtension.class)
 class DlqInspectionControllerTest {
 
-  private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000000");
+  private static final UUID TENANT = UUID.fromString("11111111-2222-4333-8444-555555555555");
   private static final UUID DLQ_ID = UUID.randomUUID();
   private static final OffsetDateTime NOW = OffsetDateTime.parse("2026-11-14T12:00:00Z");
 
   private MockMvc mockMvc;
   private DlqInspectionService inspectionService;
   private DlqRedriveService redriveService;
+  private TenantContextResolver tenantContextResolver;
 
   @BeforeEach
   void setUp() {
     inspectionService = mock(DlqInspectionService.class);
     redriveService = mock(DlqRedriveService.class);
+    // The controller must resolve the tenant per request from the verified security context
+    // (ADR-026), never from a configured or default value. The stubbed resolver is the single
+    // tenant authority: every service call must carry its (non-skeleton) tenant id and actor.
+    tenantContextResolver = mock(TenantContextResolver.class);
+    // The stub is lenient: validation-first and non-tenant paths never reach the resolver.
+    lenient()
+        .when(tenantContextResolver.resolveFromAuthentication(any()))
+        .thenReturn(new TenantContext(TENANT, "test-actor"));
     DlqInspectionController controller =
-        new DlqInspectionController(inspectionService, redriveService, TENANT.toString(), "local");
+        new DlqInspectionController(inspectionService, redriveService, tenantContextResolver);
     mockMvc =
         MockMvcBuilders.standaloneSetup(controller)
             .setControllerAdvice(new GlobalExceptionHandler())
@@ -83,7 +95,7 @@ class DlqInspectionControllerTest {
 
   @Test
   void detail_returns_the_full_view_including_the_failure_text() throws Exception {
-    when(inspectionService.inspectDlqMessage(eq(DLQ_ID), eq(TENANT), eq("local")))
+    when(inspectionService.inspectDlqMessage(eq(DLQ_ID), eq(TENANT), eq("test-actor")))
         .thenReturn(detail());
 
     mockMvc
@@ -92,7 +104,7 @@ class DlqInspectionControllerTest {
         .andExpect(jsonPath("$.id").value(DLQ_ID.toString()))
         .andExpect(jsonPath("$.errorClass").value("PERMANENT"))
         .andExpect(jsonPath("$.lastError").value("Envelope body was redacted by the DLQ store"));
-    verify(inspectionService).inspectDlqMessage(eq(DLQ_ID), eq(TENANT), eq("local"));
+    verify(inspectionService).inspectDlqMessage(eq(DLQ_ID), eq(TENANT), eq("test-actor"));
   }
 
   @Test
@@ -101,9 +113,9 @@ class DlqInspectionControllerTest {
 
     mockMvc.perform(get("/api/v1/ops/dlq/{id}", DLQ_ID)).andExpect(status().isOk());
 
-    // The controller passes the configured tenant + actor (from configuration) and nothing else:
-    // no body, no tenant from the request.
-    verify(inspectionService).inspectDlqMessage(eq(DLQ_ID), eq(TENANT), eq("local"));
+    // The controller passes the verified tenant + actor (from the verified security context) and
+    // nothing else: no body, no tenant from the request.
+    verify(inspectionService).inspectDlqMessage(eq(DLQ_ID), eq(TENANT), eq("test-actor"));
   }
 
   @Test
@@ -138,9 +150,10 @@ class DlqInspectionControllerTest {
             "agent-run.v1",
             "agent:run:step",
             "verified and retrying",
-            "local",
+            "test-actor",
             NOW);
-    when(redriveService.redrive(eq(DLQ_ID), eq(TENANT), eq("local"), any())).thenReturn(result);
+    when(redriveService.redrive(eq(DLQ_ID), eq(TENANT), eq("test-actor"), any()))
+        .thenReturn(result);
 
     mockMvc
         .perform(
@@ -152,7 +165,7 @@ class DlqInspectionControllerTest {
         .andExpect(jsonPath("$.requeuedEventId").isNotEmpty())
         .andExpect(jsonPath("$.reason").value("verified and retrying"));
 
-    verify(redriveService).redrive(eq(DLQ_ID), eq(TENANT), eq("local"), any());
+    verify(redriveService).redrive(eq(DLQ_ID), eq(TENANT), eq("test-actor"), any());
   }
 
   @Test
@@ -167,9 +180,26 @@ class DlqInspectionControllerTest {
                 .content("{\"reason\":\"retry after fix\"}"))
         .andExpect(status().isOk());
 
-    // The controller passes the configured tenant + actor (from configuration) and the request
-    // body (the reason) — the tenant is never read from the request body (invariant 1).
-    verify(redriveService).redrive(eq(DLQ_ID), eq(TENANT), eq("local"), any());
+    // The controller passes the verified tenant + actor (from the verified security context) and
+    // the request body (the reason) — the tenant is never read from the request body (invariant 1).
+    verify(redriveService).redrive(eq(DLQ_ID), eq(TENANT), eq("test-actor"), any());
+  }
+
+  /**
+   * The resolver is the single tenant authority: when it refuses the request (no verifiable
+   * context), the endpoint must fail with a {@code 401} rather than fall back to a configured or
+   * default tenant. A fallback here would let an operator action mutate another tenant's data.
+   */
+  @Test
+  void resolver_refusal_yields_unauthorized_not_a_fallback_tenant() throws Exception {
+    when(tenantContextResolver.resolveFromAuthentication(any()))
+        .thenThrow(
+            new org.springframework.web.server.ResponseStatusException(
+                org.springframework.http.HttpStatus.UNAUTHORIZED));
+
+    mockMvc.perform(get("/api/v1/ops/dlq/{id}", DLQ_ID)).andExpect(status().isUnauthorized());
+
+    verify(inspectionService, org.mockito.Mockito.never()).inspectDlqMessage(any(), any(), any());
   }
 
   private static DlqRedriveResult redriveResult() {
@@ -180,7 +210,7 @@ class DlqInspectionControllerTest {
         "agent-run.v1",
         "agent:run:step",
         "verified and retrying",
-        "local",
+        "test-actor",
         NOW);
   }
 

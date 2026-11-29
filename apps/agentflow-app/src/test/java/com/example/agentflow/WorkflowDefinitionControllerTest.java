@@ -6,7 +6,10 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -14,6 +17,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.agentflow.common.error.GlobalExceptionHandler;
+import com.example.agentflow.identity.application.TenantContext;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowdefinition.application.GraphValidationResult;
 import com.example.agentflow.workflowdefinition.application.GraphValidationService;
 import com.example.agentflow.workflowdefinition.application.WorkflowDefinitionDto;
@@ -57,22 +62,31 @@ import org.springframework.web.server.ResponseStatusException;
 @ExtendWith(MockitoExtension.class)
 class WorkflowDefinitionControllerTest {
 
-  private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000000");
+  private static final UUID TENANT = UUID.fromString("11111111-2222-4333-8444-555555555555");
 
   private MockMvc mockMvc;
   private WorkflowDefinitionController controller;
   private WorkflowDefinitionService service;
   private GraphValidationService graphValidationService;
   private WorkflowVersionService versionService;
+  private TenantContextResolver tenantContextResolver;
 
   @BeforeEach
   void setUp() {
     service = mock(WorkflowDefinitionService.class);
     graphValidationService = mock(GraphValidationService.class);
     versionService = mock(WorkflowVersionService.class);
+    // The controller must resolve the tenant per request from the verified security context
+    // (ADR-026), never from a configured or default value. The stubbed resolver is the single
+    // tenant authority: every service call must carry its (non-skeleton) tenant id.
+    tenantContextResolver = mock(TenantContextResolver.class);
+    // The stub is lenient: validation-first and non-tenant paths never reach the resolver.
+    lenient()
+        .when(tenantContextResolver.resolveFromAuthentication(any()))
+        .thenReturn(new TenantContext(TENANT, "test-actor"));
     controller =
         new WorkflowDefinitionController(
-            service, graphValidationService, versionService, TENANT.toString(), "local");
+            service, graphValidationService, versionService, tenantContextResolver);
     mockMvc =
         MockMvcBuilders.standaloneSetup(controller)
             .setControllerAdvice(new GlobalExceptionHandler())
@@ -83,7 +97,7 @@ class WorkflowDefinitionControllerTest {
   @Test
   void create_valid_request_returns_created() throws Exception {
     WorkflowDefinition fixture = WorkflowDefinition.draft(TENANT, "Report", null, "local");
-    when(service.createDefinition(any(UUID.class), anyString(), eq("Report"), any()))
+    when(service.createDefinition(eq(TENANT), anyString(), eq("Report"), any()))
         .thenReturn(fixture);
 
     MockHttpServletRequestBuilder request =
@@ -117,7 +131,7 @@ class WorkflowDefinitionControllerTest {
     WorkflowDefinitionPageDto fixturePage =
         new WorkflowDefinitionPageDto(
             List.of(WorkflowDefinitionDto.from(fixture)), 0, 20, 1, 1, false, false);
-    when(service.listDefinitions(any(UUID.class), anyInt(), anyInt())).thenReturn(fixturePage);
+    when(service.listDefinitions(eq(TENANT), anyInt(), anyInt())).thenReturn(fixturePage);
 
     mockMvc
         .perform(get("/api/v1/workflows").contentType(MediaType.APPLICATION_JSON))
@@ -133,7 +147,7 @@ class WorkflowDefinitionControllerTest {
   @Test
   void get_existing_definition_returns_ok() throws Exception {
     WorkflowDefinition fixture = WorkflowDefinition.draft(TENANT, "Report", null, "local");
-    when(service.getDefinition(any(UUID.class), any(UUID.class))).thenReturn(fixture);
+    when(service.getDefinition(eq(TENANT), any(UUID.class))).thenReturn(fixture);
 
     mockMvc
         .perform(get("/api/v1/workflows/" + fixture.id()).contentType(MediaType.APPLICATION_JSON))
@@ -143,7 +157,7 @@ class WorkflowDefinitionControllerTest {
 
   @Test
   void get_missing_definition_returns_not_found() throws Exception {
-    when(service.getDefinition(any(UUID.class), any(UUID.class)))
+    when(service.getDefinition(eq(TENANT), any(UUID.class)))
         .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "not found"));
 
     mockMvc
@@ -164,7 +178,7 @@ class WorkflowDefinitionControllerTest {
    */
   @Test
   void get_cross_tenant_id_returns_not_found_identical_to_missing() throws Exception {
-    when(service.getDefinition(any(UUID.class), any(UUID.class)))
+    when(service.getDefinition(eq(TENANT), any(UUID.class)))
         .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "not found"));
 
     mockMvc
@@ -190,7 +204,7 @@ class WorkflowDefinitionControllerTest {
   @Test
   void validate_valid_graph_returns_ok_with_valid_result() throws Exception {
     GraphValidationResult result = new GraphValidationResult(true, List.of());
-    when(graphValidationService.validateGraph(any(UUID.class), any(UUID.class), anyString()))
+    when(graphValidationService.validateGraph(eq(TENANT), any(UUID.class), anyString()))
         .thenReturn(result);
 
     mockMvc
@@ -218,7 +232,7 @@ class WorkflowDefinitionControllerTest {
             "edges[0].from", "workflow graph edge edges[0] field 'from' must not be blank");
     GraphValidationResult result =
         new GraphValidationResult(false, List.of(nodeViolation, edgeViolation));
-    when(graphValidationService.validateGraph(any(UUID.class), any(UUID.class), anyString()))
+    when(graphValidationService.validateGraph(eq(TENANT), any(UUID.class), anyString()))
         .thenReturn(result);
 
     mockMvc
@@ -247,7 +261,7 @@ class WorkflowDefinitionControllerTest {
    */
   @Test
   void validate_cross_tenant_id_returns_not_found_identical_to_missing() throws Exception {
-    when(graphValidationService.validateGraph(any(UUID.class), any(UUID.class), anyString()))
+    when(graphValidationService.validateGraph(eq(TENANT), any(UUID.class), anyString()))
         .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "not found"));
 
     mockMvc
@@ -274,8 +288,7 @@ class WorkflowDefinitionControllerTest {
     WorkflowVersionDto activated =
         new WorkflowVersionDto(
             UUID.randomUUID(), UUID.randomUUID(), 1, "{\"nodes\":[]}", "checksum", "ACTIVATED");
-    when(versionService.activateVersion(
-            any(UUID.class), any(UUID.class), any(UUID.class), anyString()))
+    when(versionService.activateVersion(eq(TENANT), any(UUID.class), any(UUID.class), anyString()))
         .thenReturn(activated);
 
     mockMvc
@@ -300,8 +313,7 @@ class WorkflowDefinitionControllerTest {
    */
   @Test
   void activate_a_non_activatable_version_is_mapped_to_a_409_conflict() throws Exception {
-    when(versionService.activateVersion(
-            any(UUID.class), any(UUID.class), any(UUID.class), anyString()))
+    when(versionService.activateVersion(eq(TENANT), any(UUID.class), any(UUID.class), anyString()))
         .thenThrow(new ResponseStatusException(HttpStatus.CONFLICT, "not activatable"));
 
     mockMvc
@@ -324,8 +336,7 @@ class WorkflowDefinitionControllerTest {
    */
   @Test
   void activate_a_cross_tenant_version_is_not_found_identical_to_missing() throws Exception {
-    when(versionService.activateVersion(
-            any(UUID.class), any(UUID.class), any(UUID.class), anyString()))
+    when(versionService.activateVersion(eq(TENANT), any(UUID.class), any(UUID.class), anyString()))
         .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "not found"));
 
     mockMvc
@@ -338,5 +349,25 @@ class WorkflowDefinitionControllerTest {
                 .contentType(MediaType.APPLICATION_JSON))
         .andExpect(status().isNotFound())
         .andExpect(jsonPath("$.error_class", equalTo("not_found")));
+  }
+
+  /**
+   * The resolver is the single tenant authority: when it refuses the request (no verifiable
+   * context), the endpoint must fail with a {@code 401} rather than fall back to a configured or
+   * default tenant. A fallback here would let a request mutate another tenant's data.
+   */
+  @Test
+  void resolver_refusal_yields_unauthorized_not_a_fallback_tenant() throws Exception {
+    when(tenantContextResolver.resolveFromAuthentication(any()))
+        .thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+
+    mockMvc
+        .perform(
+            post("/api/v1/workflows")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"name\":\"Report\"}"))
+        .andExpect(status().isUnauthorized());
+
+    verify(service, never()).createDefinition(any(), anyString(), anyString(), any());
   }
 }

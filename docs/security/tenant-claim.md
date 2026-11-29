@@ -73,11 +73,20 @@ for the full contract.
 - **`S04-10` remove the local auth bypass** — the permissive mock-auth chain (the temporary local
   {@code test}-profile {@code SecurityFilterChain}) was moved out of the production artifact into a
   test-only config, so the production/kubernetes profile can never start with a permissive
-  principal (the S04-10 acceptance criterion). The {@code ${agentflow.local.tenant-id}} default
-  (S03-13/S03-14 local-skeleton) is a *separate* tenant-isolation bypass — "tenant not from a
-  non-verified source" — that this sprint did **not** remove: threading the tenant from the verified
-  context needs a new `workflowdefinition` → `identity` edge (an ADR), so it is a documented
-  follow-up, tracked as a later tenant-isolation task.
+  principal (the S04-10 acceptance criterion). The criterion is pinned by `ProductionProfileSecurityTest`
+  (`com.example.agentflow.security`) — a boot regression test on the default (production-like) profile
+  that asserts exactly one `SecurityFilterChain` bean is registered (the secured `securityFilterChain`,
+  never a permissive one), that an anonymous request to a business endpoint is rejected with
+  `401` (default-deny — never permitAll), and that the health probes stay reachable without a token.
+  The {@code ${agentflow.local.tenant-id}} default (S03-13/S03-14 local-skeleton) — the
+  *separate* tenant-isolation bypass of "tenant not from a non-verified source" — is **removed**:
+  every business endpoint resolves the tenant from the verified `TenantContext` through
+  `identity.application.TenantContextResolver` (the new HTTP edges `workflowdefinition → identity`,
+  `workflowexecution → identity`, `knowledgebase → identity`, `messaging → identity` and the
+  `common → identity` / `common → workflowexecution` edges, recorded as
+  [`ADR-026`](../adr/ADR-026-tenant-context-http-edges.md)). A request that cannot resolve a verified
+  tenant is answered with `401` (default-deny) — there is no tenant fallback, no zero-UUID default
+  and no local-skeleton shim.
 - **`S04-13` security regression** — `body tenant spoofing` and `cross-tenant read/write` are the
   acceptance proof for this contract: substituting another tenant's id does not change the access
   scope. Proven through the live bearer-token `SecurityFilterChain` on the `secured-test` profile —

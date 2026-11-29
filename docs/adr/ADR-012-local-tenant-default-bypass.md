@@ -1,14 +1,15 @@
 # ADR-012. The local-skeleton tenant default is a documented, removable tenant-isolation bypass
 
-- **Status:** Accepted
+- **Status:** Superseded by [`ADR-026`](ADR-026-tenant-context-http-edges.md) (2026-11-29).
 - **Date:** 2026-11-02
 - **Task:** S03-13 / S03-14 (local-skeleton tenant default for the `workflowdefinition` REST skeleton),
   re-stated in S04-05 and tracked as a follow-up through S04-10
 - **Supersedes:** none. A *temporary* relaxation of invariant 1, introduced with the early REST
   skeleton and documented here so the bypass is visible, scoped, and its removal is mandated.
-- **Superseded by:** none (yet). The successor is the ADR for the new `workflowdefinition` →
-  `identity` module edge that threads the tenant from the verified `TenantContext`, after which this
-  default is removed.
+- **Superseded by:** [`ADR-026`](ADR-026-tenant-context-http-edges.md) (2026-11-29) — the tenant is
+  now resolved from the verified `TenantContext` at every business endpoint; the
+  `${agentflow.local.tenant-id}` / `${agentflow.local.actor}` defaults and their zero-UUID
+  fallbacks no longer exist.
 
 ## Context
 

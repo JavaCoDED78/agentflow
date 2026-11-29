@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -13,6 +14,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.agentflow.common.error.GlobalExceptionHandler;
+import com.example.agentflow.identity.application.TenantContext;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowexecution.application.ApprovalDecisionDto;
 import com.example.agentflow.workflowexecution.application.ApprovalService;
 import com.example.agentflow.workflowexecution.domain.ApprovalStatus;
@@ -41,7 +44,7 @@ import org.springframework.web.server.ResponseStatusException;
 @ExtendWith(MockitoExtension.class)
 class ApprovalControllerTest {
 
-  private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000000");
+  private static final UUID TENANT = UUID.fromString("11111111-2222-4333-8444-555555555555");
   private static final UUID RUN = UUID.randomUUID();
   private static final UUID APPROVAL = UUID.randomUUID();
 
@@ -51,12 +54,20 @@ class ApprovalControllerTest {
 
   private MockMvc mockMvc;
   private ApprovalService approvalService;
+  private TenantContextResolver tenantContextResolver;
 
   @BeforeEach
   void setUp() {
     approvalService = mock(ApprovalService.class);
-    ApprovalController controller =
-        new ApprovalController(approvalService, TENANT.toString(), "local");
+    // The controller must resolve the tenant per request from the verified security context
+    // (ADR-026), never from a configured or default value. The stubbed resolver is the single
+    // tenant authority: every service call must carry its (non-skeleton) tenant id and actor.
+    tenantContextResolver = mock(TenantContextResolver.class);
+    // The stub is lenient: validation-first and non-tenant paths never reach the resolver.
+    lenient()
+        .when(tenantContextResolver.resolveFromAuthentication(any()))
+        .thenReturn(new TenantContext(TENANT, "test-actor"));
+    ApprovalController controller = new ApprovalController(approvalService, tenantContextResolver);
     mockMvc =
         MockMvcBuilders.standaloneSetup(controller)
             .setControllerAdvice(new GlobalExceptionHandler())
@@ -67,7 +78,7 @@ class ApprovalControllerTest {
   @Test
   void approve_returns_200_with_the_persisted_decision() throws Exception {
     when(approvalService.approve(
-            eq(TENANT), eq("local"), eq(RUN), eq(APPROVAL), isNull(), isNull(), isNull()))
+            eq(TENANT), eq("test-actor"), eq(RUN), eq(APPROVAL), isNull(), isNull(), isNull()))
         .thenReturn(decided());
 
     mockMvc
@@ -80,14 +91,14 @@ class ApprovalControllerTest {
         .andExpect(jsonPath("$.runId").value(RUN.toString()))
         .andExpect(jsonPath("$.stepKey").value("send-report"))
         .andExpect(jsonPath("$.status").value("APPROVED"))
-        .andExpect(jsonPath("$.decisionActor").value("local"))
+        .andExpect(jsonPath("$.decisionActor").value("test-actor"))
         .andExpect(jsonPath("$.decisionComment").value("ok"));
 
     // An unkeyed approve carries no key, no fingerprint and no comment to the service.
     verify(approvalService)
         .approve(
             eq(TENANT),
-            eq("local"),
+            eq("test-actor"),
             eq(RUN),
             eq(APPROVAL),
             commentCaptor.capture(),
@@ -114,7 +125,7 @@ class ApprovalControllerTest {
     verify(approvalService)
         .approve(
             eq(TENANT),
-            eq("local"),
+            eq("test-actor"),
             eq(RUN),
             eq(APPROVAL),
             eq("ship it"),
@@ -158,7 +169,7 @@ class ApprovalControllerTest {
   @Test
   void reject_routes_to_the_reject_half_and_returns_200_with_the_decision() throws Exception {
     when(approvalService.reject(
-            eq(TENANT), eq("local"), eq(RUN), eq(APPROVAL), isNull(), isNull(), isNull()))
+            eq(TENANT), eq("test-actor"), eq(RUN), eq(APPROVAL), isNull(), isNull(), isNull()))
         .thenReturn(rejected());
 
     mockMvc
@@ -171,7 +182,7 @@ class ApprovalControllerTest {
         .andExpect(jsonPath("$.status").value("REJECTED"));
 
     verify(approvalService)
-        .reject(eq(TENANT), eq("local"), eq(RUN), eq(APPROVAL), isNull(), isNull(), isNull());
+        .reject(eq(TENANT), eq("test-actor"), eq(RUN), eq(APPROVAL), isNull(), isNull(), isNull());
     verify(approvalService, never()).approve(any(), any(), any(), any(), any(), any(), any());
   }
 
@@ -219,7 +230,7 @@ class ApprovalControllerTest {
   @Test
   void approve_cross_tenant_approval_is_not_found_identical_to_missing() throws Exception {
     when(approvalService.approve(
-            eq(TENANT), eq("local"), eq(RUN), eq(APPROVAL), any(), any(), any()))
+            eq(TENANT), eq("test-actor"), eq(RUN), eq(APPROVAL), any(), any(), any()))
         .thenThrow(
             new ResponseStatusException(
                 HttpStatus.NOT_FOUND, "approval " + APPROVAL + " was not found for this tenant"));
@@ -240,7 +251,7 @@ class ApprovalControllerTest {
     // the service received the configured tenant: the endpoint never passes anything from the
     // request
     verify(approvalService)
-        .approve(eq(TENANT), eq("local"), eq(RUN), eq(APPROVAL), any(), any(), any());
+        .approve(eq(TENANT), eq("test-actor"), eq(RUN), eq(APPROVAL), any(), any(), any());
   }
 
   /**
@@ -251,7 +262,7 @@ class ApprovalControllerTest {
   @Test
   void reject_cross_tenant_approval_is_not_found_identical_to_missing() throws Exception {
     when(approvalService.reject(
-            eq(TENANT), eq("local"), eq(RUN), eq(APPROVAL), any(), any(), any()))
+            eq(TENANT), eq("test-actor"), eq(RUN), eq(APPROVAL), any(), any(), any()))
         .thenThrow(
             new ResponseStatusException(
                 HttpStatus.NOT_FOUND, "approval " + APPROVAL + " was not found for this tenant"));
@@ -270,7 +281,7 @@ class ApprovalControllerTest {
         .andExpect(jsonPath("$.decisionComment").doesNotExist());
 
     verify(approvalService)
-        .reject(eq(TENANT), eq("local"), eq(RUN), eq(APPROVAL), any(), any(), any());
+        .reject(eq(TENANT), eq("test-actor"), eq(RUN), eq(APPROVAL), any(), any(), any());
   }
 
   private static ApprovalDecisionDto decided() {
@@ -279,7 +290,7 @@ class ApprovalControllerTest {
         RUN,
         "send-report",
         ApprovalStatus.APPROVED,
-        "local",
+        "test-actor",
         OffsetDateTime.parse("2026-11-14T12:00:00Z"),
         "ok");
   }
@@ -290,8 +301,28 @@ class ApprovalControllerTest {
         RUN,
         "send-report",
         ApprovalStatus.REJECTED,
-        "local",
+        "test-actor",
         OffsetDateTime.parse("2026-11-14T12:00:00Z"),
         null);
+  }
+
+  /**
+   * The resolver is the single tenant authority: when it refuses the request (no verifiable
+   * context), the endpoint must fail with a {@code 401} rather than fall back to a configured or
+   * default tenant. A fallback here would let a request mutate another tenant's data.
+   */
+  @Test
+  void resolver_refusal_yields_unauthorized_not_a_fallback_tenant() throws Exception {
+    when(tenantContextResolver.resolveFromAuthentication(any()))
+        .thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+
+    mockMvc
+        .perform(
+            post("/api/v1/runs/{runId}/approvals/{approvalId}", RUN, APPROVAL)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"decision\":\"approve\"}"))
+        .andExpect(status().isUnauthorized());
+
+    verify(approvalService, never()).approve(any(), any(), any(), any(), any(), any(), any());
   }
 }

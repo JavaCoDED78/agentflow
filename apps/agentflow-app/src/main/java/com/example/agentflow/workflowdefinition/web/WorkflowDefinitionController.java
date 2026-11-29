@@ -1,5 +1,7 @@
 package com.example.agentflow.workflowdefinition.web;
 
+import com.example.agentflow.identity.application.TenantContext;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowdefinition.application.GraphValidationResult;
 import com.example.agentflow.workflowdefinition.application.GraphValidationService;
 import com.example.agentflow.workflowdefinition.application.WorkflowDefinitionDto;
@@ -10,9 +12,9 @@ import com.example.agentflow.workflowdefinition.application.WorkflowVersionServi
 import com.example.agentflow.workflowdefinition.domain.WorkflowDefinition;
 import jakarta.validation.Valid;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -32,11 +34,10 @@ import org.springframework.web.bind.annotation.RestController;
  * /api/v1/workflows/{workflowId}} returns a single definition (a cross-tenant id is a {@code 404});
  * the {@code tenantId} filters every read in SQL (S03-14, invariant 1).
  *
- * <p>The {@code tenantId} is read from application configuration, not from the request body
- * (invariant 1 — the tenant is never derived from input). This {@code agentflow.local.tenant-id}
- * default is a temporary local-skeleton tenant-isolation bypass left as a follow-up: threading the
- * tenant from the verified security context needs a new `workflowdefinition` → `identity` edge (an
- * ADR), so it is tracked separately rather than removed with the S04-10 permissive-auth fix.
+ * <p>The {@code tenantId} is resolved from the verified security context per request (the {@link
+ * TenantContextResolver} — the one HTTP-boundary source of tenant, invariant 1) and never from the
+ * request body, query parameter or headers. The skeleton config-derived default was removed
+ * (ADR-012 → ADR-026): there is no tenant source other than the verified context.
  */
 @RestController
 @RequestMapping("/api/v1/workflows")
@@ -45,28 +46,35 @@ public class WorkflowDefinitionController {
   private final WorkflowDefinitionService service;
   private final GraphValidationService graphValidationService;
   private final WorkflowVersionService versionService;
-  private final UUID tenantId;
-  private final String actor;
+  private final TenantContextResolver tenantContextResolver;
 
   public WorkflowDefinitionController(
       WorkflowDefinitionService service,
       GraphValidationService graphValidationService,
       WorkflowVersionService versionService,
-      @Value("${agentflow.local.tenant-id:00000000-0000-0000-0000-000000000000}")
-          String tenantIdRaw,
-      @Value("${agentflow.local.actor:local}") String actor) {
+      TenantContextResolver tenantContextResolver) {
     this.service = service;
     this.graphValidationService = graphValidationService;
     this.versionService = versionService;
-    this.tenantId = UUID.fromString(tenantIdRaw);
-    this.actor = actor;
+    this.tenantContextResolver = tenantContextResolver;
+  }
+
+  /**
+   * Resolves the verified tenant of the current request (invariant 1). Called per request inside
+   * every handler — the tenant is resolved on every invocation, never cached, never defaulted.
+   */
+  private TenantContext tenant() {
+    return tenantContextResolver.resolveFromAuthentication(
+        SecurityContextHolder.getContext().getAuthentication());
   }
 
   @PostMapping
   ResponseEntity<WorkflowDefinitionDto> create(
       @Valid @RequestBody CreateWorkflowDefinitionRequest body) {
+    TenantContext tenant = tenant();
     WorkflowDefinition definition =
-        service.createDefinition(tenantId, actor, body.name(), body.description());
+        service.createDefinition(
+            tenant.tenantId(), tenant.actor(), body.name(), body.description());
     return ResponseEntity.status(HttpStatus.CREATED).body(WorkflowDefinitionDto.from(definition));
   }
 
@@ -86,7 +94,8 @@ public class WorkflowDefinitionController {
   @GetMapping
   public ResponseEntity<WorkflowDefinitionPageDto> listDefinitions(
       @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
-    WorkflowDefinitionPageDto pageDto = service.listDefinitions(tenantId, page, size);
+    TenantContext tenant = tenant();
+    WorkflowDefinitionPageDto pageDto = service.listDefinitions(tenant.tenantId(), page, size);
     return ResponseEntity.ok(pageDto);
   }
 
@@ -100,7 +109,8 @@ public class WorkflowDefinitionController {
    */
   @GetMapping("/{workflowId}")
   public ResponseEntity<WorkflowDefinitionDto> getDefinition(@PathVariable UUID workflowId) {
-    WorkflowDefinition definition = service.getDefinition(tenantId, workflowId);
+    TenantContext tenant = tenant();
+    WorkflowDefinition definition = service.getDefinition(tenant.tenantId(), workflowId);
     return ResponseEntity.ok(WorkflowDefinitionDto.from(definition));
   }
 
@@ -126,8 +136,9 @@ public class WorkflowDefinitionController {
   @PostMapping("/{workflowId}/validate")
   public ResponseEntity<GraphValidationResult> validate(
       @PathVariable UUID workflowId, @RequestBody String rawGraphJson) {
+    TenantContext tenant = tenant();
     GraphValidationResult result =
-        graphValidationService.validateGraph(tenantId, workflowId, rawGraphJson);
+        graphValidationService.validateGraph(tenant.tenantId(), workflowId, rawGraphJson);
     return ResponseEntity.ok(result);
   }
 
@@ -168,8 +179,9 @@ public class WorkflowDefinitionController {
   @PostMapping("/{workflowId}/versions/{versionId}/activate")
   public ResponseEntity<WorkflowVersionDto> activate(
       @PathVariable UUID workflowId, @PathVariable UUID versionId) {
+    TenantContext tenant = tenant();
     WorkflowVersionDto activated =
-        versionService.activateVersion(tenantId, workflowId, versionId, actor);
+        versionService.activateVersion(tenant.tenantId(), workflowId, versionId, tenant.actor());
     return ResponseEntity.ok(activated);
   }
 }

@@ -5,7 +5,9 @@ import com.example.agentflow.common.RateLimitPolicy;
 import com.example.agentflow.common.RateLimiter;
 import com.example.agentflow.common.rate_limit.InMemoryRateLimiter;
 import com.example.agentflow.common.rate_limit.RedisRateLimiter;
+import com.example.agentflow.common.rate_limit.TenantSource;
 import com.example.agentflow.common.redis.RedisKeyBuilder;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import org.slf4j.Logger;
@@ -16,6 +18,7 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.oauth2.jwt.Jwt;
 
 /**
  * Wires the {@link RateLimitPolicy} (S04-16) from the {@code AgentFlowProperties.RateLimit} config
@@ -82,6 +85,26 @@ class RateLimitConfiguration {
    * @param environment the Spring environment; its active profile becomes the Redis key {@code env}
    * @return the Redis {@link com.example.agentflow.common.RateLimiter} adapter
    */
+  /**
+   * The tenant-resolution contract the {@code RateLimitInterceptor} consumes (ADR-026): the
+   * verified JWT of the request resolves its tenant exactly as the HTTP controllers do (through the
+   * single {@link TenantContextResolver}, never from configuration or a default — invariant 1). Any
+   * other principal (the anonymous request reachable only on the permitAll test profile) resolves
+   * to {@code null} and is not throttled.
+   *
+   * @param tenantContextResolver the single tenant resolver (identity module)
+   * @return the {@link TenantSource} bean
+   */
+  @Bean
+  TenantSource tenantSource(TenantContextResolver tenantContextResolver) {
+    return authentication -> {
+      if (!(authentication != null && authentication.getPrincipal() instanceof Jwt)) {
+        return null;
+      }
+      return tenantContextResolver.resolveFromAuthentication(authentication).tenantId();
+    };
+  }
+
   @Bean
   @ConditionalOnProperty(prefix = "agentflow.redis", name = "enabled", havingValue = "true")
   com.example.agentflow.common.RateLimiter redisRateLimiter(

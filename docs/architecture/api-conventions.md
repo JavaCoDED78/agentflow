@@ -43,16 +43,15 @@ reach this API only through the HTTP contract — never by importing the control
   The issuer and audience are established by the OIDC resource server in
   **S04**. In Sprint 3 the resource server is not yet wired, so `bearerAuth`
   stands in for it.
-- **Tenant is not client-controlled.** The tenant comes only from a trusted
-  context, never from the request body, query or headers — invariant 1. In this
-  sprint the tenant is read from application configuration
-  (`agentflow.local.tenant-id`, defaulting to the zero UUID `00000000-...`); this
-  is a temporary local-skeleton tenant-isolation bypass left as a follow-up —
-  threading the tenant from the verified context needs a new `workflowdefinition`
-  → `identity` edge (an ADR), so it was not removed by S04-10 (which removed only
-  the permissive mock-auth chain). The bypass is recorded as
-  [`ADR-012`](../adr/ADR-012-local-tenant-default-bypass.md), which also mandates
-  its removal once that edge lands.
+- **Tenant is not client-controlled.** The tenant comes only from the verified
+  `TenantContext` resolved through `identity.application.TenantContextResolver`
+  (HTTP) or the stored run re-checked against PostgreSQL (worker), never from the
+  request body, query or headers — invariant 1. Every business endpoint resolves
+  the tenant from that resolver (recorded as
+  [`ADR-026`](../adr/ADR-026-tenant-context-http-edges.md)); the S03-13/S03-14
+  `agentflow.local.tenant-id` default is gone. A call that cannot resolve a verified
+  tenant is answered with `401` (default-deny) — there is no tenant fallback, no
+  zero-UUID default and no local-skeleton shim.
 - **Content type.** JSON (`application/json`), `camelCase` API fields.
 
 ---

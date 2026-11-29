@@ -1,6 +1,8 @@
 package com.example.agentflow.workflowexecution.web;
 
 import com.example.agentflow.common.Fingerprint;
+import com.example.agentflow.identity.application.TenantContext;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowexecution.application.ApprovalDecisionDto;
 import com.example.agentflow.workflowexecution.application.ApprovalDecisionRequest;
 import com.example.agentflow.workflowexecution.application.ApprovalService;
@@ -11,9 +13,9 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -37,10 +39,8 @@ import tools.jackson.databind.ObjectMapper;
  * another tenant's approval indistinguishable from a missing one (invariant 1, the S11-04
  * acceptance).
  *
- * <p>The {@code tenantId} and {@code actor} are read from application configuration, not from the
- * request (invariant 1 — never derived from input), exactly as {@link WorkflowRunController} does;
- * threading them from the verified security context is the follow-up ADR recorded for the whole
- * local skeleton ({@code ADR-012}).
+ * <p>The {@code tenantId} and {@code actor} are resolved from the verified security context per
+ * request (the {@link TenantContextResolver} — invariant 1, never derived from input).
  */
 @RestController
 @RequestMapping("/api/v1/runs")
@@ -48,18 +48,22 @@ public class ApprovalController {
 
   private final ApprovalService approvalService;
   private final ObjectMapper objectMapper;
-  private final UUID tenantId;
-  private final String actor;
+  private final TenantContextResolver tenantContextResolver;
 
   public ApprovalController(
-      ApprovalService approvalService,
-      @Value("${agentflow.local.tenant-id:00000000-0000-0000-0000-000000000000}")
-          String tenantIdRaw,
-      @Value("${agentflow.local.actor:local}") String actor) {
+      ApprovalService approvalService, TenantContextResolver tenantContextResolver) {
     this.approvalService = approvalService;
     this.objectMapper = new ObjectMapper();
-    this.tenantId = UUID.fromString(tenantIdRaw);
-    this.actor = actor;
+    this.tenantContextResolver = tenantContextResolver;
+  }
+
+  /**
+   * Resolves the verified tenant of the current request (invariant 1). Called per request inside
+   * every handler — the tenant is resolved on every invocation, never cached, never defaulted.
+   */
+  private TenantContext tenant() {
+    return tenantContextResolver.resolveFromAuthentication(
+        SecurityContextHolder.getContext().getAuthentication());
   }
 
   /**
@@ -143,6 +147,7 @@ public class ApprovalController {
                       schema = @Schema(implementation = ApprovalDecisionRequest.class)))
           @RequestBody
           String rawBody) {
+    TenantContext tenant = tenant();
     ApprovalDecisionRequest parsed = parse(rawBody);
     UUID key = parseKey(idempotencyKey);
     String fingerprint =
@@ -154,12 +159,24 @@ public class ApprovalController {
     if ("approve".equals(parsed.decision())) {
       return ResponseEntity.ok(
           approvalService.approve(
-              tenantId, actor, runId, approvalId, parsed.comment(), key, fingerprint));
+              tenant.tenantId(),
+              tenant.actor(),
+              runId,
+              approvalId,
+              parsed.comment(),
+              key,
+              fingerprint));
     }
     if ("reject".equals(parsed.decision())) {
       return ResponseEntity.ok(
           approvalService.reject(
-              tenantId, actor, runId, approvalId, parsed.comment(), key, fingerprint));
+              tenant.tenantId(),
+              tenant.actor(),
+              runId,
+              approvalId,
+              parsed.comment(),
+              key,
+              fingerprint));
     }
     throw new ResponseStatusException(
         HttpStatus.BAD_REQUEST, "decision must be \"approve\" or \"reject\"");

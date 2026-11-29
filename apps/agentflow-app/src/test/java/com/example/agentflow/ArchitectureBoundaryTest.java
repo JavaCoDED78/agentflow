@@ -18,10 +18,11 @@ import java.util.Set;
  * <p>Enforces, at {@code ./gradlew check} time, the compile-time module boundaries of the modular
  * monolith declared in {@code docs/architecture/module-map.md} (the dependency table: arrows 1-13
  * plus the execution {@code StepHandler} SPI arrows 14-16, the DLQ inspection audit edge 21, the
- * storage edges 22-23 and the document-deletion audit edge 24 (ADR-025)). For every module the rule
- * forbids a compile dependency to any other module that is <em>not</em> in that module's allowed
- * column. External dependencies (Spring, Jackson, jakarta, the database, Kafka, ...) are not module
- * edges and therefore are not forbidden, so they never trip the gate.
+ * storage edges 22-23, the document-deletion audit edge 24 (ADR-025) and the HTTP tenant edges
+ * 25-28 (ADR-026)). For every module the rule forbids a compile dependency to any other module that
+ * is <em>not</em> in that module's allowed column. External dependencies (Spring, Jackson, jakarta,
+ * the database, Kafka, ...) are not module edges and therefore are not forbidden, so they never
+ * trip the gate.
  *
  * <p>Each module contributes one sub-rule; they are combined into a single {@code @ArchTest} so one
  * introduced violation anywhere fails the build. This is the S02-08 acceptance criterion.
@@ -71,12 +72,16 @@ class ArchitectureBoundaryTest {
           "observability",
           "common");
 
-  /** Allowed compile-time targets per module (module-map.md arrows 1-24, self included). */
+  /** Allowed compile-time targets per module (module-map.md arrows 1-28, self included). */
   private static final Map<String, Set<String>> ALLOWED =
       Map.ofEntries(
           Map.entry("identity", Set.of("identity")),
           Map.entry("agentcatalog", Set.of("agentcatalog", "identity")),
-          Map.entry("workflowdefinition", Set.of("workflowdefinition", "agentcatalog", "audit")),
+          // ADR-026: the HTTP boundary resolves the tenant from the verified context (arrow 25).
+          Map.entry(
+              "workflowdefinition",
+              Set.of("workflowdefinition", "agentcatalog", "audit", "identity")),
+          // ADR-026: the HTTP boundary resolves the tenant from the verified context (arrow 26).
           Map.entry(
               "workflowexecution",
               Set.of(
@@ -85,15 +90,24 @@ class ArchitectureBoundaryTest {
                   "messaging",
                   "audit",
                   "common",
-                  "storage")),
+                  "storage",
+                  "identity")),
           Map.entry(
               "toolexecution",
               Set.of("toolexecution", "agentcatalog", "audit", "workflowexecution")),
           // S10-02E: the document deletion audit writes through `audit.application.AuditService`,
           // so `knowledgebase` compiles-depend on `audit` (arrow 24, ADR-025).
+          // ADR-026: the HTTP boundary resolves the tenant from the verified context (arrow 27).
           Map.entry(
               "knowledgebase",
-              Set.of("knowledgebase", "ai", "workflowexecution", "messaging", "storage", "audit")),
+              Set.of(
+                  "knowledgebase",
+                  "ai",
+                  "workflowexecution",
+                  "messaging",
+                  "storage",
+                  "audit",
+                  "identity")),
           Map.entry("ingestion", Set.of("ingestion", "knowledgebase", "messaging", "ai")),
           // S02-18: storage is the sole owner of object bytes; only knowledgebase (documents) and
           // workflowexecution (large-payload checkpoints) may compile-depend on it (arrows 22–23).
@@ -103,7 +117,8 @@ class ArchitectureBoundaryTest {
           Map.entry("audit", Set.of("audit", "identity", "common")),
           // S12-11: the DLQ inspection audit writes through `audit.application.AuditService`, so
           // `messaging` compiles-depend on `audit` (arrow 21, ADR-022).
-          Map.entry("messaging", Set.of("messaging", "common", "audit")),
+          // ADR-026: the HTTP boundary resolves the tenant from the verified context (arrow 28).
+          Map.entry("messaging", Set.of("messaging", "common", "audit", "identity")),
           Map.entry("observability", Set.of("observability", "common")),
           Map.entry("common", Set.of("common")));
 
@@ -137,6 +152,6 @@ class ArchitectureBoundaryTest {
   static final ArchRule moduleBoundaries =
       CompositeArchRule.of(buildBoundaryRules())
           .because(
-              "docs/architecture/module-map.md dependency table (compile edges 1-13, 18, 19, 22-23)")
+              "docs/architecture/module-map.md dependency table (compile edges 1-13, 18, 19, 20-28)")
           .allowEmptyShould(true);
 }
