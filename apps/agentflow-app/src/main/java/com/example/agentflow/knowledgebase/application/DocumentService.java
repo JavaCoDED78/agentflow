@@ -4,6 +4,7 @@ import com.example.agentflow.knowledgebase.domain.DocumentObjectKey;
 import com.example.agentflow.knowledgebase.domain.DocumentUploadStatus;
 import com.example.agentflow.knowledgebase.persistence.DocumentLookupRow;
 import com.example.agentflow.knowledgebase.persistence.DocumentRepository;
+import com.example.agentflow.knowledgebase.persistence.KnowledgeBaseRepository;
 import com.example.agentflow.messaging.application.CorrelationHeaders;
 import com.example.agentflow.messaging.application.OutboxService;
 import com.example.agentflow.messaging.domain.OutboxEvent;
@@ -27,6 +28,8 @@ import org.springframework.web.server.ResponseStatusException;
  * payload) into a durable, queued document. Each call, in strict {@code ADR-024} rule 2 order:
  *
  * <ol>
+ *   <li>verifies the parent knowledge base exists for this tenant (invariant 1 — a missing or
+ *       cross-tenant collection is refused as {@code 404} before anything is read or written);
  *   <li>re-checks the idempotency key ({@code (tenant_id, sha256)}) — a content-identical upload is
  *       absorbed and returned without storing anything ({@code S10-19});
  *   <li>generates a server-issued {@code documentId} up front (stable across a retry) and its
@@ -77,6 +80,7 @@ public class DocumentService {
   private final DocumentTransitionService documentTransitionService;
   private final DocumentObjectStorageService documentObjectStorageService;
   private final DocumentUploadCommitter documentUploadCommitter;
+  private final KnowledgeBaseRepository knowledgeBaseRepository;
 
   /**
    * @param documentRepository the tenant-scoped {@code documents} writer, or {@code null} when no
@@ -96,6 +100,10 @@ public class DocumentService {
    *     server-issued document id, never a bucket or key — invariant 1)
    * @param documentUploadCommitter the {@code S10-02C} single transaction that commits the metadata
    *     row and its {@code ingestion-requested} event atomically
+   * @param knowledgeBaseRepository the tenant-scoped {@code knowledge_bases} existence probe, or
+   *     {@code null} when no database is configured (S01-02); injected as a constructor
+   *     <em>parameter</em> with {@code required = false}, exactly like {@code documentRepository} —
+   *     {@link #upload} refuses the upload with {@code 503} when it is absent
    */
   @Autowired
   public DocumentService(
@@ -103,12 +111,14 @@ public class DocumentService {
       OutboxService outboxService,
       @Autowired(required = false) DocumentTransitionService documentTransitionService,
       DocumentObjectStorageService documentObjectStorageService,
-      DocumentUploadCommitter documentUploadCommitter) {
+      DocumentUploadCommitter documentUploadCommitter,
+      @Autowired(required = false) KnowledgeBaseRepository knowledgeBaseRepository) {
     this.documentRepository = documentRepository;
     this.outboxService = outboxService;
     this.documentTransitionService = documentTransitionService;
     this.documentObjectStorageService = documentObjectStorageService;
     this.documentUploadCommitter = documentUploadCommitter;
+    this.knowledgeBaseRepository = knowledgeBaseRepository;
   }
 
   /**
@@ -133,6 +143,9 @@ public class DocumentService {
    * @throws org.springframework.web.server.ResponseStatusException {@code 503} when no database or
    *     no object storage is configured (S01-02); the upload fails loudly rather than dropping the
    *     row, the event or the object
+   * @throws org.springframework.web.server.ResponseStatusException {@code 404} when the parent
+   *     knowledge base does not exist for this tenant (invariant 1 — a cross-tenant collection is
+   *     indistinguishable from a missing one)
    * @throws com.example.agentflow.storage.ObjectStorageException the storage port's own failure,
    *     unmodified — the document is not created and no event is enqueued
    * @throws IllegalArgumentException when the validated upload is structurally invalid
@@ -144,6 +157,14 @@ public class DocumentService {
       InputStream stream,
       String createdBy) {
     requireRepository(documentRepository);
+    requireRepository(knowledgeBaseRepository);
+    // Tenant-ownership guard (invariant 1): the parent knowledge base must belong to this tenant —
+    // a missing or cross-tenant collection is refused as a single 404, before anything is read or
+    // stored, so a caller can never write into another tenant's collection. A fresh upload is
+    // never silently absorbed into an existing foreign document.
+    if (!knowledgeBaseRepository.existsByTenantAndId(tenantId, knowledgeBaseId)) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "knowledge base not found");
+    }
     // Duplicate upload (S10-19): a re-upload whose payload SHA-256 matches an existing tenant-owned
     // row is content-identical — return that existing document without storing anything and without
     // committing anything. The idempotency key is (tenant_id, sha256) (plan §8.2). The lookup is

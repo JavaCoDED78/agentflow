@@ -464,6 +464,81 @@
         }
       }
     },
+    "/api/v1/knowledge-bases/{knowledgeBaseId}/documents" : {
+      "post" : {
+        "tags" : [ "document-upload-controller" ],
+        "summary" : "Upload a document into a knowledge base",
+        "description" : "Multipart upload with the S10-03 accept/bound checks (size, closed content-type allowlist + magic bytes, sanitised filename, bounded media duration), the S10-02C server-issued identity and the transactional row + ingestion-requested event commit. The tenant is never derived from the request or body.",
+        "operationId" : "upload",
+        "parameters" : [ {
+          "name" : "knowledgeBaseId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "multipart/form-data" : {
+              "schema" : {
+                "type" : "object",
+                "properties" : {
+                  "file" : {
+                    "type" : "string",
+                    "format" : "binary"
+                  }
+                },
+                "required" : [ "file" ]
+              }
+            }
+          }
+        },
+        "responses" : {
+          "202" : {
+            "description" : "the upload is accepted and processed asynchronously; the body carries the server-issued id, the parent knowledge base and the current status",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentDto"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "validation failure (oversized, unsupported, tampered or unreadable payload)",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentDto"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "no knowledge base for this tenant (invariant 1 — a cross-tenant id is indistinguishable from a missing one)",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentDto"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workflows/{workflowId}" : {
       "get" : {
         "tags" : [ "workflow-definition-controller" ],
@@ -957,6 +1032,23 @@
           "requeuedAt" : {
             "type" : "string",
             "format" : "date-time"
+          }
+        }
+      },
+      "DocumentDto" : {
+        "type" : "object",
+        "properties" : {
+          "documentId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "knowledgeBaseId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "status" : {
+            "type" : "string",
+            "enum" : [ "UPLOADED", "QUEUED", "PROCESSING", "INDEXED", "FAILED", "DELETE_REQUESTED", "DELETED" ]
           }
         }
       },
