@@ -813,6 +813,218 @@ class MigrationsTest {
   }
 
   /**
+   * The S10-05 acceptance (plan S10-05, "ownership and lifecycle fields carry the needed
+   * constraints"), proven against data rather than declared: every ownership column is NOT NULL and
+   * FK-guarded, the {@code (tenant_id, name)} unique forbids a duplicate collection under one
+   * tenant, the {@code documents_status_check} CHECK pins the seven canonical lifecycle states (a
+   * bogus state is rejected by the database, never a post-check), and the two tenant indexes exist.
+   * The duplicate-upload policy is deliberately <em>not</em> a unique guard: a re-upload whose
+   * (tenant_id, sha256) matches an existing document is content-identical and is absorbed at the
+   * application layer (a lookup, never a constraint), so the same checksum under one tenant inserts
+   * twice — the pipeline-version-change reindex (S10-19) must stay legal. Every probe rolls back so
+   * nothing leaks.
+   */
+  @Test
+  void knowledge_documents_schema_enforce_ownership_and_lifecycle_constraints()
+      throws SQLException {
+    // Schema facts: the constraints the migration declares.
+    assertThat(nullableColumn("knowledge_bases", "tenant_id")).isFalse();
+    assertThat(nullableColumn("knowledge_bases", "name")).isFalse();
+    assertThat(nullableColumn("knowledge_bases", "embedding_model")).isFalse();
+    assertThat(nullableColumn("knowledge_bases", "status")).isFalse();
+    assertThat(nullableColumn("documents", "tenant_id")).isFalse();
+    assertThat(nullableColumn("documents", "knowledge_base_id")).isFalse();
+    assertThat(nullableColumn("documents", "object_key")).isFalse();
+    assertThat(nullableColumn("documents", "filename")).isFalse();
+    assertThat(nullableColumn("documents", "mime_type")).isFalse();
+    assertThat(nullableColumn("documents", "size_bytes")).isFalse();
+    assertThat(nullableColumn("documents", "sha256")).isFalse();
+    assertThat(nullableColumn("documents", "version")).isFalse();
+    assertThat(nullableColumn("documents", "status")).isFalse();
+    assertThat(nullableColumn("documents", "pipeline_version")).isFalse();
+    assertThat(nullableColumn("documents", "retained_until")).isTrue();
+    assertThat(referencedParents("knowledge_bases")).contains("tenants");
+    assertThat(referencedParents("documents")).contains("tenants", "knowledge_bases");
+    assertThat(uniqueConstraints("knowledge_bases")).contains("knowledge_bases_tenant_name");
+    assertThat(checkConstraints("documents")).contains("documents_status_check");
+    assertThat(indexes("documents")).contains("documents_tenant_kb_status_idx");
+    assertThat(indexes("documents")).contains("documents_tenant_sha256_idx");
+    assertThat(tableComment("knowledge_bases")).contains("S10-05").contains("knowledgebase");
+    assertThat(tableComment("documents")).contains("S10-05").contains("knowledgebase");
+
+    // Data-level probes.
+    insert("INSERT INTO tenants (id, slug, status) VALUES (?, ?, 'ACTIVE')", uuid(), "t-s10-05");
+    UUID tenant = tenantId("t-s10-05");
+    assertThat(tenant).isNotNull();
+
+    // A tenant -> knowledge base -> document chain inserts; the document reads back with the
+    // schema defaults (status UPLOADED, version 0, pipeline_version v1).
+    String knowledgeBase = uuid();
+    insert(
+        "INSERT INTO knowledge_bases (id, tenant_id, name, embedding_model) VALUES (?, ?, ?, ?)",
+        knowledgeBase,
+        tenant,
+        "kb-s10-05",
+        "nomic-embed-text");
+    String document = uuid();
+    insert(
+        "INSERT INTO documents (id, tenant_id, knowledge_base_id, object_key, filename, "
+            + "mime_type, size_bytes, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        document,
+        tenant,
+        knowledgeBase,
+        "documents/" + tenant + "/" + document + ".pdf",
+        "sample.pdf",
+        "application/pdf",
+        1024,
+        "sha256-s10-05");
+
+    // The document reads back with the schema defaults.
+    try (Connection conn = connection();
+        Statement statement = conn.createStatement();
+        ResultSet rs =
+            statement.executeQuery(
+                "SELECT status, version, pipeline_version FROM documents WHERE id = '"
+                    + document
+                    + "'")) {
+      assertThat(rs.next()).isTrue();
+      assertThat(rs.getString("status")).isEqualTo("UPLOADED");
+      assertThat(rs.getInt("version")).isEqualTo(0);
+      assertThat(rs.getString("pipeline_version")).isEqualTo("v1");
+    }
+
+    // The duplicate-upload policy: a second document with the same (tenant_id, sha256) lands —
+    // the checksum is indexed, never unique — and both rows are readable.
+    insert(
+        "INSERT INTO documents (id, tenant_id, knowledge_base_id, object_key, filename, "
+            + "mime_type, size_bytes, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        uuid(),
+        tenant,
+        knowledgeBase,
+        "documents/" + tenant + "/other.pdf",
+        "sample.pdf",
+        "application/pdf",
+        1024,
+        "sha256-s10-05");
+    try (Connection conn = connection();
+        Statement statement = conn.createStatement();
+        ResultSet rs =
+            statement.executeQuery(
+                "SELECT count(*) FROM documents WHERE tenant_id = '"
+                    + tenant
+                    + "' AND sha256 = 'sha256-s10-05'")) {
+      assertThat(rs.next()).isTrue();
+      assertThat(rs.getInt(1)).isEqualTo(2);
+    }
+
+    // A duplicate (tenant_id, name) on knowledge_bases is rejected by the unique constraint.
+    assertThatThrownBy(
+            () ->
+                insert(
+                    "INSERT INTO knowledge_bases (id, tenant_id, name, embedding_model) VALUES (?, ?, ?, ?)",
+                    uuid(),
+                    tenant,
+                    "kb-s10-05",
+                    "nomic-embed-text"))
+        .isInstanceOf(SQLException.class)
+        .hasMessageContaining("unique constraint");
+
+    // An unknown lifecycle state is rejected by the CHECK.
+    assertThatThrownBy(
+            () ->
+                insert(
+                    "INSERT INTO documents (id, tenant_id, knowledge_base_id, object_key, filename, "
+                        + "mime_type, size_bytes, sha256, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    uuid(),
+                    tenant,
+                    knowledgeBase,
+                    "documents/" + tenant + "/x.pdf",
+                    "x.pdf",
+                    "application/pdf",
+                    1,
+                    "sha256-x",
+                    "PROCESSED"))
+        .isInstanceOf(SQLException.class)
+        .hasMessageContaining("check");
+
+    // A missing parent knowledge base is rejected by the foreign key (a fresh, non-existent
+    // uuid so the NOT NULL guard is satisfied and only the FK fires).
+    assertThatThrownBy(
+            () ->
+                insert(
+                    "INSERT INTO documents (id, tenant_id, knowledge_base_id, object_key, filename, "
+                        + "mime_type, size_bytes, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    uuid(),
+                    tenant,
+                    uuid(),
+                    "documents/" + tenant + "/y.pdf",
+                    "y.pdf",
+                    "application/pdf",
+                    1,
+                    "sha256-y"))
+        .isInstanceOf(SQLException.class)
+        .hasMessageContaining("foreign key");
+
+    // A missing tenant is rejected by the foreign key (a fresh, non-existent uuid so the NOT NULL
+    // guard is satisfied and only the FK fires).
+    assertThatThrownBy(
+            () ->
+                insert(
+                    "INSERT INTO documents (id, tenant_id, knowledge_base_id, object_key, filename, "
+                        + "mime_type, size_bytes, sha256) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    uuid(),
+                    "00000001-0000-0000-0000-000000000001",
+                    knowledgeBase,
+                    "documents/x/y.pdf",
+                    "y.pdf",
+                    "application/pdf",
+                    1,
+                    "sha256-y"))
+        .isInstanceOf(SQLException.class)
+        .hasMessageContaining("foreign key");
+
+    // A knowledge base with a missing parent tenant is rejected by the foreign key.
+    assertThatThrownBy(
+            () ->
+                statement()
+                    .execute(
+                        "INSERT INTO knowledge_bases (id, tenant_id, name, embedding_model) VALUES ('"
+                            + uuid()
+                            + "', '00000001-0000-0000-0000-000000000001', 'x', 'm')"))
+        .isInstanceOf(SQLException.class)
+        .hasMessageContaining("foreign key");
+
+    // A missing required column is rejected by NOT NULL.
+    assertThatThrownBy(
+            () ->
+                statement()
+                    .execute(
+                        "INSERT INTO documents (id, tenant_id, knowledge_base_id, "
+                            + "filename, mime_type, size_bytes, sha256) VALUES ('"
+                            + uuid()
+                            + "', '"
+                            + tenant
+                            + "', '"
+                            + knowledgeBase
+                            + "', 'doc.pdf', 'application/pdf', 1, 'sha256-x')"))
+        .isInstanceOf(SQLException.class)
+        .hasMessageContaining("not-null");
+
+    // A knowledge base without a name is rejected by NOT NULL.
+    assertThatThrownBy(
+            () ->
+                statement()
+                    .execute(
+                        "INSERT INTO knowledge_bases (id, tenant_id, embedding_model) VALUES ('"
+                            + uuid()
+                            + "', '"
+                            + tenant
+                            + "', 'nomic-embed-text')"))
+        .isInstanceOf(SQLException.class)
+        .hasMessageContaining("not-null");
+  }
+
+  /**
    * The pgvector extension is enabled and the S10-11 embedding column is pinned at the schema
    * level. The column is a {@code vector(768)} &mdash; the {@code nomic-embed-text} dimension fixed
    * by S10-11 &mdash; nullable so a chunk can predate its embedding (ingestion, `S10-09`, indexes

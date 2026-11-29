@@ -453,6 +453,15 @@ All of it ran against a live PostgreSQL 18 container (`pgvector/pgvector:0.8.6-p
 - The row binding of `documents` to the verified `TenantContext`, the `(tenant_id, id)` row lookup, the object storage client (`S10-03`), the append-only audit event the upload writes (needs the `knowledgebase → audit` edge, an ADR) and the no-public-URL enforcement are the rest of the secure upload flow; they complete when their schema / persistence / wiring land (`S10-03` … `S10-06`, `S10-08`).
 - The ingestion worker, the pgvector/FTS chunk indexing and the live duplicate-detection enforcement are `S10-11` / `S10-13` / `S10-19`.
 
+#### follow-up — S10-05 acceptance now pinned by a data-level test
+
+The S10-05 deliverable itself is unchanged — but its acceptance ("ownership and lifecycle fields carry the needed constraints") was recorded as verified only by the manual probes in the Verification section above; no automated test pinned it, unlike the neighbouring S10-10 / S10-11 / S11-02 acceptance tests. `MigrationsTest` now carries the pin: `knowledge_documents_schema_enforce_ownership_and_lifecycle_constraints` (a new test in the migration-line suite, the same live-container style as S10-10's `document_chunks_are_tenant_scoped_and_a_duplicate_is_forbidden_by_constraint`).
+
+- **Schema facts** — `NOT NULL` on every ownership/lifecycle column (`knowledge_bases` `tenant_id` / `name` / `embedding_model` / `status`; `documents` `tenant_id` / `knowledge_base_id` / `object_key` / `filename` / `mime_type` / `size_bytes` / `sha256` / `version` / `status` / `pipeline_version`, with `retained_until` nullable); FK parents (`knowledge_bases` → `tenants`; `documents` → `tenants` + `knowledge_bases`); the `(tenant_id, name)` unique; the `documents_status_check` CHECK; the two tenant indexes (`documents_tenant_kb_status_idx`, `documents_tenant_sha256_idx`); and the S10-05 owner/task attribution on both table comments.
+- **Data-level probes** — a tenant → knowledge base → document chain inserts with the schema defaults (`UPLOADED`, `version = 0`, `pipeline_version = 'v1'`); a second document with the same `(tenant_id, sha256)` lands (indexed, never unique — the duplicate-upload policy is application-layer and a `pipeline_version` change reindexes as a new document, `S10-19`); a duplicate `(tenant_id, name)` is rejected by the unique; a bogus status (`PROCESSED`) is rejected by the CHECK; a missing parent knowledge base or tenant is rejected by the FK; a missing required column is rejected by NOT NULL.
+
+**Verification.** `./gradlew :apps:agentflow-app:integrationTest --tests '*MigrationsTest'` — the suite executed (not up-to-date) and the JUnit XML is fresh: `tests="28"` (was 27), `failures="0"`, `errors="0"`, `skipped="0"`; `:apps:agentflow-app:spotlessCheck` green. This is a test-only change — no schema, code, contract or invariant changes; the manual-probe record above is unchanged, and the CHANGELOG entry for S10-05 is left as-is (N/A — no user-visible behavior change).
+
 ---
 ## S10-04 — Tenant-safe file upload (negative tests for path traversal and cross-tenant access).
 
