@@ -69,17 +69,21 @@ the [`web.DocumentUploadController`](web/DocumentUploadController.java) describe
 `knowledgebase` owns the upload orchestration — the single entry point that turns a validated upload
 into a durable, queued document. It composes the existing pieces (`DocumentUploadValidator` (`S10-03`)
 + `DocumentObjectStorageService` (`S10-02B`) + the `documents` row + the outbox record
-(`S10-06`)) and adds exactly one `knowledgebase → messaging` edge already in place (`ADR-015`):
+(`S10-06`) + the append-only `UPLOAD` audit record (`S10-04`)) and adds two `knowledgebase` edges already
+in place (`ADR-015` for the outbox, `ADR-025` for the audit):
 
-- `application.DocumentUploadCommitter` is the single transaction that commits the `documents` row
-  and its `agentflow.document.ingestion-requested.v1` event together (`ADR-024` rule 2 / invariant 3 /
-  `ADR-004`). The object is deliberately NOT written there — the storage call is a network call that must
-  never hold a pooled connection, so the committer is invoked only after the store succeeds, and a row
-  is never committed without its event.
+- `application.DocumentUploadCommitter` is the single transaction that commits the `documents` row, its
+  `agentflow.document.ingestion-requested.v1` event and the `UPLOAD` / `DOCUMENT` audit record together
+  (`ADR-024` rule 2 / invariant 3 / `ADR-004` / `ADR-025`). The object is deliberately NOT written there — the
+  storage call is a network call that must never hold a pooled connection, so the committer is invoked
+  only after the store succeeds, and a row is never committed without its event or its audit record.
+  The audit metadata is bounded and content-free (`sizeBytes=<n>` plus the actor, never the filename,
+  checksum, key or content); the audit service is always registered, and its own repository is only
+  present with a `DataSource` (the 503 guard runs first).
 - `application.DocumentService#upload` drives the flow in the `ADR-024` rule 2 order: the duplicate
   check (`(tenant_id, sha256)`, `S10-19`) → server-issued `documentId` + `object_key` → the original is
   stored + checksum-verified (`DocumentObjectStorageService#storeOriginal`) → the committer commits row +
-  event in one transaction → `UPLOADED` is returned (`202 Accepted`). A store failure leaves nothing
+  event + audit record in one transaction → `UPLOADED` is returned (`202 Accepted`). A store failure leaves nothing
   committed and propagates the port's error; a commit failure after a successful store makes a best-effort
   delete of the object (idempotent — a missing key is a success), logs the reference and rethrows the
   original failure. The planned `UPLOAD_PENDING` initial state is NOT persisted — `ADR-024` rule 2 forbids

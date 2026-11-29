@@ -17,8 +17,9 @@ The complete, canonical verb/resource vocabulary the trail can express is fixed 
 by the `AuditAction` / `AuditResourceType` / `AuditOutcome` enums (`domain`). Each security- and
 business-sensitive action is one row; the mandatory fields (actor / tenant / resource / outcome,
 plus `correlationId` / `metadataRedacted`) are fixed by that contract. The audit catalogue records which actions already leave an entry (`WIRED`: definition create/activate, tool side-effect
-`INVOKE`, approval approve/reject/expiry, the DLQ inspection `READ` and the controlled redrive `READ`/`DLQ` on the operator `DLQ` resource (S12-11 / S12-12) and which are pending (`START` / `CANCEL` / `UPLOAD` /
-`ALLOW` / `DENY` / `UPDATE`); the pending wiring reuses the existing audit edges or adds a new one (`knowledgebase → audit`, an ADR). The operator `DLQ` resource type
+`INVOKE`, approval approve/reject/expiry, the DLQ inspection `READ` and the controlled redrive `READ`/`DLQ` on the operator `DLQ` resource (S12-11 / S12-12), and the document lifecycle's `UPLOAD` (in
+`DocumentUploadCommitter.commit`, S10-04) and `DELETE` (in `DocumentDeleteCommitter.completeDelete`, S10-02E)) and which are pending (`START` / `CANCEL` / `READ` /
+`ALLOW` / `DENY` / `UPDATE`); the pending wiring reuses the existing audit edges. The operator `DLQ` resource type
 is owned by `messaging`; `messaging` now reaches `audit` only through the public `AuditService` port for the DLQ inspection and controlled redrive audits (`ADR-022`).
 
 ## Data ownership
