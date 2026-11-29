@@ -9,6 +9,7 @@ import com.example.agentflow.ingestion.domain.RedeliveryPolicy;
 import com.example.agentflow.knowledgebase.application.ChunkIndexingResult;
 import com.example.agentflow.knowledgebase.application.ChunkIndexingService;
 import com.example.agentflow.knowledgebase.application.ChunkToIndex;
+import com.example.agentflow.knowledgebase.application.DocumentPayloadIntegrityException;
 import com.example.agentflow.knowledgebase.application.DocumentPayloadStore;
 import com.example.agentflow.knowledgebase.application.DocumentQueryService;
 import com.example.agentflow.knowledgebase.application.DocumentTransitionService;
@@ -63,8 +64,9 @@ import java.util.UUID;
  * layer's timeouts). Splitting extract/embed out of the transaction is the documented follow-up (it
  * needs the document lease columns {@code document-lifecycle.md} describes).
  *
- * <p><b>Failure policy.</b> A permanent failure (a corrupt/encrypted payload, an empty extraction
- * is <em>not</em> one — it completes with zero chunks, an embedding-dimensionality mismatch) is
+ * <p><b>Failure policy.</b> A permanent failure — a corrupt/encrypted payload, a stored payload
+ * that disagrees with the trusted row (the S10-02D integrity gate), an empty extraction is
+ * <em>not</em> one — it completes with zero chunks, or an embedding-dimensionality mismatch — is
  * recorded on the document ({@code FAILED} + the safe S10-08 error code) and returned as a normal
  * outcome — the event is durably handled, never retried. A transient fault (a provider or storage
  * fault) propagates to the caller's error policy, which retries it bounded and then holds the
@@ -243,7 +245,15 @@ public final class IngestionService {
           "no DocumentPayloadStore is configured: the object-storage client is opt-in"
               + " (ADR-014), so indexing requires a storage profile");
     }
-    byte[] payload = payloadStore.fetch(key.tenantId(), key.documentId());
+    byte[] payload;
+    try {
+      payload = payloadStore.fetch(key.tenantId(), key.documentId());
+    } catch (DocumentPayloadIntegrityException integrityFailure) {
+      // The stored bytes disagree with the trusted row: a permanent, controlled failure — the
+      // document is marked FAILED with the safe code and redacted summary, and the event is
+      // durably handled (never retried as a transient fault — the bytes are what they are).
+      return fail(key, document, integrityFailure.errorCode(), integrityFailure.errorSummary());
+    }
 
     ExtractionResult extraction =
         documentParser.parse(document.fileName(), document.mimeType(), payload);

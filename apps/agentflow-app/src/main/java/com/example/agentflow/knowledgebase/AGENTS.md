@@ -78,6 +78,30 @@ into a durable, queued document. It composes the existing pieces (`DocumentUploa
 - `application.DocumentObjectStorageService#deleteOriginal` is the idempotent delete used by the
   commit-failure compensation and by the `S10-02E` delete path (`ALREADY_ABSENT` is a success).
 
+## Document-payload read path (`S10-02D`)
+
+`knowledgebase` owns the read half of the document-storage contract: the `ingestion` worker's
+trusted-record-verify-then-stream path over the same `ObjectStoragePort` the upload path uses.
+
+- [`application.DocumentPayloadIntegrityException`](application/DocumentPayloadIntegrityException.java)
+  is the typed, permanent integrity fault on the read path — it carries exactly two safe values
+  (a machine-readable `errorCode` from a closed set + a short redacted summary) and never the key,
+  digest, size, content or any other byte of the payload (`invariant 8`).
+- [`application.ObjectStorageDocumentPayloadStore`](application/ObjectStorageDocumentPayloadStore.java)
+  is the `DocumentPayloadStore` implementation (`ADR-014`): given the `(tenant_id, document_id)` pair
+  from the event, it re-reads the trusted `documents` row by that pair (the tenant predicate inside the
+  query — a missing and a cross-tenant pair are indistinguishable), parses the stored object key and
+  cross-checks it against the claimed pair, bounds the buffer at the declared size (fail-closed on an
+  absurd declaration), streams the object in bounded chunks through the port (never `readAllBytes()`),
+  verifies the actual size and an incrementally-computed SHA-256 against the trusted row, and only
+  then returns the verified bytes. A short/oversized/digest/key-mismatch stream is a controlled
+  `DocumentPayloadIntegrityException`; a missing object is the same controlled fault; a transient
+  port failure propagates unmodified. A forgery in the event can never drive a cross-tenant read.
+- The service is gated on the `ObjectStoragePort` bean (`@ConditionalOnBean`, the
+  `RedisConnectionConfiguration` / `StorageAdapterConfiguration` precedent): with no Garage client
+  wired the bean does not exist, `IngestionConfiguration`'s `ObjectProvider<DocumentPayloadStore>`
+  stays empty and `IngestionService#index` fails loudly at call time — the S01-02 boot skeleton.
+
 ## Vector retrieval (`S10-14`)
 
 `knowledgebase` owns the tenant/ACL-filtered vector search the glossary "Retrieval" names:
