@@ -118,6 +118,30 @@ class OtlpTracingExportTest {
   }
 
   /**
+   * Waits — bounded — until at least one captured payload carries the {@code needle} (e.g. the
+   * route span a request produces). Spans are exported asynchronously: the server thread stops the
+   * http-request observation in the {@code ServerHttpObservationFilter} finally block AFTER the
+   * response is fully written, so asserting immediately after the request races the export. The
+   * bounded poll drives {@link #flush()} until the span arrives; the assertion that matters (the
+   * route is present) is unchanged — it just no longer fires before the span exists.
+   */
+  private void awaitSpansContaining(String needle) throws InterruptedException {
+    long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(10);
+    boolean seen = false;
+    while (System.currentTimeMillis() < deadline) {
+      flush();
+      seen = renderedPayloads().stream().anyMatch(payload -> payload.contains(needle));
+      if (seen) {
+        return;
+      }
+      Thread.sleep(50);
+    }
+    assertThat(seen)
+        .as("no captured payload contained %s after waiting on the async span export", needle)
+        .isTrue();
+  }
+
+  /**
    * Renders a captured OTLP payload for string assertions. Protobuf encodes string fields as
    * length-prefixed raw UTF-8, so any ASCII string carried anywhere in the export (attribute value,
    * event, status) survives verbatim; non-ASCII bytes decode as the replacement character, which
@@ -130,16 +154,12 @@ class OtlpTracingExportTest {
   }
 
   @Test
-  void an_http_request_is_exported_with_stable_service_attributes() {
+  void an_http_request_is_exported_with_stable_service_attributes() throws Exception {
     var response = rest().getForEntity(baseUrl() + "/actuator/health", String.class);
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
 
-    flush();
+    awaitSpansContaining("get /actuator/health");
     assertThat(EXPORTED_PAYLOADS).isNotEmpty();
-
-    // The request is visible in the trace backend as a span named after the HTTP route
-    // (Micrometer's wire naming is "<lowercase method> <route>").
-    assertThat(renderedPayloads()).anyMatch(payload -> payload.contains("get /actuator/health"));
 
     // Stable service identity (S13-01): the application name and a bounded, configuration-fixed
     // environment, from the auto-configured Resource that every exported span carries.
@@ -150,7 +170,7 @@ class OtlpTracingExportTest {
   }
 
   @Test
-  void spans_never_carry_the_raw_request_body() {
+  void spans_never_carry_the_raw_request_body() throws Exception {
     String marker = "s13-03-raw-body-marker-" + UUID.randomUUID();
     HttpHeaders headers = new HttpHeaders();
     headers.setContentType(MediaType.APPLICATION_JSON);
@@ -160,14 +180,13 @@ class OtlpTracingExportTest {
     // request that must be exported as a span.
     rest().exchange(baseUrl() + "/api/v1/runs", HttpMethod.POST, entity, String.class);
 
-    flush();
+    awaitSpansContaining("/api/v1/runs");
     assertThat(EXPORTED_PAYLOADS).isNotEmpty();
     // The raw body must not reach the trace backend in any form: not in an attribute value, not
-    // in an event, not anywhere in any captured OTLP payload.
+    // in an event, not anywhere in any captured OTLP payload. The wait above guarantees the POST's
+    // span (and its security spans) have been captured — the one payload that could carry the
+    // marker.
     renderedPayloads().forEach(payload -> assertThat(payload).doesNotContain(marker));
-    // The POST request itself is visible as a span — its route is recorded in the span name and
-    // the http.url / uri attributes.
-    assertThat(renderedPayloads()).anyMatch(payload -> payload.contains("/api/v1/runs"));
   }
 
   private static RestTemplate rest() {
