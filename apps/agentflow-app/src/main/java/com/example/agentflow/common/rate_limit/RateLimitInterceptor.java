@@ -8,7 +8,6 @@ import com.example.agentflow.common.error.RateLimitExceededException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.oauth2.jwt.Jwt;
@@ -19,19 +18,22 @@ import org.springframework.web.servlet.HandlerInterceptor;
  * Applies rate limiting to throttled API endpoints, wired after authentication.
  *
  * <p>This interceptor runs inside the Spring MVC chain, which fires after the servlet {@code
- * FilterChain} has authenticated the request. The tenant and actor are therefore read from the
- * trusted security context, never from the request body or headers. In this skeleton the tenant
- * comes from the same verified default the controllers use ({@code agentflow.local.tenant-id}); the
- * actor comes from the verified {@code Jwt} subject when present, otherwise the configured default.
- * The {@code Jwt} token itself is never placed in the key or the logs — only the subject.
+ * FilterChain} has authenticated the request. The tenant is resolved per request from the verified
+ * security context through the {@link TenantSource} port (the {@code identity} module owns the
+ * resolver; {@code common} deliberately does not import it, so the budget is never scoped to a
+ * configured or default tenant). The actor comes from the verified {@code Jwt} subject when
+ * present, otherwise the {@code "anonymous"} marker &mdash; never the token itself.
  *
  * <p>Only the endpoints matched by {@link EndpointGroupResolver} are throttled; health, liveness,
  * readiness, {@code GET}, documentation, and unknown paths are excluded. When the group is
- * throttled but no budget remains, the interceptor rejects with {@link RateLimitExceededException}
- * (handled to a {@code 429} by {@code GlobalExceptionHandler}).
+ * throttled and a verified tenant is present but no budget remains, the interceptor rejects with
+ * {@link RateLimitExceededException} (handled to a {@code 429} by {@code GlobalExceptionHandler}).
  *
- * <p>The interceptor itself has no business rule: it delegates both the endpoint grouping and the
- * budget to {@link EndpointGroupResolver} and {@link RateLimiter}.
+ * <p><b>Anonymous requests are not throttled.</b> The permitAll test profile is the only profile
+ * that reaches the interceptor without a verified JWT; authentication is the single enforcement
+ * point of the security filter chain, so a request the chain does not authenticate must never be
+ * scoped to a tenant here — the interceptor passes it straight through rather than fabricate one. A
+ * request carrying a verified JWT is always throttled under its resolved tenant.
  */
 @Component
 public final class RateLimitInterceptor implements HandlerInterceptor {
@@ -39,20 +41,17 @@ public final class RateLimitInterceptor implements HandlerInterceptor {
   private final RateLimiter rateLimiter;
   private final RateLimitPolicy policy;
   private final EndpointGroupResolver resolver;
-  private final UUID tenant;
-  private final String actor;
+  private final TenantSource tenantSource;
 
   public RateLimitInterceptor(
       RateLimiter rateLimiter,
       RateLimitPolicy policy,
       EndpointGroupResolver resolver,
-      @Value("${agentflow.local.tenant-id:00000000-0000-0000-0000-000000000000}") UUID tenant,
-      @Value("${agentflow.local.actor:local}") String actor) {
+      TenantSource tenantSource) {
     this.rateLimiter = rateLimiter;
     this.policy = policy;
     this.resolver = resolver;
-    this.tenant = tenant;
-    this.actor = actor;
+    this.tenantSource = tenantSource;
   }
 
   @Override
@@ -66,7 +65,14 @@ public final class RateLimitInterceptor implements HandlerInterceptor {
     if (!policy.isThrottled(group)) {
       return true;
     }
-    RateLimitKey key = new RateLimitKey(tenant, principal(), group);
+    Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+    UUID tenant = tenantSource.tenantId(authentication);
+    if (tenant == null) {
+      // No verifiable tenant on this request (permissive test-profile path): not throttled,
+      // never fabricated. See the class Javadoc.
+      return true;
+    }
+    RateLimitKey key = new RateLimitKey(tenant, principal(authentication), group);
     Integer remaining = rateLimiter.remaining(key).orElse(null);
     // S04-16: the caller owns the reject decision and the Retry-After window. A budget of N serves
     // exactly N requests per window: a returned value of 0 is the Nth (allowed) request, and a
@@ -78,11 +84,10 @@ public final class RateLimitInterceptor implements HandlerInterceptor {
   }
 
   /**
-   * Returns the trusted actor for throttling: the verified {@code Jwt} subject when the request was
-   * authenticated with a token, otherwise the configured default. Never returns the token itself.
+   * Returns the trusted actor for throttling: the verified {@code Jwt} subject when present,
+   * otherwise the {@code "anonymous"} marker. Never returns the token itself.
    */
-  private static String principal() {
-    Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+  private static String principal(Authentication authentication) {
     if (authentication != null && authentication.getPrincipal() instanceof Jwt jwt) {
       String subject = jwt.getSubject();
       if (subject != null && !subject.isBlank()) {

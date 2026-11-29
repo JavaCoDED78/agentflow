@@ -1,5 +1,7 @@
 package com.example.agentflow.messaging.web;
 
+import com.example.agentflow.identity.application.TenantContext;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.messaging.application.DlqInspectionService;
 import com.example.agentflow.messaging.application.DlqMessageDetailDto;
 import com.example.agentflow.messaging.application.DlqMessagePageDto;
@@ -10,7 +12,7 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -39,10 +41,8 @@ import org.springframework.web.bind.annotation.RestController;
  * id / envelope, a {@code 409} for a completed / in-flight inbox row, a {@code 503} when no
  * database is wired).
  *
- * <p>{@code tenantId} / {@code actor} are read from configuration, not the request (invariant 1 —
- * the tenant is never derived from input). This {@code agentflow.local.tenant-id} / {@code
- * agentflow.local.actor} default is the same temporary local-skeleton bypass as the other
- * controllers.
+ * <p>{@code tenantId} / {@code actor} are resolved from the verified security context per request
+ * (the {@link TenantContextResolver} — invariant 1, never from input or configuration).
  */
 @RestController
 @RequestMapping("/api/v1/ops/dlq")
@@ -50,19 +50,24 @@ public class DlqInspectionController {
 
   private final DlqInspectionService inspectionService;
   private final DlqRedriveService redriveService;
-  private final UUID tenantId;
-  private final String actor;
+  private final TenantContextResolver tenantContextResolver;
 
   public DlqInspectionController(
       DlqInspectionService inspectionService,
       DlqRedriveService redriveService,
-      @Value("${agentflow.local.tenant-id:00000000-0000-0000-0000-000000000000}")
-          String tenantIdRaw,
-      @Value("${agentflow.local.actor:local}") String actor) {
+      TenantContextResolver tenantContextResolver) {
     this.inspectionService = inspectionService;
     this.redriveService = redriveService;
-    this.tenantId = UUID.fromString(tenantIdRaw);
-    this.actor = actor;
+    this.tenantContextResolver = tenantContextResolver;
+  }
+
+  /**
+   * Resolves the verified tenant of the current request (invariant 1). Called per request inside
+   * every handler — the tenant is resolved on every invocation, never cached, never defaulted.
+   */
+  private TenantContext tenant() {
+    return tenantContextResolver.resolveFromAuthentication(
+        SecurityContextHolder.getContext().getAuthentication());
   }
 
   /**
@@ -118,7 +123,8 @@ public class DlqInspectionController {
   })
   @GetMapping("/{dlqId}")
   public DlqMessageDetailDto inspect(@PathVariable UUID dlqId) {
-    return inspectionService.inspectDlqMessage(dlqId, tenantId, actor);
+    TenantContext tenant = tenant();
+    return inspectionService.inspectDlqMessage(dlqId, tenant.tenantId(), tenant.actor());
   }
 
   /**
@@ -162,6 +168,7 @@ public class DlqInspectionController {
   @PostMapping("/{dlqId}/redrive")
   public DlqRedriveResult redrive(
       @PathVariable UUID dlqId, @RequestBody DlqRedriveRequest request) {
-    return redriveService.redrive(dlqId, tenantId, actor, request);
+    TenantContext tenant = tenant();
+    return redriveService.redrive(dlqId, tenant.tenantId(), tenant.actor(), request);
   }
 }

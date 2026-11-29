@@ -1,5 +1,7 @@
 package com.example.agentflow.knowledgebase.web;
 
+import com.example.agentflow.identity.application.TenantContext;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.knowledgebase.application.DocumentDto;
 import com.example.agentflow.knowledgebase.application.DocumentService;
 import com.example.agentflow.knowledgebase.application.DocumentUploadValidator;
@@ -12,10 +14,10 @@ import java.io.IOException;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -31,20 +33,16 @@ import org.springframework.web.server.ResponseStatusException;
  * {@code POST /v1/documents}).
  *
  * <p>This controller is the HTTP edge of the document upload path; it deliberately holds no
- * business logic of its own. It resolves the tenant (the verified security context in the real
- * deployment; the local-skeleton {@code agentflow.local.tenant-id} bypass today), reads the
- * multipart body, runs the S10-03 accept/bound checks through {@link DocumentUploadValidator} — the
- * single reject-before-persist boundary — and hands the bytes and the validated envelope to the
- * transactional {@link DocumentService} (store → row + outbox commit). The service owns the
- * duplicate-absorb, the server-issued identity and the failure compensation, so nothing in this
- * class decides what is stored or committed.
+ * business logic of its own. It resolves the tenant from the verified security context (the one
+ * HTTP-boundary source, invariant 1), reads the multipart body, runs the S10-03 accept/bound checks
+ * through {@link DocumentUploadValidator} — the single reject-before-persist boundary — and hands
+ * the bytes and the validated envelope to the transactional {@link DocumentService} (store → row +
+ * outbox commit). The service owns the duplicate-absorb, the server-issued identity and the failure
+ * compensation, so nothing in this class decides what is stored or committed.
  *
- * <p>The {@code tenantId} is read from application configuration, not from the request body or
- * headers (invariant 1 — the tenant is never derived from input). The default is a temporary
- * local-skeleton tenant-isolation bypass (the {@code agentflow.local.*} group), the same temporary
- * state recorded for the sibling controllers — threading the tenant from the verified security
- * context needs a {@code knowledgebase → identity} edge (an ADR) and is tracked separately
- * (S04-10).
+ * <p>The {@code tenantId} is resolved from the verified security context per request ({@link
+ * TenantContextResolver} — invariant 1, never from input, never from configuration). The
+ * local-skeleton config default was removed (ADR-012 → ADR-026).
  */
 @RestController
 @RequestMapping("/api/v1/knowledge-bases")
@@ -54,19 +52,24 @@ public class DocumentUploadController {
 
   private final DocumentService documentService;
   private final DocumentUploadValidator uploadValidator;
-  private final UUID tenantId;
-  private final String actor;
+  private final TenantContextResolver tenantContextResolver;
 
   public DocumentUploadController(
       DocumentService documentService,
       DocumentUploadValidator uploadValidator,
-      @Value("${agentflow.local.tenant-id:00000000-0000-0000-0000-000000000000}")
-          String tenantIdRaw,
-      @Value("${agentflow.local.actor:local}") String actor) {
+      TenantContextResolver tenantContextResolver) {
     this.documentService = documentService;
     this.uploadValidator = uploadValidator;
-    this.tenantId = UUID.fromString(tenantIdRaw);
-    this.actor = actor;
+    this.tenantContextResolver = tenantContextResolver;
+  }
+
+  /**
+   * Resolves the verified tenant of the current request (invariant 1). Called per request inside
+   * every handler — the tenant is resolved on every invocation, never cached, never defaulted.
+   */
+  private TenantContext tenant() {
+    return tenantContextResolver.resolveFromAuthentication(
+        SecurityContextHolder.getContext().getAuthentication());
   }
 
   /**
@@ -127,9 +130,14 @@ public class DocumentUploadController {
     } catch (com.example.agentflow.knowledgebase.application.DocumentUploadValidationException ex) {
       throw new ResponseStatusException(HttpStatus.BAD_REQUEST, ex.getMessage());
     }
+    TenantContext tenant = tenant();
     DocumentDto dto =
         documentService.upload(
-            tenantId, knowledgeBaseId, validated, new ByteArrayInputStream(payload), actor);
+            tenant.tenantId(),
+            knowledgeBaseId,
+            validated,
+            new ByteArrayInputStream(payload),
+            tenant.actor());
     log.info(
         "document uploaded: documentId={} knowledgeBaseId={} status={}",
         dto.documentId(),

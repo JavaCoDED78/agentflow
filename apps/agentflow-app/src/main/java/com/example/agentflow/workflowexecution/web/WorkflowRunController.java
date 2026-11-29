@@ -2,6 +2,8 @@ package com.example.agentflow.workflowexecution.web;
 
 import com.example.agentflow.common.Fingerprint;
 import com.example.agentflow.common.ProblemDetails;
+import com.example.agentflow.identity.application.TenantContext;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowexecution.application.AttemptRecord;
 import com.example.agentflow.workflowexecution.application.CreateRunRequest;
 import com.example.agentflow.workflowexecution.application.RunDto;
@@ -14,9 +16,9 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -44,10 +46,9 @@ import tools.jackson.databind.ObjectMapper;
  * overwrite. The request fingerprint is the lowercase-hex SHA-256 of the request payload, stored
  * opaque alongside the run and never used as an authorization source (invariant 8).
  *
- * <p>The {@code tenantId} is read from application configuration, not from the request body
- * (invariant 1 — the tenant is never derived from input), exactly as {@code
- * WorkflowDefinitionController} does; threading it from the verified security context is a
- * follow-up ADR (the local default is a documented tenant-isolation skeleton).
+ * <p>The {@code tenantId} is resolved from the verified security context per request (the {@link
+ * TenantContextResolver} — the one HTTP-boundary source of tenant, invariant 1), never from the
+ * request body, headers or configuration.
  */
 @RestController
 @RequestMapping("/api/v1/runs")
@@ -55,18 +56,21 @@ public class WorkflowRunController {
 
   private final RunService runService;
   private final ObjectMapper objectMapper;
-  private final UUID tenantId;
-  private final String actor;
+  private final TenantContextResolver tenantContextResolver;
 
-  public WorkflowRunController(
-      RunService runService,
-      @Value("${agentflow.local.tenant-id:00000000-0000-0000-0000-000000000000}")
-          String tenantIdRaw,
-      @Value("${agentflow.local.actor:local}") String actor) {
+  public WorkflowRunController(RunService runService, TenantContextResolver tenantContextResolver) {
     this.runService = runService;
     this.objectMapper = new ObjectMapper();
-    this.tenantId = UUID.fromString(tenantIdRaw);
-    this.actor = actor;
+    this.tenantContextResolver = tenantContextResolver;
+  }
+
+  /**
+   * Resolves the verified tenant of the current request (invariant 1). Called per request inside
+   * every handler — the tenant is resolved on every invocation, never cached, never defaulted.
+   */
+  private TenantContext tenant() {
+    return tenantContextResolver.resolveFromAuthentication(
+        SecurityContextHolder.getContext().getAuthentication());
   }
 
   /**
@@ -140,7 +144,9 @@ public class WorkflowRunController {
     // key is already folded in when the header is absent); the fingerprint is over that request.
     CreateRunRequest request = new CreateRunRequest(parsed.workflowId(), effectiveKey);
     String fingerprint = effectiveKey == null ? null : Fingerprint.sha256Hex(canonical(request));
-    RunDto run = runService.createRun(tenantId, actor, request, fingerprint, traceparent);
+    TenantContext tenant = tenant();
+    RunDto run =
+        runService.createRun(tenant.tenantId(), tenant.actor(), request, fingerprint, traceparent);
     return ResponseEntity.status(HttpStatus.ACCEPTED).body(run);
   }
 
@@ -154,11 +160,8 @@ public class WorkflowRunController {
    * is a {@code 404}, never a leak; the call is {@code 503 unavailable} when no database is
    * configured.
    *
-   * <p>The {@code tenantId} is read from the same application configuration as the create endpoint
-   * (the {@code agentflow.local.tenant-id} property, never from the request body or headers &mdash;
-   * invariant 1), exactly as {@code WorkflowDefinitionController} and {@code #create} do; threading
-   * it from the verified security context is a follow-up ADR (the local default is a documented
-   * tenant-isolation skeleton).
+   * <p>The {@code tenantId} is resolved from the verified security context, exactly as {@code
+   * #create} does (never from the request body or headers — invariant 1).
    *
    * @param runId the run to read
    * @return {@code 200 OK} with the run status snapshot, or:
@@ -182,7 +185,8 @@ public class WorkflowRunController {
   @ApiResponse(responseCode = "503", description = "no database connection is configured")
   @GetMapping("/{runId}")
   ResponseEntity<RunDto> getRun(@PathVariable UUID runId) {
-    return ResponseEntity.ok(runService.getRun(tenantId, runId));
+    TenantContext tenant = tenant();
+    return ResponseEntity.ok(runService.getRun(tenant.tenantId(), runId));
   }
 
   /**
@@ -197,9 +201,8 @@ public class WorkflowRunController {
    * lookup (invariant 1): a run of another tenant is indistinguishable from a missing run and is a
    * {@code 404}, never a leak; the call is {@code 503 unavailable} when no database is configured.
    *
-   * <p>The {@code tenantId} is read from the same application configuration as the other endpoints
-   * (the {@code agentflow.local.tenant-id} property, never from the request body or headers &mdash;
-   * invariant 1), exactly as {@code #create} and {@code #getRun} do.
+   * <p>The {@code tenantId} is resolved from the verified security context, exactly as {@code
+   * #create} and {@code #getRun} do (never from the request body or headers — invariant 1).
    *
    * @param runId the run whose attempt history to read
    * @return {@code 200 OK} with the attempt records (empty when the run has no recorded attempt),
@@ -225,7 +228,8 @@ public class WorkflowRunController {
   @ApiResponse(responseCode = "503", description = "no database connection is configured")
   @GetMapping("/{runId}/attempts")
   ResponseEntity<List<AttemptRecord>> getAttemptHistory(@PathVariable UUID runId) {
-    return ResponseEntity.ok(runService.getAttemptHistory(tenantId, runId));
+    TenantContext tenant = tenant();
+    return ResponseEntity.ok(runService.getAttemptHistory(tenant.tenantId(), runId));
   }
 
   /**
@@ -260,8 +264,9 @@ public class WorkflowRunController {
   @ApiResponse(responseCode = "503", description = "no database connection is configured")
   @PostMapping("/{runId}/cancel")
   ResponseEntity<RunDto> cancelRun(@PathVariable UUID runId) {
+    TenantContext tenant = tenant();
     return ResponseEntity.status(HttpStatus.ACCEPTED)
-        .body(runService.requestCancellation(tenantId, runId, actor));
+        .body(runService.requestCancellation(tenant.tenantId(), runId, tenant.actor()));
   }
 
   /**

@@ -48,7 +48,7 @@ class RateLimitInterceptorTest {
             policy(budget, RateLimitGroup.CREATE_RUN), Clock.fixed(BASE, UTC), 10_000);
     resolver = new EndpointGroupResolver();
     return new RateLimitInterceptor(
-        limiter, policy(budget, RateLimitGroup.CREATE_RUN), resolver, TENANT, "local");
+        limiter, policy(budget, RateLimitGroup.CREATE_RUN), resolver, authentication -> TENANT);
   }
 
   private static HttpServletRequest postRunRequest() {
@@ -81,7 +81,7 @@ class RateLimitInterceptorTest {
     limiter = new InMemoryRateLimiter(policy, Clock.fixed(BASE, UTC), 10_000);
     resolver = new EndpointGroupResolver();
     RateLimitInterceptor interceptor =
-        new RateLimitInterceptor(limiter, policy, resolver, TENANT, "local");
+        new RateLimitInterceptor(limiter, policy, resolver, authentication -> TENANT);
 
     for (int i = 0; i < 10; i++) {
       assertThat(interceptor.preHandle(postRunRequest(), null, null)).isTrue();
@@ -111,21 +111,44 @@ class RateLimitInterceptorTest {
 
   @Test
   void enforces_separate_budgets_per_tenant() {
+    // The tenant is resolved per request (the TenantSource contract, ADR-026): flip the resolved
+    // tenant between requests and the budgets stay independent.
+    java.util.concurrent.atomic.AtomicReference<UUID> resolvedTenant =
+        new java.util.concurrent.atomic.AtomicReference<>(TENANT);
     limiter =
         new InMemoryRateLimiter(
             policy(1, RateLimitGroup.CREATE_RUN), Clock.fixed(BASE, UTC), 10_000);
     resolver = new EndpointGroupResolver();
     RateLimitInterceptor interceptor =
         new RateLimitInterceptor(
-            limiter, policy(1, RateLimitGroup.CREATE_RUN), resolver, TENANT, "local");
+            limiter,
+            policy(1, RateLimitGroup.CREATE_RUN),
+            resolver,
+            authentication -> resolvedTenant.get());
 
     // First tenant consumes its single slot.
     assertThat(interceptor.preHandle(postRunRequest(), null, null)).isTrue();
     // A different tenant still has its own budget for the same endpoint.
-    RateLimitInterceptor otherTenant =
+    resolvedTenant.set(UUID.randomUUID());
+    assertThat(interceptor.preHandle(postRunRequest(), null, null)).isTrue();
+  }
+
+  @Test
+  void does_not_throttle_a_request_with_no_verified_tenant() {
+    // The permitAll test profile (and any request whose security context carries no verifiable
+    // tenant) is never throttled: authentication is the single enforcement point, so the
+    // interceptor passes the request through rather than fabricate a tenant.
+    limiter =
+        new InMemoryRateLimiter(
+            policy(1, RateLimitGroup.CREATE_RUN), Clock.fixed(BASE, UTC), 10_000);
+    resolver = new EndpointGroupResolver();
+    RateLimitInterceptor interceptor =
         new RateLimitInterceptor(
-            limiter, policy(1, RateLimitGroup.CREATE_RUN), resolver, UUID.randomUUID(), "local");
-    assertThat(otherTenant.preHandle(postRunRequest(), null, null)).isTrue();
+            limiter, policy(1, RateLimitGroup.CREATE_RUN), resolver, authentication -> null);
+
+    for (int i = 0; i < 5; i++) {
+      assertThat(interceptor.preHandle(postRunRequest(), null, null)).isTrue();
+    }
   }
 
   private static HttpServletRequest opsRequest(String path) {
@@ -143,7 +166,8 @@ class RateLimitInterceptorTest {
     limiter =
         new InMemoryRateLimiter(policy(1, RateLimitGroup.OPS), Clock.fixed(BASE, UTC), 10_000);
     RateLimitInterceptor interceptor =
-        new RateLimitInterceptor(limiter, policy(1, RateLimitGroup.OPS), resolver, TENANT, "local");
+        new RateLimitInterceptor(
+            limiter, policy(1, RateLimitGroup.OPS), resolver, authentication -> TENANT);
 
     // The ops list route resolves to the OPS group and its single slot is consumed, so the next
     // redrive (a POST to the same group) is throttled.
@@ -170,7 +194,7 @@ class RateLimitInterceptorTest {
             new RateLimitPolicy(true, Map.of()), Clock.fixed(BASE, UTC), 10_000);
     RateLimitInterceptor interceptor =
         new RateLimitInterceptor(
-            limiter, new RateLimitPolicy(true, Map.of()), resolver, TENANT, "local");
+            limiter, new RateLimitPolicy(true, Map.of()), resolver, authentication -> TENANT);
 
     for (int i = 0; i < 10; i++) {
       assertThat(interceptor.preHandle(opsRequest("/api/v1/ops/dlq"), null, null)).isTrue();

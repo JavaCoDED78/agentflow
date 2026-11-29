@@ -85,6 +85,10 @@ flowchart LR
     kb -->|24| audit
     kb -->|22| storage
     wfexc -->|23| storage
+    wfdef -->|25| identity
+    wfexc -->|26| identity
+    kb -->|27| identity
+    messaging -->|28| identity
     feedback["execution SPI<br/>StepHandler port (defined in wfexc)"]
 
     %% --- Feedback via the execution SPI: implementers depend on the port owner ---
@@ -130,16 +134,16 @@ allowed `module -> module` edges are the numbered arrows above and the table in
 |---|---|---|
 | `identity` | tenant context, claims → permissions mapping, the trusted source of tenant | Keycloak (OIDC/JWT), Spring Security |
 | `agentcatalog` | agent profiles, model policy, tool allowlist, tool risk classes | `identity`, PostgreSQL |
-| `workflowdefinition` | versioned workflow graph, DSL/graph validation, activation | `agentcatalog` |
-| `workflowexecution` | run/step state machine, lease + fencing, recovery, idempotency keys, approvals, `StepHandler` port | `common` (error taxonomy, fingerprint, redaction), `workflowdefinition`, messaging (outbox/inbox), `audit` (approval decisions, arrow 20), `storage` (public contract — large-payload checkpoints, arrow 23) |
+| `workflowdefinition` | versioned workflow graph, DSL/graph validation, activation | `agentcatalog`, `identity` (verified tenant context, arrow 25) |
+| `workflowexecution` | run/step state machine, lease + fencing, recovery, idempotency keys, approvals, `StepHandler` port | `common` (error taxonomy, fingerprint, redaction), `workflowdefinition`, messaging (outbox/inbox), `audit` (approval decisions, arrow 20), `storage` (public contract — large-payload checkpoints, arrow 23), `identity` (verified tenant context, arrow 26) |
 | `toolexecution` | typed tool registry (in-memory `ToolRegistry`; register at startup, deduplicate on `name`/`version`, no dynamic registration), permission/budget check, timeout, JSON Schema-validated results | `agentcatalog`, `audit`, `workflowexecution` (SPI) |
-| `knowledgebase` | document metadata, access policy, tenant/ACL-filtered chunk search, citations | `ai` (embedding port: chunk embedding `S10-12`, query embedding `S10-14`), `messaging` (outbox, `S10-06`), `storage` (public contract — upload/read/orphan-reconcile object bytes; the document-originals upload service `DocumentObjectStorageService` (`S10-02B`), the streaming verified payload read `ObjectStorageDocumentPayloadStore` (`S10-02D`) and the bounded orphan reconciliation `DocumentOrphanReconciliationService` (`S10-02F`) live here over the contract), `audit` (the document deletion audit, arrow 24 — `S10-02E`, and the orphan-sweep live-deletion audit, `S10-02F`) |
+| `knowledgebase` | document metadata, access policy, tenant/ACL-filtered chunk search, citations | `ai` (embedding port: chunk embedding `S10-12`, query embedding `S10-14`), `messaging` (outbox, `S10-06`), `storage` (public contract — upload/read/orphan-reconcile object bytes; the document-originals upload service `DocumentObjectStorageService` (`S10-02B`), the streaming verified payload read `ObjectStorageDocumentPayloadStore` (`S10-02D`) and the bounded orphan reconciliation `DocumentOrphanReconciliationService` (`S10-02F`) live here over the contract), `audit` (the document deletion audit, arrow 24 — `S10-02E`, and the orphan-sweep live-deletion audit, `S10-02F`), `identity` (verified tenant context, arrow 27) |
 | `ingestion` | extract → chunk → embed → index, retry, ingestion idempotency | `knowledgebase`, messaging, `ai` (embedding port, arrow 19); object bytes via `knowledgebase`'s `DocumentPayloadStore` (`S10-02D` `ObjectStorageDocumentPayloadStore` — trusted-row read, streaming, size+checksum verified, key cross-checked) — never `storage` directly |
 | `storage` | provider-neutral `ObjectStoragePort` contract (object references/metadata, checksums) — in code at `S07-06B` — and the Garage adapter that implements it (`S07-06C` put + `S07-06D` get + `S07-06E` head/list/delete landed; `S07-06F` unified error policy landed — one `mapFailure` mapper for every operation, retryable/permanent classification, request/correlation id preservation; `S07-06G` access policy landed — least-privilege runtime credentials, no administrative operations at the runtime credential, public access not configurable, tenant authorization stays in the consumer; `S07-06H` the §9-equivalent integration suite landed — `GarageS3AdapterIT` runs the full contract scenario set against the real pinned Garage fixture, with a best-effort sweep of every `it/` prefix after the run; `S07-06I` the health/metrics wiring landed — `GarageS3Adapter` registers the bounded `agentflow.storage.operation.*` metrics (operation/result labels, never a tenant/key/filename) and `StorageHealthIndicator` probes the Garage endpoint with a bounded single-key list request on a non-critical health group (never part of readiness/liveness) + `S10-02A` — the idempotent bucket-provisioning script `scripts/garage-provision-bucket.sh` (create-or-verify, website-access refusal, admin path only) and the `GarageS3AdapterIT` bucket-existence/privacy pre-check (`awaitBucket()` + `verifyBucketPrivacy()`)); owns the physical objects in Garage · contract [`object-storage.md`](./object-storage.md) (`S02-19`) · consistency/security/lifecycle policy [ADR-024](../adr/ADR-024-object-storage.md) (`S02-20`) — both consumers (`knowledgebase`, `workflowexecution`) use the contract, never the adapter | `AWS SDK for Java v2` (external), Garage S3 API (external); **no app-module dependencies** — no imports from another module, ever |
 | `ai` | model provider adapter, Planner, validation gate, executor, finalizer | `toolexecution` (tool port), `workflowexecution` (SPI), model provider |
 | `usage` | token/cost metering, budget reservation + settlement, quotas | `ai`, `workflowexecution` |
 | `audit` | security/business audit events, immutable append-only history | `common` (redaction), `identity` |
-| `messaging` | outbox, inbox, event envelope/versioning, publisher/consumer, DLQ | `common` (redaction), PostgreSQL, Kafka, `audit` (DLQ inspection audit, arrow 21) |
+| `messaging` | outbox, inbox, event envelope/versioning, publisher/consumer, DLQ | `common` (redaction), PostgreSQL, Kafka, `audit` (DLQ inspection audit, arrow 21), `identity` (verified tenant context, arrow 28) |
 | `observability` | domain meters, trace attributes, correlation, structured JSON logging + secret masking | `common` (redaction), Micrometer, OpenTelemetry |
 
 ---
@@ -172,7 +176,9 @@ owner is responsible for forward-only migrations only.
 | `audit_events` | `audit` | append-only; no secrets, no full prompts |
 
 > The `common` package is a **non-ownership** home for shared primitives
-> (IDs, `Clock`, the error taxonomy, secret redaction) — by rule it holds no
+> (IDs, `Clock`, the error taxonomy, secret redaction, the rate-limit
+> `TenantSource` port in `common.rate_limit` — the injectable contract the interceptor consumes to
+> learn the verified tenant, never a compile-edge into `identity`) — by rule it holds no
 > business logic and owns no business table. See "Cross-cutting" below.
 
 ---
@@ -294,7 +300,8 @@ The numbered arrows in the diagram are the **only** allowed compile-time `module
 edges, as tabulated below. They follow the plan's §4.2 "outgoing dependencies"
 column and the glossary's ownership, plus the ADR-recorded later edges (18, `ADR-015`;
 19, `ADR-016`; 20, `ADR-018`), the storage ownership edges (22, 23 — `S02-18`), the
-`S12-11` DLQ audit edge (21, `ADR-022`) and the `S10-02E` document-deletion audit edge (24, `ADR-025`). Everything else is a runtime dependency of
+`S12-11` DLQ audit edge (21, `ADR-022`), the `S10-02E` document-deletion audit edge (24, `ADR-025`) and
+the `S04-10` HTTP tenant-threading edges (25-28, `ADR-026`). Everything else is a runtime dependency of
 a single package (Keycloak, PostgreSQL, Kafka, Redis, object storage, the
 model provider) and is **not** a module edge.
 
@@ -319,6 +326,10 @@ model provider) and is **not** a module edge.
 | 21 | `messaging -> audit` | the DLQ inspection audit is written through the public `AuditService` port — a `READ` on the operator `DLQ` resource (S12-11; ADR-022) |
 | 22 | `knowledgebase -> storage` | the document object is stored/read/deleted through the public storage contract — the metadata row stays in PostgreSQL (`S02-18`) |
 | 23 | `workflowexecution -> storage` | large-payload checkpoint outputs are externalized through the public storage contract (`S07-07`; `S02-18`) |
+| 25 | `workflowdefinition -> identity` | the `WorkflowDefinitionController` resolves the tenant from the verified `TenantContext` (ADR-026) |
+| 26 | `workflowexecution -> identity` | the run/approval endpoints resolve the tenant from the verified `TenantContext` (ADR-026) |
+| 27 | `knowledgebase -> identity` | the document-upload endpoint resolves the tenant from the verified `TenantContext` (ADR-026) |
+| 28 | `messaging -> identity` | the DLQ inspection endpoints resolve the tenant from the verified `TenantContext` (ADR-026) |
 | 24 | `knowledgebase -> audit` | the document lifecycle audits (`UPLOAD` in `DocumentUploadCommitter.commit`, `DELETE` in `DocumentDeleteCommitter.completeDelete`) are written to the append-only audit trail through the public `AuditService` port, in the same transaction as the state they record (`S10-04` / `S10-02E`; `ADR-025`) |
 | 14–16 | `toolexecution -> workflowexecution`, `ai -> workflowexecution`, `knowledgebase -> workflowexecution` | **the execution SPI**: these packages implement the `StepHandler` port that `workflowexecution` owns (open decision §4) |
 | 17 | `workflowexecution -> toolexecution/ai/knowledgebase` | **runtime only**, via the SPI (never a compile edge) |
@@ -352,7 +363,12 @@ root `AGENTS.md` dependency rules). The resolution (plan open decision §4.2.3):
 
 - **`common`** — shared primitives with no business logic: IDs, `Clock`, the
   error taxonomy (`S02-10`), secret redaction. It owns no business table and is
-  not an escape route for business rules.
+  not an escape route for business rules. It hosts the rate-limit package
+  (`common.rate_limit`): the `TenantSource` functional port, the `RateLimitInterceptor` and the
+  policy/decision types — the injectable contract the interceptor consumes to learn the verified
+  tenant (ADR-026); the `config` wiring produces the bean from the single `TenantContextResolver`,
+  so `common` never compile-depends on `identity` (a `common → identity` edge is forbidden), while
+  the tenancy authority stays in `identity`.
 - **`observability`** — meters, trace attributes, the trace/log conventions and the
   structured JSON logging / secret masking. Owns the metric catalogue and the
   "no high-cardinality labels" rule. (The one trace-context builder consumed across the

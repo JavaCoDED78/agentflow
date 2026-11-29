@@ -5,6 +5,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.notNull;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -13,6 +15,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.agentflow.common.error.GlobalExceptionHandler;
+import com.example.agentflow.identity.application.TenantContext;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowexecution.application.AttemptRecord;
 import com.example.agentflow.workflowexecution.application.CreateRunRequest;
 import com.example.agentflow.workflowexecution.application.RunDto;
@@ -46,7 +50,7 @@ import org.springframework.web.server.ResponseStatusException;
 @ExtendWith(MockitoExtension.class)
 class WorkflowRunControllerTest {
 
-  private static final UUID TENANT = UUID.fromString("00000000-0000-0000-0000-000000000000");
+  private static final UUID TENANT = UUID.fromString("11111111-2222-4333-8444-555555555555");
   private static final UUID WORKFLOW = UUID.randomUUID();
 
   @Captor private ArgumentCaptor<CreateRunRequest> requestCaptor;
@@ -55,11 +59,20 @@ class WorkflowRunControllerTest {
   private MockMvc mockMvc;
   private RunService runService;
   private WorkflowRunController controller;
+  private TenantContextResolver tenantContextResolver;
 
   @BeforeEach
   void setUp() {
     runService = Mockito.mock(RunService.class);
-    controller = new WorkflowRunController(runService, TENANT.toString(), "local");
+    // The controller must resolve the tenant per request from the verified security context
+    // (ADR-026), never from a configured or default value. The stubbed resolver is the single
+    // tenant authority: every service call must carry its (non-skeleton) tenant id and actor.
+    tenantContextResolver = Mockito.mock(TenantContextResolver.class);
+    // The stub is lenient: validation-first and non-tenant paths never reach the resolver.
+    lenient()
+        .when(tenantContextResolver.resolveFromAuthentication(any()))
+        .thenReturn(new TenantContext(TENANT, "test-actor"));
+    controller = new WorkflowRunController(runService, tenantContextResolver);
     mockMvc =
         MockMvcBuilders.standaloneSetup(controller)
             .setControllerAdvice(new GlobalExceptionHandler())
@@ -84,7 +97,7 @@ class WorkflowRunControllerTest {
     // An unkeyed create carries no idempotency key, no fingerprint and no trace parent to the
     // service (all three are null on the 5-arg call the controller now makes).
     verify(runService)
-        .createRun(eq(TENANT), eq("local"), requestCaptor.capture(), isNull(), isNull());
+        .createRun(eq(TENANT), eq("test-actor"), requestCaptor.capture(), isNull(), isNull());
     assertThat(requestCaptor.getValue().idempotencyKey()).isNull();
     assertThat(requestCaptor.getValue().workflowId()).isEqualTo(WORKFLOW);
   }
@@ -130,7 +143,8 @@ class WorkflowRunControllerTest {
 
     ArgumentCaptor<String> traceCaptor = ArgumentCaptor.forClass(String.class);
     verify(runService)
-        .createRun(eq(TENANT), eq("local"), requestCaptor.capture(), any(), traceCaptor.capture());
+        .createRun(
+            eq(TENANT), eq("test-actor"), requestCaptor.capture(), any(), traceCaptor.capture());
     assertThat(traceCaptor.getValue()).isEqualTo(trace);
     assertThat(requestCaptor.getValue().idempotencyKey()).isNull();
   }
@@ -177,7 +191,7 @@ class WorkflowRunControllerTest {
         .andExpect(jsonPath("$.status").value("CANCEL_REQUESTED"));
 
     // the tenant (from the verified security context) and the configured actor reach the service
-    verify(runService).requestCancellation(eq(TENANT), eq(runId), eq("local"));
+    verify(runService).requestCancellation(eq(TENANT), eq(runId), eq("test-actor"));
   }
 
   @Test
@@ -254,7 +268,7 @@ class WorkflowRunControllerTest {
   @Test
   void cancel_cross_tenant_run_is_not_found_identical_to_missing() throws Exception {
     UUID runId = UUID.randomUUID();
-    when(runService.requestCancellation(eq(TENANT), eq(runId), eq("local")))
+    when(runService.requestCancellation(eq(TENANT), eq(runId), eq("test-actor")))
         .thenThrow(
             new ResponseStatusException(
                 HttpStatus.NOT_FOUND, "no run with id " + runId + " for this tenant"));
@@ -267,7 +281,7 @@ class WorkflowRunControllerTest {
         .andExpect(jsonPath("$.workflowId").doesNotExist())
         .andExpect(jsonPath("$.attempt").doesNotExist());
 
-    verify(runService).requestCancellation(eq(TENANT), eq(runId), eq("local"));
+    verify(runService).requestCancellation(eq(TENANT), eq(runId), eq("test-actor"));
   }
 
   private static RunDto queuedRun() {
@@ -277,5 +291,22 @@ class WorkflowRunControllerTest {
 
   private static String body() {
     return "{\"workflowId\":\"" + WORKFLOW + "\"}";
+  }
+
+  /**
+   * The resolver is the single tenant authority: when it refuses the request (no verifiable
+   * context), the endpoint must fail with a {@code 401} rather than fall back to a configured or
+   * default tenant. A fallback here would let a request mutate another tenant's data.
+   */
+  @Test
+  void resolver_refusal_yields_unauthorized_not_a_fallback_tenant() throws Exception {
+    when(tenantContextResolver.resolveFromAuthentication(any()))
+        .thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+
+    mockMvc
+        .perform(post("/api/v1/runs").contentType(MediaType.APPLICATION_JSON).content(body()))
+        .andExpect(status().isUnauthorized());
+
+    verify(runService, never()).createRun(any(), any(), any(), any(), any());
   }
 }

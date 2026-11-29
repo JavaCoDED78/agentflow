@@ -41,6 +41,7 @@ each standing constraint to its ADR, so a reader travels between the two.
 | [`ADR-023`](ADR-023-service-identity-worker-actor.md) | The durable worker runs under one stable service-principal actor (`agentflow-worker`); the requester stays on the run | 2026-11-26 | S07-18 | Accepted |
 | [`ADR-024`](ADR-024-object-storage.md) | Object Storage: PostgreSQL owns metadata/ownership, Garage owns bytes — tenant-scoped keys, no public buckets, runtime/admin credential separation, no transactional link, bounded retry + compensation + orphan reconciliation, consumer-owned retention | 2026-11-27 | S02-20 | Accepted |
 | [`ADR-025`](ADR-025-knowledgebase-audit-edge.md) | The document deletion is audited through a new `knowledgebase -> audit` compile edge (`DELETE` verb / `DOCUMENT` resource) | 2026-11-29 | S10-02E | Accepted |
+| [`ADR-026`](ADR-026-tenant-context-http-edges.md) | The tenant is resolved from the verified `TenantContext` at every business endpoint — `workflowdefinition -> identity` / `workflowexecution -> identity` / `knowledgebase -> identity` / `messaging -> identity` / `common -> identity` and `common -> workflowexecution` — and the `agentflow.local.*` local-skeleton default is removed (supersedes ADR-012) | 2026-11-29 | S04-10 follow-up | Accepted |
 
 ## Statuses
 

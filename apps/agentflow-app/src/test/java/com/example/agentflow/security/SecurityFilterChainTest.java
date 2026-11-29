@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.identity.persistence.TenantRepository;
 import com.example.agentflow.messaging.application.DlqInspectionService;
 import com.example.agentflow.workflowdefinition.application.WorkflowDefinitionService;
 import com.example.agentflow.workflowdefinition.domain.WorkflowDefinition;
@@ -29,12 +30,12 @@ import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPublicKey;
 import java.util.Date;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -97,8 +98,13 @@ class SecurityFilterChainTest {
 
   @Autowired private ObjectMapper objectMapper;
 
-  @Value("${agentflow.local.tenant-id:00000000-0000-0000-0000-000000000000}")
-  private String configuredTenant;
+  /**
+   * The tenant every token in this test carries (resolved from the verified JWT by the real
+   * TenantContextResolver against the test-scoped tenants repository below).
+   */
+  private static final UUID TEST_TENANT = UUID.fromString("11111111-2222-4333-8444-555555555555");
+
+  private static final String TEST_SUBJECT = "security-test-actor";
 
   private String issuer;
 
@@ -116,7 +122,7 @@ class SecurityFilterChainTest {
     Mockito.reset(inspectionService);
     issuer = properties.getSecurity().getIssuerUri();
     audience = properties.getSecurity().getAudience();
-    fixture = WorkflowDefinition.draft(UUID.fromString(configuredTenant), "Report", null, "local");
+    fixture = WorkflowDefinition.draft(TEST_TENANT, "Report", null, "local");
     // Stub the create/list/get use cases so the controller returns observable results without a
     // database: create() builds a definition (201), a lookup is a 404 (the 404 / 403 masking
     // policy). The real repository path is covered by the DB-free WorkflowDefinitionServiceTest.
@@ -185,6 +191,8 @@ class SecurityFilterChainTest {
         new JWTClaimsSet.Builder()
             .issuer(tokenIssuer)
             .audience(tokenAudience)
+            .subject(TEST_SUBJECT)
+            .claim("tenant_id", TEST_TENANT.toString())
             .notBeforeTime(new Date(System.currentTimeMillis() - 5 * 60_000L))
             .expirationTime(expiresAt)
             .build();
@@ -205,6 +213,8 @@ class SecurityFilterChainTest {
         new JWTClaimsSet.Builder()
             .issuer(issuer)
             .audience(audience)
+            .subject(TEST_SUBJECT)
+            .claim("tenant_id", TEST_TENANT.toString())
             .notBeforeTime(new Date(System.currentTimeMillis() - 5 * 60_000L))
             .expirationTime(expiresAt);
     if (roles.length > 0) {
@@ -427,10 +437,9 @@ class SecurityFilterChainTest {
   @Test
   void body_tenant_spoofing_is_not_scoped_through_the_secured_chain() throws Exception {
     // A caller sends a different tenant id in the request body, hoping the server scopes the
-    // mutation to it. The controller resolves the tenant from the trusted configuration (the
-    // verified
-    // security context once S04-05/S04-06 is wired), never from the body (invariant 1). The mock
-    // records the tenant the service actually received.
+    // mutation to it. The controller resolves the tenant from the verified security context (the
+    // verified JWT above), never from the body (invariant 1). The mock records the tenant the
+    // service actually received — the body spoof must never reach the service.
     UUID spoofedTenant = UUID.fromString("11111111-1111-1111-1111-111111111111");
     String token = signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:write");
 
@@ -448,8 +457,7 @@ class SecurityFilterChainTest {
     // body
     // tenant did not cause a security rejection, and — critically — is not consulted for scoping.
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
-    verify(service)
-        .createDefinition(eq(UUID.fromString(configuredTenant)), eq("local"), eq("Report"), any());
+    verify(service).createDefinition(eq(TEST_TENANT), eq(TEST_SUBJECT), eq("Report"), any());
     verify(service, never()).createDefinition(eq(spoofedTenant), any(), any(), any());
   }
 
@@ -475,7 +483,7 @@ class SecurityFilterChainTest {
     JsonNode json = objectMapper.readTree(response.getBody());
     assertThat(json.get("status").asInt()).isEqualTo(404);
     assertThat(json.get("error_class").asString()).isEqualTo("not_found");
-    verify(service).getDefinition(eq(UUID.fromString(configuredTenant)), eq(crossTenantId));
+    verify(service).getDefinition(eq(TEST_TENANT), eq(crossTenantId));
   }
 
   /** A second, unrelated RSA key used to exercise the signature-rejection path. */
@@ -554,6 +562,25 @@ class SecurityFilterChainTest {
               new JwtIssuerValidator(properties.getSecurity().getIssuerUri()),
               new JwtAudienceValidator(properties.getSecurity().getAudience())));
       return decoder;
+    }
+
+    /**
+     * A test-scoped tenants repository: the real TenantRepository is conditionally registered only
+     * when a DataSource exists, so on the (database-free) secured-test profile the real bean is
+     * never registered. This stub makes the real TenantContextResolver — the single tenant
+     * authority of the HTTP boundary — accept the test tenant, so the boundary tests exercise the
+     * full verified-JWT-to-resolver-to-service path without a database. It answers ACTIVE for any
+     * id, which mirrors the tenants-table contract the resolver relies on (the status gate); the
+     * unknown-tenant / non-ACTIVE gate is covered by the resolver's own unit tests.
+     */
+    @Bean
+    TenantRepository testTenantRepository() {
+      return new TenantRepository(null) {
+        @Override
+        public Optional<String> findStatus(UUID tenantId) {
+          return Optional.of("ACTIVE");
+        }
+      };
     }
 
     private JWKSource<SecurityContext> jwkSource(RSAKey testKey) {

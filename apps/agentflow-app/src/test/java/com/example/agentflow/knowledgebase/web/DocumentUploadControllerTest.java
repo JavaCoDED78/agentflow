@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -13,6 +14,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.agentflow.common.error.GlobalExceptionHandler;
+import com.example.agentflow.identity.application.TenantContext;
+import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.knowledgebase.application.DocumentDto;
 import com.example.agentflow.knowledgebase.application.DocumentService;
 import com.example.agentflow.knowledgebase.application.DocumentUploadValidator;
@@ -44,7 +47,7 @@ import org.springframework.web.server.ResponseStatusException;
  */
 class DocumentUploadControllerTest {
 
-  private static final UUID TENANT = UUID.fromString("11111111-2222-3333-4444-555566667777");
+  private static final UUID TENANT = UUID.fromString("11111111-2222-4333-8444-555555555555");
   private static final UUID KNOWLEDGE_BASE =
       UUID.fromString("aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb");
   private static final UUID DOCUMENT = UUID.fromString("cccccccc-4444-5555-6666-dddddddddddd");
@@ -52,14 +55,22 @@ class DocumentUploadControllerTest {
   private DocumentService documentService;
   private DocumentUploadController controller;
   private MockMvc mockMvc;
+  private TenantContextResolver tenantContextResolver;
 
   @BeforeEach
   void setUp() {
     documentService = mock(DocumentService.class);
+    // The controller must resolve the tenant per request from the verified security context
+    // (ADR-026), never from a configured or default value. The stubbed resolver is the single
+    // tenant authority: every service call must carry its (non-skeleton) tenant id and actor.
+    tenantContextResolver = mock(TenantContextResolver.class);
+    // The stub is lenient: validation-first and non-tenant paths never reach the resolver.
+    lenient()
+        .when(tenantContextResolver.resolveFromAuthentication(any()))
+        .thenReturn(new TenantContext(TENANT, "test-actor"));
     DocumentUploadValidator validator =
         new DocumentUploadValidator(new DocumentUploadLimits(1024, 255, 300));
-    controller =
-        new DocumentUploadController(documentService, validator, TENANT.toString(), "local");
+    controller = new DocumentUploadController(documentService, validator, tenantContextResolver);
     mockMvc =
         MockMvcBuilders.standaloneSetup(controller)
             .setControllerAdvice(new GlobalExceptionHandler())
@@ -72,7 +83,7 @@ class DocumentUploadControllerTest {
   }
 
   private void expectUploadResponseDto() {
-    when(documentService.upload(eq(TENANT), eq(KNOWLEDGE_BASE), any(), any(), eq("local")))
+    when(documentService.upload(eq(TENANT), eq(KNOWLEDGE_BASE), any(), any(), eq("test-actor")))
         .thenReturn(new DocumentDto(DOCUMENT, KNOWLEDGE_BASE, DocumentUploadStatus.UPLOADED));
   }
 
@@ -88,7 +99,7 @@ class DocumentUploadControllerTest {
         .andExpect(jsonPath("$.knowledgeBaseId").value(KNOWLEDGE_BASE.toString()))
         .andExpect(jsonPath("$.status").value("UPLOADED"));
 
-    verify(documentService).upload(eq(TENANT), eq(KNOWLEDGE_BASE), any(), any(), eq("local"));
+    verify(documentService).upload(eq(TENANT), eq(KNOWLEDGE_BASE), any(), any(), eq("test-actor"));
   }
 
   @Test
@@ -174,5 +185,23 @@ class DocumentUploadControllerTest {
         controller.handleHardCeiling(new MaxUploadSizeExceededException(10L));
 
     assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+  }
+
+  /**
+   * The resolver is the single tenant authority: when it refuses the request (no verifiable
+   * context), the endpoint must fail with a {@code 401} rather than fall back to a configured or
+   * default tenant. A fallback here would let a request mutate another tenant's data.
+   */
+  @Test
+  void resolver_refusal_yields_unauthorized_not_a_fallback_tenant() throws Exception {
+    when(tenantContextResolver.resolveFromAuthentication(any()))
+        .thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+
+    mockMvc
+        .perform(
+            multipart("/api/v1/knowledge-bases/{kb}/documents", KNOWLEDGE_BASE).file(pdfFile()))
+        .andExpect(status().isUnauthorized());
+
+    verify(documentService, never()).upload(any(), any(), any(), any(), any());
   }
 }
