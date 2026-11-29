@@ -331,4 +331,142 @@ class DocumentRepositoryTest {
     assertThatThrownBy(() -> repo.findPendingDeleteCleanups(0))
         .isInstanceOf(IllegalArgumentException.class);
   }
+
+  /**
+   * The sweep's tenant discovery read is bounded and deterministic: grouping all tenant rows
+   * oldest-activity-first so a row repeatedly failing the sweep is not starved by fresh tenants,
+   * and never unbounded beyond the bounded page.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void find_distinct_tenant_ids_is_bounded_and_deterministic() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    DocumentRepository repo = new DocumentRepository(jdbc);
+    when(jdbc.query(anyString(), any(RowMapper.class), any(Object[].class)))
+        .thenReturn(List.of(TENANT));
+
+    assertThat(repo.findDistinctTenantIds(5)).containsExactly(TENANT);
+
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+    verify(jdbc).query(sql.capture(), any(RowMapper.class), args.capture());
+
+    assertThat(sql.getValue()).contains("GROUP BY tenant_id");
+    assertThat(sql.getValue()).contains("LIMIT ?");
+    assertThat(args.getValue()[0]).isEqualTo(5);
+  }
+
+  @Test
+  void find_distinct_tenant_ids_rejects_a_non_positive_bound() {
+    DocumentRepository repo = new DocumentRepository(mock(JdbcTemplate.class));
+    assertThatThrownBy(() -> repo.findDistinctTenantIds(0))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /**
+   * The per-object status read is tenant-scoped on {@code (tenant_id, id)}: a forged or
+   * cross-tenant id yields no row, which is the invariant-1 shape of the orphan sweep.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void find_statuses_by_tenant_and_ids_is_tenant_scoped() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    DocumentRepository repo = new DocumentRepository(jdbc);
+    UUID second = UUID.fromString("bbbbbbbb-1111-2222-3333-444455556666");
+    when(jdbc.query(anyString(), any(RowMapper.class), any(Object[].class)))
+        .thenReturn(List.of(new StatusRow(DOC, UPLOADED), new StatusRow(second, QUEUED)));
+
+    List<StatusRow> rows = repo.findStatusesByTenantAndIds(TENANT, List.of(DOC, second));
+
+    assertThat(rows).hasSize(2);
+
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+    verify(jdbc).query(sql.capture(), any(RowMapper.class), args.capture());
+
+    assertThat(sql.getValue()).contains("WHERE tenant_id = ? AND id IN (?, ?)");
+    Object[] bound = args.getValue();
+    assertThat(bound[0]).isEqualTo(TENANT);
+    assertThat(bound[1]).isEqualTo(DOC);
+    assertThat(bound[2]).isEqualTo(second);
+  }
+
+  @Test
+  void find_statuses_by_tenant_and_ids_rejects_empty_ids() {
+    DocumentRepository repo = new DocumentRepository(mock(JdbcTemplate.class));
+    assertThatThrownBy(() -> repo.findStatusesByTenantAndIds(TENANT, List.of()))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /**
+   * The stale-{@code FAILED} row-side scan is tenant-scoped, bounded and oldest-first — the same
+   * deterministic shape as every other bounded sweep read (invariant 1).
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void find_stale_failed_rows_is_tenant_scoped_bounded_and_oldest_first() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    DocumentRepository repo = new DocumentRepository(jdbc);
+    java.time.Instant cutoff = java.time.Instant.now();
+    OrphanSweepRow row =
+        new OrphanSweepRow(
+            TENANT, DOC, "documents/" + TENANT + "/" + DOC, DocumentUploadStatus.FAILED, cutoff);
+    when(jdbc.query(anyString(), any(RowMapper.class), any(Object[].class)))
+        .thenReturn(List.of(row));
+
+    assertThat(repo.findStaleFailedRows(TENANT, cutoff, 7)).containsExactly(row);
+
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+    verify(jdbc).query(sql.capture(), any(RowMapper.class), args.capture());
+
+    assertThat(sql.getValue())
+        .contains("WHERE tenant_id = ? AND status = 'FAILED' AND updated_at < ?");
+    assertThat(sql.getValue()).contains("ORDER BY updated_at ASC");
+    assertThat(sql.getValue()).contains("LIMIT ?");
+    Object[] bound = args.getValue();
+    assertThat(bound[0]).isEqualTo(TENANT);
+    assertThat(bound[1]).isEqualTo(java.sql.Timestamp.from(cutoff));
+    assertThat(bound[2]).isEqualTo(7);
+  }
+
+  @Test
+  void find_stale_failed_rows_rejects_a_non_positive_bound() {
+    DocumentRepository repo = new DocumentRepository(mock(JdbcTemplate.class));
+    assertThatThrownBy(() -> repo.findStaleFailedRows(TENANT, java.time.Instant.now(), 0))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /**
+   * The most-recent-rows scan is tenant-scoped and bounded (the dangling-row detection of the
+   * sweep), newest activity first.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void find_most_recent_rows_is_tenant_scoped_and_bounded() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    DocumentRepository repo = new DocumentRepository(jdbc);
+    OrphanSweepRow row =
+        new OrphanSweepRow(
+            TENANT,
+            DOC,
+            "documents/" + TENANT + "/" + DOC,
+            DocumentUploadStatus.INDEXED,
+            java.time.Instant.now());
+    when(jdbc.query(anyString(), any(RowMapper.class), any(Object[].class)))
+        .thenReturn(List.of(row));
+
+    assertThat(repo.findMostRecentRows(TENANT, 5)).containsExactly(row);
+
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+    verify(jdbc).query(sql.capture(), any(RowMapper.class), args.capture());
+
+    assertThat(sql.getValue()).contains("WHERE tenant_id = ?");
+    assertThat(sql.getValue()).contains("ORDER BY updated_at DESC");
+    assertThat(sql.getValue()).contains("LIMIT ?");
+    Object[] bound = args.getValue();
+    assertThat(bound[0]).isEqualTo(TENANT);
+    assertThat(bound[1]).isEqualTo(5);
+  }
 }

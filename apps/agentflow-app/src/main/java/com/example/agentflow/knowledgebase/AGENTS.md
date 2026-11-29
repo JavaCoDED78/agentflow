@@ -139,6 +139,38 @@ contract. It composes the upload contract (`S10-02B`/`S10-02C`) and the single t
 - `DocumentChunkRepository#findNearest` and `findByKeyword` now exclude chunks whose document is in
   `DELETE_REQUESTED`/`DELETED` — an in-flight deletion can never surface as a false hit.
 
+## Orphan object reconciliation (`S10-02F`)
+
+`knowledgebase` owns the bounded, dry-run-by-default orphan sweep that reconciles the document-
+originals prefix — the objects the lifecycle never reaches. It composes the upload contract
+(`S10-02B`/`S10-02C`), the deletion path (`S10-02E`) and the object-storage contract (`S07-06B`,
+`ADR-024`) and adds no new module edge:
+
+- [`application.DocumentOrphanReconciliationService`](application/DocumentOrphanReconciliationService.java)
+  is the reconciliation pass. The object side lists the `documents/<tenantId>/<documentId>` prefix in
+  bounded pages (never the whole bucket), heads each key, reads the tenant-scoped `documents` rows
+  (via the bounded `DocumentRepository` reads) and classifies every object into a closed verdict
+  (`DELETED` / `DRY_RUN_WOULD_DELETE` / `PRESERVED_ACTIVE_UPLOAD` / `PRESERVED_RETAINED` /
+  `PRESERVED_IN_FLIGHT_RETRY` / `REPORTED_*`) — never a blanket delete. An object is deleted only
+  when it is a safe orphan (no tenant-scoped row, or a `DELETED` row whose object was never actually
+  removed) and older than the grace period; the deletion is idempotent (`ALREADY_ABSENT` is a
+  success) and its `DELETE`/`DOCUMENT` audit row (`ADR-025`, actor `agentflow-worker`) is written in
+  the live pass only — a dry-run pass deletes nothing and writes no audit row. The row side reports
+  stale `FAILED` records and dangling rows for the operator — never deletes for them. A failing
+  head/delete is surfaced, never swallowed, never retried inside the pass.
+- [`application.DocumentOrphanSweepScheduler`](application/DocumentOrphanSweepScheduler.java) is the
+  bounded `@Scheduled` trigger (`agentflow.worker.orphan-sweep-enabled`, default off, enabled by the
+  `ingestion-worker` role): each pass reads the bounded settings from `AgentFlowProperties`, drives
+  the reconciliation through the service, registers the bounded
+  `agentflow.knowledgebase.orphan-sweep.deleted` counter (no tenant/document label, invariant 9)
+  and swallows a failing pass (logged, retried on the next cadence).
+- `DocumentRepository` gains the bounded reads the sweep drives: `findDistinctTenantIds(limit)`,
+  `findStatusesByTenantAndIds(tenantId, ids)` (tenant-scoped), `findStaleFailedRows(tenantId,
+  cutoff, limit)` (oldest-first, `?::timestamptz` cutoff) and `findMostRecentRows(tenantId, limit)`
+  (bounded, tenant-scoped). The `AgentFlowProperties.Worker` group gains the bounded
+  `orphan-sweep-*` knobs (enabled / fixed-rate-ms / grace-period-ms / dry-run / max-objects-per-pass
+  / list-page-size / max-tenants-per-pass / max-rows-per-tenant), validated at startup.
+
 ## Vector retrieval (`S10-14`)
 
 `knowledgebase` owns the tenant/ACL-filtered vector search the glossary "Retrieval" names:

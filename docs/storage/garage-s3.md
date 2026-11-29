@@ -38,8 +38,8 @@ Two rules to hold before touching anything:
   only public surface. Everything else — `storage.adapter.GarageS3Adapter`, the AWS SDK classes, the
   S3 client — is internal and may not cross the boundary (enforced by `StorageBoundaryTest`).
 - **Never promise exactly-once.** Upload is object-then-metadata-row; delete is object-then-terminal.
-  A crash between the two leaves an observable gap, reconciled by the orphan sweep (`S10-02F`,
-  not yet built), never silently accepted.
+  A crash between the two leaves an observable gap, reconciled by the orphan sweep (`S10-02F` —
+  `DocumentOrphanReconciliationService` + `DocumentOrphanSweepScheduler`), never silently accepted.
 
 ## 2. Prerequisites
 
@@ -417,8 +417,12 @@ the upload succeeds — the orchestration that wires this service (`S10-02C`) is
 | Health probe DOWN but the app looks healthy | Garage down is deliberate (non-critical) | do not remove the health contributor or add it to readiness/liveness to "fix" it — it is an operator observation by design |
 | Metrics carry an unexpected label | a meter is labelled with a tenant/key/filename | that is a contract violation — fix the meter, never widen the catalogue to accommodate it |
 
-Never delete objects manually to "fix" a drift: a confirmed orphan is reconciled by the operator-visible
-sweep (`S10-02F`, not yet built), which reports and lets an operator decide — never blind deletion.
+Never delete objects manually to "fix" a drift: a confirmed orphan is reconciled by the orphan sweep
+(`S10-02F`, landed — `DocumentOrphanReconciliationService`, a bounded, dry-run-by-default, audited
+reconciliation pass) — it classifies every object into a verdict (never a blanket delete) and reports
+the per-decision report; an operator reads the verdict set and flips `agentflow.worker.orphan-sweep-dry-run=false`
+only deliberately. It never deletes an in-flight upload (grace period), a retained row (`UPLOADED`/`INDEXED`/`QUEUED`/`PROCESSING`)
+or an in-flight retry (`DELETE_REQUESTED`) — those are preserved for the cleanup sweep (`S10-02E`).
 Never edit the PostgreSQL metadata row to match a missing/present object — the row is authoritative
 for ownership; a row without an object is reported honestly, never silently accepted.
 

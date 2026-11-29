@@ -270,4 +270,102 @@ class DocumentRepositoryIT {
         .isEqualTo("v1");
     assertThat(versionOf(fixture.documentId())).isEqualTo(0);
   }
+
+  /**
+   * The sweep's tenant discovery ({@code S10-02F}): a tenant with at least one {@code documents}
+   * row is discovered, bounded by the limit — and the discovering read is tenant-scoped only by the
+   * fact that it reads {@code tenant_id} as a projection, never as a filter (the sweep filters per
+   * tenant itself).
+   */
+  @Test
+  void find_distinct_tenant_ids_discovers_tenants_bounded_by_limit() {
+    Fixture first = tenantWithDocument("sweep-tenant-1", "sha256-sweep-tenant-1");
+    Fixture second = tenantWithDocument("sweep-tenant-2", "sha256-sweep-tenant-2");
+
+    java.util.List<UUID> rows = repo.findDistinctTenantIds(50);
+
+    assertThat(rows).contains(first.tenantId(), second.tenantId());
+
+    java.util.List<UUID> bounded = repo.findDistinctTenantIds(1);
+    assertThat(bounded).hasSize(1);
+  }
+
+  /**
+   * The per-object status read: the owning tenant resolves the row, and a foreign tenant (or a
+   * forged id) is indistinguishable from a missing one (invariant 1).
+   */
+  @Test
+  void find_statuses_by_tenant_and_ids_is_tenant_scoped() {
+    Fixture fixture = tenantWithDocument("sweep-status-scope", "sha256-sweep-status-scope");
+    UUID foreignTenant = uuid();
+
+    var rows =
+        repo.findStatusesByTenantAndIds(
+            fixture.tenantId(), java.util.List.of(fixture.documentId()));
+    assertThat(rows).hasSize(1);
+    assertThat(rows.get(0).id()).isEqualTo(fixture.documentId());
+    assertThat(rows.get(0).status()).isEqualTo(DocumentUploadStatus.UPLOADED);
+
+    var foreign =
+        repo.findStatusesByTenantAndIds(foreignTenant, java.util.List.of(fixture.documentId()));
+    assertThat(foreign).isEmpty();
+  }
+
+  /**
+   * The stale-{@code FAILED} row-side scan: only tenant-owned {@code FAILED} rows whose {@code
+   * updated_at} precedes the cutoff are returned — never a fresh {@code FAILED} or a live row — and
+   * the cutoff is tenant- and time-scoped.
+   */
+  @Test
+  void find_stale_failed_rows_returns_only_stale_failed_rows_scoped_to_the_tenant() {
+    Fixture fixture = tenantWithDocument("sweep-stale", "sha256-sweep-stale");
+    failWithDiagnostic(fixture.documentId());
+    jdbc.update(
+        "UPDATE documents SET updated_at = now() - interval '2 hours' WHERE id = ?",
+        fixture.documentId());
+
+    java.util.List<OrphanSweepRow> stale =
+        repo.findStaleFailedRows(fixture.tenantId(), java.time.Instant.now(), 10);
+    assertThat(stale)
+        .anySatisfy(
+            row -> {
+              assertThat(row.documentId()).isEqualTo(fixture.documentId());
+              assertThat(row.status()).isEqualTo(DocumentUploadStatus.FAILED);
+              assertThat(row.objectKey()).isNotBlank();
+            });
+
+    // a cutoff older than the row's updated_at excludes it
+    java.util.List<OrphanSweepRow> notStale =
+        repo.findStaleFailedRows(
+            fixture.tenantId(), java.time.Instant.now().minus(java.time.Duration.ofHours(3)), 10);
+    assertThat(notStale)
+        .noneSatisfy(row -> assertThat(row.documentId()).isEqualTo(fixture.documentId()));
+
+    // a foreign tenant sees nothing
+    UUID foreignTenant = uuid();
+    assertThat(repo.findStaleFailedRows(foreignTenant, java.time.Instant.now(), 10)).isEmpty();
+  }
+
+  /**
+   * The most-recent-rows scan (dangling-row detection): bounded, tenant-scoped, newest first —
+   * never a foreign tenant's rows.
+   */
+  @Test
+  void find_most_recent_rows_is_bounded_and_tenant_scoped() {
+    Fixture first = tenantWithDocument("sweep-recent-1", "sha256-sweep-recent-1");
+    Fixture second = tenantWithDocument("sweep-recent-2", "sha256-sweep-recent-2");
+
+    java.util.List<OrphanSweepRow> rows = repo.findMostRecentRows(first.tenantId(), 10);
+    assertThat(rows).anySatisfy(row -> assertThat(row.documentId()).isEqualTo(first.documentId()));
+    assertThat(rows)
+        .noneSatisfy(row -> assertThat(row.documentId()).isEqualTo(second.documentId()));
+
+    // bounded by the limit
+    java.util.List<OrphanSweepRow> bounded = repo.findMostRecentRows(first.tenantId(), 1);
+    assertThat(bounded).hasSize(1);
+
+    // a foreign tenant sees nothing
+    UUID foreignTenant = uuid();
+    assertThat(repo.findMostRecentRows(foreignTenant, 10)).isEmpty();
+  }
 }

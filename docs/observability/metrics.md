@@ -106,6 +106,7 @@ The catalogue also fixes the **closed label value sets** — every label key has
 | `agentflow.knowledgebase.retrieval.chunks.returned.total` | Counter | chunks | none | Fused chunks returned by one hybrid-retrieval call, incremented once when the retrieval concludes (never an invented value). |
 | `agentflow.ingestion.index.failures.total` | Counter | passes | none | One increment per failed indexing pass — a transient provider fault, a permanent (extraction) failure or a dimension-mismatch failure. |
 | `agentflow.knowledgebase.document-cleanup.completed` | Counter | deletions | none | One increment per successfully terminal deletion driven by the `DocumentCleanupScheduler` sweep (the document reaches `DELETED` after a retryable object-delete failure). A retryable failure records nothing — the document stays in `DELETE_REQUESTED` for the next tick. |
+| `agentflow.knowledgebase.orphan-sweep.deleted` | Counter | objects | none | One increment per document-originals object the `DocumentOrphanSweepScheduler` sweep deletes after the grace period (a safe orphan: no row, or a `DELETED` row whose object was never actually removed). A preserved (grace / retained / in-flight retry) or unparseable object increments nothing; a dry-run pass increments nothing. |
 
 Pre-existing retrieval meters (`S10-16`, instrumented with the hybrid search before the catalogue existed — documented here because the AI/RAG dashboard (S13-16) renders them):
 

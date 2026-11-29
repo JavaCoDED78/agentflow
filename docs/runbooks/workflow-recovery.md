@@ -172,7 +172,8 @@ anything — see the cleanup rules below.
 
 1. **Never delete a checkpoint object by hand** to "fix" a drift. The PostgreSQL row is authoritative
    for ownership; an orphaned object is reconciled by the operator-visible orphan sweep
-   (`S10-02F`, not yet built — see `docs/storage/garage-s3.md` §9), which reports and lets an
+   (`S10-02F` — landed for the document-originals prefix, see `docs/storage/garage-s3.md` §9;
+   the checkpoint-prefix variant is not yet a shipped path), which reports and lets an
    operator decide. Deleting objects by hand is not a supported recovery action.
 2. **Retention is the owner's lifecycle rule** (`ADR-024` rule 8): a checkpoint is retained until
    the run reaches a terminal state and the checkpoint is no longer needed for recovery — the
@@ -367,5 +368,5 @@ If an approval was granted but the run stays `WAITING_FOR_APPROVAL`:
 | Cancel API | `POST /api/v1/runs/{runId}/cancel` → `202 CANCEL_REQUESTED` |
 | Retry decision | `error_class` token (transient → retry, else terminate) — `error-taxonomy.md` |
 | Exactly-once policy | `ADR-003`, invariant 6 — tool idempotency (registry risk class + retry metadata) |
-| Large checkpoint payload | `checkpoints/<tenantId>/<runId>/<stepRunId>` in Garage (not in the row — ref in `workflow_step_runs.output_ref`); key = `CheckpointObjectKey`; `S10-02F` orphan sweep (not yet built), `docs/storage/garage-s3.md` §9 |
+| Large checkpoint payload | `checkpoints/<tenantId>/<runId>/<stepRunId>` in Garage (not in the row — ref in `workflow_step_runs.output_ref`); key = `CheckpointObjectKey`; `S10-02F` orphan sweep covers the document-originals prefix only (not yet built for checkpoints), `docs/storage/garage-s3.md` §9 |
 | Kill/restart verification | `WorkflowWorkerCrashRecoveryIT` (`integrationTest`, S07-15) — re-claim within 60 s of lease expiry |
