@@ -1,7 +1,10 @@
 # Garage adapter — developer guide
 
 > **Owner:** `storage` module (`com.example.agentflow.storage`)
-> **Task:** `S07-06J` (Sprint 7, P1)
+> **Task:** `S07-06J` (Sprint 7, P1) · `S10-02H` (Sprint 10, P1) — the §10 document-lifecycle section
+> **Update:** 2026-11-29 — §10 documents the landed upload → store → commit → index → download →
+> delete → reconcile path end to end (upload sequence, key convention, object reference, consistency gap,
+> download/delete/retention, reconciliation, outage/retry and manual diagnostics).
 > **Upstream references:** [`docs/architecture/object-storage.md`](../architecture/object-storage.md) (the contract) · [`ADR-024`](../adr/ADR-024-object-storage.md) (consistency/security/lifecycle) · [`ADR-013`](../adr/ADR-013-s3-object-storage-garage.md) (Garage as the local backend) · [`AGENTFLOW_ARCHITECTURE_AND_PLAN.md`](../../AGENTFLOW_ARCHITECTURE_AND_PLAN.md) (Sprint 7, `S07-06A`…`S07-06I`)
 > **Purpose:** how a developer (or the operator) brings Garage up, runs the integration suite,
 > configures the opt-in storage wiring, and wires a new consumer — without ever importing Garage or
@@ -14,6 +17,15 @@ attempt streaming-put client), the `GarageS3Adapter` and the bounded observabili
 itself is [`object-storage.md`](../architecture/object-storage.md); the consistency/security/lifecycle
 policy is [`ADR-024`](../adr/ADR-024-object-storage.md). This guide links to both instead of
 re-stating them — anything not here is in one of those two documents.
+
+The **§10 document-lifecycle section** (`S10-02H`) is the developer/operator companion for the
+`knowledgebase` consumer: it documents the landed upload → store → commit → index → download →
+delete → reconcile path end to end — the sequence, the key convention, the object reference, the
+consistency gap and its backstop, the download/delete/retention semantics, the outage behaviour
+and the manual diagnostics, plus the reproducible local verification scenario. It links to
+[`docs/architecture/document-lifecycle.md`](../architecture/document-lifecycle.md) (the state machine)
+and [`docs/rag/pipeline.md`](../rag/pipeline.md) (the pipeline that consumes the committed document)
+instead of re-stating either.
 
 ---
 
@@ -432,7 +444,292 @@ or an in-flight retry (`DELETE_REQUESTED`) — those are preserved for the clean
 Never edit the PostgreSQL metadata row to match a missing/present object — the row is authoritative
 for ownership; a row without an object is reported honestly, never silently accepted.
 
-## 10. References and boundaries
+## 10. Document lifecycle — the landed path (`S10-02H`)
+
+> **Owner:** `knowledgebase` — the document-storage contract's consuming path over the `storage` port.
+> Every state, service and knob in this section is in code today; nothing here is a plan.
+
+This section documents the full life of one uploaded document — validate → store → commit → index →
+download → delete → reconcile — riding on the storage contract in §4 of this guide. It is the
+developer/operator companion to
+[`docs/architecture/document-lifecycle.md`](../architecture/document-lifecycle.md) (the state machine)
+and [`docs/rag/pipeline.md`](../rag/pipeline.md) (the pipeline that consumes the committed document) —
+both are linked, never re-stated. The `S10-02B`…`S10-02G` halves landed in the same sprint and each
+follow-up in the
+[sprint-10 devlog](../devlog/sprint-10-document-ingestion.md) records its own verification.
+
+### 10.1 The journey, end to end
+
+```mermaid
+flowchart LR
+    V["DocumentService#upload<br/>validate + bound (S10-03)<br/>in the caller"] --> S["DocumentObjectStorageService#storeOriginal<br/>object stored + verified (S10-02B)"]
+    S --> C["DocumentUploadCommitter<br/>row UPLOADED + outbox event, one txn (S10-02C)"]
+    C --> W["DocumentIndexingWorker<br/>claim + extract + chunk + embed + index (S10-13)"]
+    W -->|document.indexed| X["INDEXED"]
+    X --> R["readback / retrieval<br/>tenant-scoped, in the query (S10-14)"]
+    X --> D["DocumentDeleteService<br/>DELETE_REQUESTED → DELETED (S10-02E)"]
+    S -.->|commit lost| O["orphan object"]
+    O --> SW["DocumentOrphanSweepScheduler<br/>reconcile (S10-02F)"]
+    D -.->|transient delete failure| CL["DocumentCleanupScheduler<br/>retry cleanup (S10-02E)"]
+```
+
+The row is the source of truth for every decision the pipeline makes (ADR-002); the object is the
+payload behind it. Two rules hold across the whole journey:
+
+- **Object first, row second, never the reverse** (ADR-024 rule 2): the object exists — and has been
+  checksum-verified — before a single `documents` row is committed, and a committed row can never
+  point at a missing object. A crash between the store and the commit is the one gap; it is closed by
+  the orphan sweep, never by silent acceptance.
+- **No exactly-once, ever.** The upload is at-least-once-safe by idempotency key; the worker is
+  at-least-once by inbox dedup + `ON CONFLICT` upsert; the delete is idempotent; the sweep and the
+  cleanup re-drive are safe to run repeatedly.
+
+### 10.2 Upload sequence — object first, row second
+
+`knowledgebase.application.DocumentService#upload` turns a validated, bounded upload into a durable,
+queued document in `ADR-024` rule 2 order (`S10-02C`):
+
+1. **Duplicate check** — `documentRepository.findByTenantAndSha256(tenantId, sha256)` (the
+   `(tenant_id, sha256)` key, plan §8.2). A content-identical upload is absorbed: the existing
+   document is returned with **no new row, no new event, no new object**. The lookup is tenant-scoped
+   inside the query, so another tenant's content-identical payload is indistinguishable from a
+   missing one — a cross-tenant upload is a fresh upload (`S10-19`).
+2. **Server-issued identity** — `documentId` (a fresh `UUID.randomUUID()`, stable across a retry) and
+   the server-owned `object_key` via the `DocumentObjectKey` builder (two-arg form — no extension
+   hint today; `documents.mime_type` is the source of truth for the payload type, never the key).
+3. **Store + verify** — `DocumentObjectStorageService#storeOriginal` transfers the stream to the
+   `ObjectStoragePort` with the declared `contentLength` and the declared `sha256`. The declared
+   length is enforced by the adapter's bounded reader; the declared checksum is verified against the
+   computed digest; the reference it returns is the only thing the caller keeps. This is a **network
+   call made before any durable state is written** — it never holds a pooled connection.
+4. **Commit + enqueue** — `DocumentUploadCommitter#commit` commits the `documents` row (status
+   `UPLOADED`) and the `agentflow.document.ingestion-requested.v1` outbox record in **one
+   transaction** (invariant 3, ADR-004). Parsing and embedding are never awaited on this path — the
+   document is enqueued for the worker and the web layer (not wired yet — see `docs/rag/pipeline.md`
+   §7) is the caller that would answer `202 Accepted`.
+
+The planned `UPLOAD_PENDING` initial state is **not persisted** — ADR-024 rule 2 forbids a metadata
+row before the object exists, so the flow has no persisted in-flight state.
+
+**Failure shapes.** A validation failure or a duplicate absorb leaves nothing committed and publishes
+no event. A store failure (transient `UNAVAILABLE`/`TIMEOUT`, or a structural rejection) leaves
+nothing committed — no row, no event — and propagates the port's error unmodified. A commit failure
+*after* a successful store leaves the object stored and uncommitted: the reference is logged, a
+**best-effort delete** of the object is attempted (idempotent — a missing key is a success), and the
+original failure is rethrown. A silent success is never reported.
+
+### 10.3 Key convention and the object reference
+
+- **Key convention** (`DocumentObjectKey`): `documents/<tenantId>/<documentId>[.<ext>]` — two
+  server UUIDs plus an optional content-type hint. The optional extension is a sanitised,
+  whitelisted hint (`pdf`, `txt`, `md`, `rtf`, `html`, `csv`, `json`, `xml`, `png`, `jpg`, `jpeg`,
+  `gif`), never the client filename and never a path segment — the key can never carry a `..`
+  traversal or a hostile suffix (`S10-04`). The landed upload path builds the key **without** the
+  hint (`of(tenantId, documentId)`); the authoritative content type is the `documents.mime_type`
+  column, not the key.
+- **Object reference** (`ObjectReference`) — the provider-neutral handle the port returns and the only
+  thing the caller keeps: `bucket`, `key`, `contentType`, `size` (actual bytes), `sha256` (verified
+  digest). It is persisted alongside the metadata row; the bytes live in Garage.
+- **The `document.version` metadata marker** — the row optimistic-lock `version` is stamped as the
+  bounded metadata entry `document.version` on the stored object, the one piece of document identity
+  the key does not carry. It is what the orphan sweep recognises to find which row version an object
+  was written under — and it is the only metadata entry the adapter accepts at store time beyond the
+  `checksum-sha256` anchor.
+- **Credits, keys and filenames are never in object metadata.** The only sanctioned metadata is the
+  bounded `document.version` marker plus the required `checksum-sha256` anchor, never tenant ids,
+  document names or secrets.
+
+### 10.4 The consistency gap (and the backstop)
+
+The landed upload has exactly one gap, and it is the honest one:
+
+```text
+store (object written, checksum-verified)  ──►  commit (row + event, one txn)
+        │                                       │
+        └── crash here → the object is orphaned: stored, no row, no event
+```
+
+The commit-failure path mitigates it in-process (best-effort delete + logged reference), but a crash
+between the store and the commit defeats the compensation. The guarantee is therefore **not** "no
+orphan ever exists" — it is "an orphan is never silently accepted": the object is old enough to be a
+safe orphan candidate and is classified by the orphan sweep (§10.8), which is the designed backstop
+for objects no row reaches. Note the asymmetry this preserves: a row never points at a missing object
+(store before commit), while an object with no row is at worst an orphan — visible, classified,
+sweepable — never a hidden silent state.
+
+No exactly-once claim is made anywhere in this section: upload is at-least-once-safe by content
+idempotency, the worker is at-least-once by inbox dedup + `ON CONFLICT` upsert, the delete is
+idempotent, and both sweeps are safe to re-drive.
+
+### 10.5 Download — the safe read (`S10-02D`)
+
+The ingestion worker is the read-side consumer. `IngestionService#index` drives the trusted
+`knowledgebase` read port `DocumentPayloadStore` (not a Garage client) and hands the verified bytes to
+the extractor. Its implementation, `ObjectStorageDocumentPayloadStore`:
+
+1. **Trusted-row read** — given the `(tenant_id, document_id)` pair from the event, it re-reads the
+   owning `documents` row by that pair — the tenant predicate **inside the query itself**, so a
+   missing and a cross-tenant (or forged) pair are indistinguishable and no port call happens;
+2. **Key cross-check** — the stored object key is parsed and cross-checked against the claimed
+   `(tenant_id, document_id)` pair; a corrupt or hand-forged row is refused fail-closed before
+   any port call (`PAYLOAD_KEY_MISMATCH`);
+3. **Bounded streaming read** — the declared size is the hard buffer bound (plus one chunk for the
+   oversize check); a row declaring more than `MAX_SAFE_PAYLOAD_BYTES` is refused outright; the
+   bytes are read in bounded 8 KiB chunks — never `readAllBytes()` on the port stream;
+4. **Verification before trust** — the actual byte count and an incrementally-computed SHA-256 are
+   verified against the trusted row's declared size and digest **before** the payload is handed to
+   Tika/PDFBox. A short/oversized/digest/key-mismatch stream is a controlled
+   `DocumentPayloadIntegrityException` (typed permanent fault — `PAYLOAD_MISSING` /
+   `PAYLOAD_SIZE_MISMATCH` / `PAYLOAD_CHECKSUM_MISMATCH` / `PAYLOAD_KEY_MISMATCH` — carrying a
+   redacted summary, never the key, digest, size or content): the document is marked `FAILED`, the
+   ingestion is recorded as a permanent failure and nothing is indexed; a transient port failure
+   (`UNAVAILABLE` / `TIMEOUT`) propagates unmodified to the caller's error policy.
+
+The event carries only identity (the `documentId` and the parent `knowledgeBaseId`) plus correlation
+headers — **never** the key, size or checksum — so a forged event can never drive a cross-tenant
+read: the read answers from the trusted row or it fails closed. An outage during the read never
+produces an `INDEXED` document without its original — the read is the gate (`S10-02G`, §10.9).
+
+### 10.6 Delete — `DELETE_REQUESTED` → `DELETED` (`S10-02E`)
+
+`knowledgebase.application.DocumentDeleteService` drives the deletion in the ADR-024 rule 3 order —
+**not** one transaction, because the network call must never hold a pooled connection:
+
+1. **Read the trusted row** by `(tenant_id, document_id)` — a missing and a cross-tenant pair are
+   indistinguishable (`404`);
+2. **Transition** to `DELETE_REQUESTED` through the single writer — the guarded conditional
+   update releases the document from whatever state it was in (a `PROCESSING` document is claimed
+   by the delete, so a stale worker write `PROCESSING → INDEXED` after the request affects zero rows);
+   a document already in `DELETE_REQUESTED` or `DELETED` is the idempotent repeated delete
+   (`ALREADY_ABSENT` — never a second transition, never a second object delete);
+3. **Delete the object** — the idempotent `DocumentObjectStorageService#deleteOriginal` (`ALREADY_ABSENT`
+   is a success); a missing key is not an error;
+4. **Commit** — `DocumentDeleteCommitter` flips `DELETE_REQUESTED → DELETED` (guarded, single
+   transaction) and deletes the tenant-scoped `document_chunks` and writes the `DELETE`/`DOCUMENT`
+   audit row (`ADR-025`) in **one** transaction — a rollback of any one rolls the rest back, so the
+   terminal state can never diverge from its chunks or its audit record.
+
+**Transient failure.** An `UNAVAILABLE`/`TIMEOUT` object delete leaves the document in the retryable
+`DELETE_REQUESTED` state, returns `RETRYABLE_FAILURE` with the safe failure code and records **no**
+audit row — the terminal `DELETED` is never recorded without a successful object delete. The
+`DocumentCleanupScheduler` (`agentflow.worker.cleanup-sweep-enabled`, default off, enabled by the
+`ingestion-worker` role; cadence `cleanup-sweep-fixed-rate-ms`, default `5000` ms; per-pass bound
+`cleanup-sweep-batch-size`, default `16`) re-drives the pending rows oldest-first on a bounded cadence
+— a Garage outage at delete time never leaves a document stuck, and one failing item never stops the
+batch. **Terminal failure** propagates unmodified; the document stays in `DELETE_REQUESTED` for the
+sweep to re-drive on the next tick.
+
+Once a document is in `DELETE_REQUESTED` or `DELETED`, chunks are excluded from retrieval (the
+`findNearest` / `findByKeyword` status predicate) — an in-flight deletion can never surface as a
+false hit.
+
+### 10.7 Retention
+
+Retention is defined by what is preserved and what is never auto-deleted:
+
+- **No automatic deletion of live data.** The only auto-delete path anywhere is the orphan sweep
+  (below), and it preserves every retained row — a live or `FAILED` `documents` row is kept, with
+  its object. Retention is a human/operator decision: the explicit `delete` command is the only
+  path to `DELETED`, and retention of the document itself is whatever the row says.
+- **In-flight uploads** (object stored, row not yet committed) are protected by the grace period —
+  an object younger than the grace period (`agentflow.worker.orphan-sweep-grace-period-ms`, default
+  1 hour) is never deleted by the orphan sweep (`PRESERVED_ACTIVE_UPLOAD`).
+- **Retained rows** (`UPLOADED` / `QUEUED` / `PROCESSING` / `INDEXED`) and a `FAILED` row keep their
+  object — `PRESERVED_RETAINED`, never touched by the sweep. A stale `FAILED` row (older than the
+  stale cutoff) is **reported** to the operator, never auto-deleted.
+- **In-flight retry** — a `DELETE_REQUESTED` row's object is owned by the cleanup sweep, never the
+  orphan sweep (`PRESERVED_IN_FLIGHT_RETRY`).
+- **`DELETED` row whose object was never removed** is the one object the sweep may delete (after the
+  grace period) — and a row with no tenant-scoped object is the safe-orphan case. A `DELETED` row
+  with no object is a no-op, never an error.
+- **Retention is schema-only.** The `documents` table carries a nullable `retained_until` column (`V3_3_18`: the retention deadline for object + chunks), but no code reads it today — no TTL, no auto-expire, no retention-policy flag, no sweep that deletes on that deadline. A document is retained exactly as long as its row says; do not add a retention mechanism without an ADR.
+
+### 10.8 Reconciliation — the orphan sweep (`S10-02F`)
+
+`knowledgebase.application.DocumentOrphanReconciliationService` is the bounded, dry-run-by-default
+sweep of the document-originals prefix. Its trigger is `DocumentOrphanSweepScheduler`
+(`agentflow.worker.orphan-sweep-enabled`, default off, enabled by the `ingestion-worker` role;
+cadence `orphan-sweep-fixed-rate-ms`, default `60000` ms). Each pass:
+
+- **Object side** — a bounded `list` over `documents/<tenantId>/<documentId>` (never the whole
+  bucket) + `head` + a diff against the tenant-scoped `documents` rows; every listed object is
+  classified into a **closed verdict** — never a blanket delete:
+  `DELETED` (live pass) · `DRY_RUN_WOULD_DELETE` (dry-run) · `PRESERVED_ACTIVE_UPLOAD` ·
+  `PRESERVED_RETAINED` · `PRESERVED_IN_FLIGHT_RETRY` · `REPORTED_UNPARSEABLE_KEY` ·
+  `REPORTED_CROSS_TENANT` · `REPORTED_MISSING_OBJECT` · `REPORTED_STORAGE_FAILURE` ·
+  `REPORTED_AUDIT_FAILURE`.
+- **Deletion gate** — an object is deleted only when it is a safe orphan (no tenant-scoped row, or a
+  `DELETED` row whose object was never actually removed) **and** older than the grace period; the
+  deletion is idempotent (`ALREADY_ABSENT` is a success) and, in the live pass, its `DELETE`/`DOCUMENT`
+  audit row (`ADR-025`, actor `agentflow-worker`) is written — a dry-run pass deletes nothing and
+  writes no audit row.
+- **Row side** — bounded per-tenant scans (`findStaleFailedRows`, `findMostRecentRows`) report stale
+  `FAILED` records and dangling rows for the operator — never deletes for them.
+- **Bounded** — `orphan-sweep-max-objects-per-pass` (default 32), `list-page-size` (default 50,
+  1–100), `max-tenants-per-pass` (default 4), `max-rows-per-tenant` (default 16). One failing head or
+  delete is surfaced in the report, never swallowed, never retried inside the pass.
+
+The sweep is a **backstop, never a source of truth**: the `documents` row is authoritative for
+ownership, and the sweep reconciles objects against it — never the reverse.
+
+### 10.9 Outage and retry (`S10-02G`)
+
+The outage behaviour is a contract-level property, proven by the real stop/restart/stall-server
+integration suite (`GarageDocumentStorageOutageIT`, §7 of this guide), never a mock:
+
+- **The streaming `put` is the one exception** — the caller's non-re-readable `InputStream` cannot be
+  re-sent by the SDK, so the adapter issues the streaming `put` through a **single-attempt client**
+  (`putClient`, `maxAttempts=1`). Every non-streaming operation stays on the shared client
+  (`StandardRetryStrategy`, `maxAttempts = max-retry-attempts + 1`, default 3 → at most 4 attempts).
+  The bounded backoff with a fresh stream is the **caller's** policy (invariant 12) — today the local stack does
+  not wire an automatic retry loop; the outage integration suite drives the retry explicitly (a fresh
+  `InputStream` after the recovery) and asserts the upload commits exactly once.
+- **Retryable vs terminal.** Only `UNAVAILABLE` and `TIMEOUT` are retryable. Upload: a store failure
+  leaves nothing durable — no row, no event, no object; the caller retries with a fresh stream after
+  the recovery. Read: a retryable failure leaves the document in `PROCESSING`, never `INDEXED`; the
+  retry after recovery completes exactly once, with the verified bytes equal to the payload. Delete:
+  a transient failure leaves the row retryable (`DELETE_REQUESTED`); the bounded sweep completes it
+  after the outage — one audit row, no duplicate.
+- **Network timeout** is transient, never terminal, in all three paths (upload/download/delete) —
+  the stall-server test proves the upload/read/delete classify as retryable.
+- **Terminal failures** (structural `4xx`, `ACCESS_DENIED`, `INVALID_*`, `PERMANENT_FAILURE`) propagate
+  unmodified — the document stays in whatever honest state it was in.
+
+### 10.10 Manual diagnostics
+
+The document lifecycle gives the operator a small, fixed surface of checks — never by querying the
+object bytes, only by looking at the row + the object:
+
+- **Bucket state** — `docker exec agentflow-garage /garage bucket list` and `bucket info agentflow`
+  (the S10-02A recovery path); `docker compose --file infra/compose/docker-compose.yml --profile core ps garage` and `docker logs agentflow-garage` for the container.
+- **`/health/storage`** — when a profile pins `management.endpoint.health.group.storage.include: storage`, `GET /health/storage` reports `UP` / `DOWN` with the fixed safe detail (`object-storage reachable` / `object-storage unavailable`) — an operator observation, never a readiness/liveness restart.
+- **The `agentflow.storage.operation.*` meters** — `agentflow.storage.operation.total`, `.errors.total` and `.latency.seconds` (labels `operation` ∈ {`put`/`get`/`head`/`list`/`delete`}, `result` ∈ {`succeeded`,`failed`} — never a tenant, key or filename). A `DOWN` Garage shows up there as failed operations with no labels to misread.
+- **The document row** — `SELECT status, updated_at, version FROM documents WHERE tenant_id = <tenant> AND id = <documentId>` (or the `documents` repository read behind the app) — `UPLOADED`/`QUEUED`/`PROCESSING` means in flight; `INDEXED` is terminal; `FAILED` with a safe `error_code`/`error_summary` means a permanent failure to investigate (§10.11's verification commands cover the pipeline; the `docs/rag/pipeline.md` §7 gap notes the absence of a web controller); `DELETE_REQUESTED` is the retryable cleanup state and is **owned by the cleanup sweep**; `DELETED` is terminal.
+- **Audit + log** — the `DELETE`/`DOCUMENT` audit row (`ADR-025`) is written in the same transaction as the terminal state (and by the orphan sweep with actor `agentflow-worker`); the log carries the reference (document id, key, size, checksum) on a commit-failure compensation. Neither is a document dump.
+
+Never delete or edit object bytes or metadata rows manually to "fix" a drift — a confirmed orphan is reconciled by the sweep; the row is authoritative for ownership, never the other way.
+
+### 10.11 Clean-room verification — the reproducible local scenario
+
+The scenario the plan's acceptance asks for — a clean environment reaches upload → index → download → delete — is reproducible today with the integration suites and the local stack, no web controller required:
+
+1. **Bring the base stack up** (PostgreSQL+pgvector, Redis, Garage):
+   `docker compose --file infra/compose/docker-compose.yml --profile core up -d`
+2. **Verify the bucket contract** (idempotent — safe to re-run):
+   `bash scripts/garage-provision-bucket.sh`
+3. **Run the lifecycle suites** — these spin their own pinned containers (Testcontainers, the same images the compose stack runs) and exercise the landed paths for real:
+   `./gradlew :apps:agentflow-app:integrationTest --tests '*DocumentServiceIT' --tests '*IngestionIndexingIT' --tests '*GarageDocumentStorageOutageIT' --tests '*DocumentDeleteCommitterIT'`
+   - `DocumentServiceIT` — the upload path (object first, row + event in one transaction; content-identical duplicate absorb; commit-failure rollback);
+   - `IngestionIndexingIT` — the claim → extract → chunk → embed → index path (the download half);
+   - `GarageDocumentStorageOutageIT` — outage/recovery/timeout/cross-tenant/checksum-mismatch;
+   - `DocumentDeleteCommitterIT` — the delete committer (tombstone + chunk delete + audit row, atomic).
+4. **Inspect the bucket** (operator view, never the app's runtime credential):
+   `docker exec agentflow-garage /garage bucket list` / `bucket info agentflow` — the lifecycle objects land under `documents/<tenantId>/<documentId>`.
+5. **Tear down** when done: `docker compose ... --profile core down` (add `-v` only on a clean stack you want to drop).
+
+The output of step 3 is the honest answer to "does it work end to end": the six outage tests, the upload tests and the committer tests all green against the real pinned images — no mock, no shortcut. If a step fails, stop: a red suite means the guide is not reproducing, not that the scenario is "optional".
+
+## 11. References and boundaries
 
 - [`object-storage.md`](../architecture/object-storage.md) — the provider-neutral contract (the spec).
 - [`ADR-024`](../adr/ADR-024-object-storage.md) — consistency/security/lifecycle policy (the authority
