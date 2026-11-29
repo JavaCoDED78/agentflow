@@ -792,6 +792,81 @@ public class AgentFlowProperties {
     private int cleanupSweepBatchSize = 16;
 
     /**
+     * Whether the orphan-sweep ({@code S10-02F}) runs in this process. {@code false} by default so
+     * the skeleton (and the API role) does not reconcile document-originals objects; the {@code
+     * ingestion-worker} role enables it, so the bounded reconciliation of orphan uploads lives only
+     * where a live worker can complete it. Enabled explicitly, not "everywhere by default"
+     * (apps/agentflow-app AGENTS.md). Bound from {@code agentflow.worker.orphan-sweep-enabled}.
+     */
+    private boolean orphanSweepEnabled = false;
+
+    /**
+     * Orphan-sweep poll cadence, in milliseconds ({@code S10-02F}). Drives the {@code @Scheduled}
+     * reconciliation scan of the document-originals prefix. At least 1; a value below 1 fails
+     * startup. Bound from {@code agentflow.worker.orphan-sweep-fixed-rate-ms}.
+     */
+    @Min(value = 1, message = "agentflow.worker.orphan-sweep-fixed-rate-ms must be at least 1")
+    private long orphanSweepFixedRateMs = 60_000L;
+
+    /**
+     * Grace period, in milliseconds ({@code S10-02F}): an object younger than this is never deleted
+     * by the orphan-sweep, so an in-flight upload (object written, row not yet committed) is always
+     * preserved. At least 1; a value below 1 fails startup. Default 1 hour. Bound from {@code
+     * agentflow.worker.orphan-sweep-grace-period-ms}.
+     */
+    @Min(value = 1, message = "agentflow.worker.orphan-sweep-grace-period-ms must be at least 1")
+    private long orphanSweepGracePeriodMs = 3_600_000L;
+
+    /**
+     * Whether the orphan-sweep deletes objects ({@code false} = live) or only reports them ({@code
+     * true} = dry-run, the safe default). In the dry-run pass no object is deleted and no audit row
+     * is written — the operator flips this to {@code false} deliberately, after reviewing a bounded
+     * pass. Bound from {@code agentflow.worker.orphan-sweep-dry-run}.
+     */
+    private boolean orphanSweepDryRun = true;
+
+    /**
+     * Maximum number of objects the orphan-sweep examines in one pass ({@code S10-02F}). Bounded so
+     * a single pass owns a limited window rather than scanning the whole bucket at once. Default
+     * 32; a value below 1 fails startup. Bound from {@code
+     * agentflow.worker.orphan-sweep-max-objects-per-pass}.
+     */
+    @Min(
+        value = 1,
+        message = "agentflow.worker.orphan-sweep-max-objects-per-pass must be at least 1")
+    private int orphanSweepMaxObjectsPerPass = 32;
+
+    /**
+     * List page size for the orphan-sweep object-side scan ({@code S10-02F}) — the storage
+     * contract's bound is 1–100, so this knob is bounded the same way. Default 50. Bound from
+     * {@code agentflow.worker.orphan-sweep-list-page-size}.
+     */
+    @Min(value = 1, message = "agentflow.worker.orphan-sweep-list-page-size must be at least 1")
+    @Max(value = 100, message = "agentflow.worker.orphan-sweep-list-page-size must be at most 100")
+    private int orphanSweepListPageSize = 50;
+
+    /**
+     * Maximum number of documents-bearing tenants the orphan-sweep row-side scan covers in one pass
+     * ({@code S10-02F}). Bounded so one pass owns a limited tenant window. Default 4; a value below
+     * 1 fails startup. Bound from {@code agentflow.worker.orphan-sweep-max-tenants-per-pass}.
+     */
+    @Min(
+        value = 1,
+        message = "agentflow.worker.orphan-sweep-max-tenants-per-pass must be at least 1")
+    private int orphanSweepMaxTenantsPerPass = 4;
+
+    /**
+     * Maximum number of rows the orphan-sweep row-side scan reads per tenant in one pass ({@code
+     * S10-02F}) — the bound for the stale-{@code FAILED} read and the most-recent-rows read.
+     * Default 16; a value below 1 fails startup. Bound from {@code
+     * agentflow.worker.orphan-sweep-max-rows-per-tenant}.
+     */
+    @Min(
+        value = 1,
+        message = "agentflow.worker.orphan-sweep-max-rows-per-tenant must be at least 1")
+    private int orphanSweepMaxRowsPerTenant = 16;
+
+    /**
      * Whether the worker poll loop (S07-13, the graceful-shutdown lifecycle) drives the {@link
      * WorkflowWorker} in this process. {@code true} by default for the {@code workflow-worker}
      * role; the {@code api} role and the skeleton leave it {@code false} so no loop runs without a
@@ -1142,6 +1217,123 @@ public class AgentFlowProperties {
      */
     public void setCleanupSweepBatchSize(int cleanupSweepBatchSize) {
       this.cleanupSweepBatchSize = cleanupSweepBatchSize;
+    }
+
+    /**
+     * @return whether the orphan-sweep (S10-02F) runs in this process (default {@code false},
+     *     enabled by the {@code ingestion-worker} role)
+     */
+    public boolean isOrphanSweepEnabled() {
+      return orphanSweepEnabled;
+    }
+
+    /**
+     * @param orphanSweepEnabled whether the orphan-sweep runs in this process (default {@code
+     *     false})
+     */
+    public void setOrphanSweepEnabled(boolean orphanSweepEnabled) {
+      this.orphanSweepEnabled = orphanSweepEnabled;
+    }
+
+    /**
+     * @return the orphan-sweep poll cadence in milliseconds (default {@code 60000})
+     */
+    public long getOrphanSweepFixedRateMs() {
+      return orphanSweepFixedRateMs;
+    }
+
+    /**
+     * @param orphanSweepFixedRateMs the orphan-sweep poll cadence in milliseconds (at least 1)
+     */
+    public void setOrphanSweepFixedRateMs(long orphanSweepFixedRateMs) {
+      this.orphanSweepFixedRateMs = orphanSweepFixedRateMs;
+    }
+
+    /**
+     * @return the orphan-sweep grace period in milliseconds (default {@code 3600000}, one hour)
+     */
+    public long getOrphanSweepGracePeriodMs() {
+      return orphanSweepGracePeriodMs;
+    }
+
+    /**
+     * @param orphanSweepGracePeriodMs the grace period in milliseconds (at least 1)
+     */
+    public void setOrphanSweepGracePeriodMs(long orphanSweepGracePeriodMs) {
+      this.orphanSweepGracePeriodMs = orphanSweepGracePeriodMs;
+    }
+
+    /**
+     * @return whether the orphan-sweep is in dry-run (report-only) mode (default {@code true})
+     */
+    public boolean isOrphanSweepDryRun() {
+      return orphanSweepDryRun;
+    }
+
+    /**
+     * @param orphanSweepDryRun whether the orphan-sweep reports without deleting (default {@code
+     *     true})
+     */
+    public void setOrphanSweepDryRun(boolean orphanSweepDryRun) {
+      this.orphanSweepDryRun = orphanSweepDryRun;
+    }
+
+    /**
+     * @return the maximum number of objects the orphan-sweep examines per pass (default {@code 32})
+     */
+    public int getOrphanSweepMaxObjectsPerPass() {
+      return orphanSweepMaxObjectsPerPass;
+    }
+
+    /**
+     * @param orphanSweepMaxObjectsPerPass the per-pass object-side bound (at least 1)
+     */
+    public void setOrphanSweepMaxObjectsPerPass(int orphanSweepMaxObjectsPerPass) {
+      this.orphanSweepMaxObjectsPerPass = orphanSweepMaxObjectsPerPass;
+    }
+
+    /**
+     * @return the orphan-sweep list page size (default {@code 50}, bounds 1–100)
+     */
+    public int getOrphanSweepListPageSize() {
+      return orphanSweepListPageSize;
+    }
+
+    /**
+     * @param orphanSweepListPageSize the list page size (1–100)
+     */
+    public void setOrphanSweepListPageSize(int orphanSweepListPageSize) {
+      this.orphanSweepListPageSize = orphanSweepListPageSize;
+    }
+
+    /**
+     * @return the maximum number of tenants the orphan-sweep row-side scan covers per pass (default
+     *     {@code 4})
+     */
+    public int getOrphanSweepMaxTenantsPerPass() {
+      return orphanSweepMaxTenantsPerPass;
+    }
+
+    /**
+     * @param orphanSweepMaxTenantsPerPass the per-pass row-side tenant window (at least 1)
+     */
+    public void setOrphanSweepMaxTenantsPerPass(int orphanSweepMaxTenantsPerPass) {
+      this.orphanSweepMaxTenantsPerPass = orphanSweepMaxTenantsPerPass;
+    }
+
+    /**
+     * @return the maximum number of rows the orphan-sweep row-side scan reads per tenant per pass
+     *     (default {@code 16})
+     */
+    public int getOrphanSweepMaxRowsPerTenant() {
+      return orphanSweepMaxRowsPerTenant;
+    }
+
+    /**
+     * @param orphanSweepMaxRowsPerTenant the per-tenant row-side bound (at least 1)
+     */
+    public void setOrphanSweepMaxRowsPerTenant(int orphanSweepMaxRowsPerTenant) {
+      this.orphanSweepMaxRowsPerTenant = orphanSweepMaxRowsPerTenant;
     }
 
     /**

@@ -4,6 +4,8 @@ import com.example.agentflow.knowledgebase.domain.DocumentUploadStatus;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -428,6 +430,130 @@ public class DocumentRepository {
         pendingCleanupRowMapper,
         limit);
   }
+
+  /**
+   * The bounded tenant-discovery read the orphan-sweep ({@code S10-02F}) runs to find the
+   * documents-bearing tenants it is allowed to scan: {@code SELECT DISTINCT tenant_id} ordered by
+   * the tenant's most recent activity (oldest activity first), capped by {@code limit} so one pass
+   * owns a bounded tenant window instead of scanning every tenant. The {@code ORDER BY
+   * MAX(updated_at) ASC NULLS FIRST} is a rotation, not a ranking: over successive passes the
+   * most-active tenants sink to the end, so no tenant is scanned forever while others are never
+   * scanned.
+   *
+   * <p>Note the tenant set is <b>not</b> exhaustive by design — orphan objects whose tenant holds
+   * no rows at all are discovered by the object-side list scan inside the service, never by this
+   * read (the documents table has no row to enumerate).
+   *
+   * @param limit the maximum number of tenants to return (a bounded page, never unbounded)
+   * @return the tenants, never {@code null}; empty when no document row exists
+   */
+  public List<UUID> findDistinctTenantIds(int limit) {
+    if (limit <= 0) {
+      throw new IllegalArgumentException("limit must be positive");
+    }
+    return jdbc.query(
+        "SELECT tenant_id FROM "
+            + TABLE
+            + " GROUP BY tenant_id ORDER BY MAX(updated_at) ASC NULLS FIRST, tenant_id ASC LIMIT ?",
+        (rs, rowNum) -> rs.getObject("tenant_id", UUID.class),
+        limit);
+  }
+
+  /**
+   * The bounded batch status read the orphan-sweep makes per object batch: the {@code (tenant_id,
+   * id)} pair predicate is part of the query itself (invariant 1) — a forged id yields no row, so
+   * an object whose key smuggles another tenant's document is indistinguishable from a missing one.
+   * The result is keyed by {@code id}; the sweep matches every listed object to its current state
+   * in one query.
+   *
+   * @param tenantId the owning tenant
+   * @param documentIds the ids to look up (never empty, never null)
+   * @return the {@code (id, status)} projections, never {@code null}; an id with no tenant-owned
+   *     row is simply absent
+   */
+  public List<StatusRow> findStatusesByTenantAndIds(UUID tenantId, List<UUID> documentIds) {
+    if (tenantId == null) {
+      throw new IllegalArgumentException("tenantId must not be null");
+    }
+    if (documentIds == null || documentIds.isEmpty()) {
+      throw new IllegalArgumentException("documentIds must not be null or empty");
+    }
+    String placeholders = documentIds.stream().map(id -> "?").collect(Collectors.joining(", "));
+    String sql =
+        "SELECT id, status FROM " + TABLE + " WHERE tenant_id = ? AND id IN (" + placeholders + ")";
+    List<Object> args = new ArrayList<>(documentIds.size() + 1);
+    args.add(tenantId);
+    args.addAll(documentIds);
+    return jdbc.query(sql, statusRowMapper, args.toArray());
+  }
+
+  /**
+   * The bounded stale-{@code FAILED} scan the orphan-sweep runs on the row side ({@code S10-02F}):
+   * tenant-owned rows in the {@code FAILED} state whose {@code updated_at} is older than the {@code
+   * cutoff}, oldest first. The sweep reports these records for the operator; it never deletes
+   * anything for them — the {@code FAILED} row is the retention/retry edge (the object is
+   * preserved, see {@code document-lifecycle.md} transition 9).
+   *
+   * @param tenantId the owning tenant (from the stored row / the bounded tenant window)
+   * @param cutoff the {@code updated_at} threshold — rows at or after this instant are not stale
+   * @param limit the maximum number of rows to return (a bounded page)
+   * @return the stale {@code FAILED} rows, never {@code null}; empty when none are stale
+   */
+  public List<OrphanSweepRow> findStaleFailedRows(UUID tenantId, Instant cutoff, int limit) {
+    if (limit <= 0) {
+      throw new IllegalArgumentException("limit must be positive");
+    }
+    return jdbc.query(
+        "SELECT id, tenant_id, object_key, status, updated_at FROM "
+            + TABLE
+            + " WHERE tenant_id = ? AND status = 'FAILED' AND updated_at < ?::timestamptz "
+            + "ORDER BY updated_at ASC LIMIT ?",
+        orphanSweepRowMapper,
+        tenantId,
+        java.sql.Timestamp.from(cutoff),
+        limit);
+  }
+
+  /**
+   * The bounded most-recent-rows scan the orphan-sweep runs on the row side to detect dangling rows
+   * (a row whose object is absent from storage). Ordered by {@code updated_at DESC} (the most
+   * recent activity first), capped by {@code limit} — the same pattern as the other bounded reads.
+   * The {@code (tenant_id, id)} scope is enforced by the query predicate (invariant 1).
+   *
+   * @param tenantId the owning tenant
+   * @param limit the maximum number of rows to return (a bounded page)
+   * @return the most recent rows, never {@code null}; empty when the tenant holds no rows
+   */
+  public List<OrphanSweepRow> findMostRecentRows(UUID tenantId, int limit) {
+    if (limit <= 0) {
+      throw new IllegalArgumentException("limit must be positive");
+    }
+    return jdbc.query(
+        "SELECT id, tenant_id, object_key, status, updated_at FROM "
+            + TABLE
+            + " WHERE tenant_id = ? ORDER BY updated_at DESC NULLS LAST, id DESC LIMIT ?",
+        orphanSweepRowMapper,
+        tenantId,
+        limit);
+  }
+
+  /** Maps a {@code documents} row to the minimal {@link StatusRow} projection the sweep reads. */
+  private final RowMapper<StatusRow> statusRowMapper =
+      (rs, rowNum) ->
+          new StatusRow(
+              rs.getObject("id", UUID.class), DocumentUploadStatus.valueOf(rs.getString("status")));
+
+  /** Maps a {@code documents} row to the {@link OrphanSweepRow} projection the sweep reads. */
+  private final RowMapper<OrphanSweepRow> orphanSweepRowMapper =
+      (rs, rowNum) ->
+          new OrphanSweepRow(
+              rs.getObject("tenant_id", UUID.class),
+              rs.getObject("id", UUID.class),
+              rs.getString("object_key"),
+              DocumentUploadStatus.valueOf(rs.getString("status")),
+              rs.getTimestamp("updated_at") == null
+                  ? null
+                  : rs.getTimestamp("updated_at").toInstant());
 
   /** Maps a {@code documents} row in {@code DELETE_REQUESTED} to the sweep projection. */
   private final RowMapper<PendingDeleteCleanupRow> pendingCleanupRowMapper =

@@ -164,6 +164,9 @@ public final class TelemetryCatalogue {
               "agentflow.knowledgebase.document-cleanup.completed",
               MetricType.COUNTER,
               "deletions"),
+          // the S10-02F orphan-sweep counter — one increment per object the sweep deleted
+          // (the DocumentOrphanSweepScheduler pass), never a tenant/document label
+          metric("agentflow.knowledgebase.orphan-sweep.deleted", MetricType.COUNTER, "objects"),
           metric("agentflow.knowledgebase.retrieval.hybrid", MetricType.COUNTER, "calls"),
           metric("agentflow.knowledgebase.retrieval.half-results", MetricType.COUNTER, "results"),
           metric("agentflow.knowledgebase.retrieval.duration", MetricType.TIMER, "seconds"),

@@ -296,9 +296,19 @@ never contain credentials, document text, prompts or object content.
     a non-zero exit and a manual recovery note, and is re-runnable at any time — plus the
     bucket-existence/configuration pre-check in `GarageS3AdapterIT` (`awaitBucket()` +
     `verifyBucketPrivacy()`, website access off before any test runs).
-  - `S10-02F` — the orphan cleanup / reconciliation sweep (`list` over
-    tenant-scoped prefixes + `head` + a diff against the metadata rows,
-    operator-visible output, never blind deletion).
+  - `S10-02F` (landed) — the orphan cleanup / reconciliation sweep:
+    `DocumentOrphanReconciliationService` reconciles the document-originals
+    prefix in bounded windows — `list` (bounded pages) + `head` + a diff
+    against the metadata rows — and deletes an object only when it is a safe
+    orphan (no tenant-scoped row, or a `DELETED` row whose object was never
+    actually removed) after the grace period; every object is classified into
+    a bounded verdict set (`DELETED` / `DRY_RUN_WOULD_DELETE` / `PRESERVED_ACTIVE_UPLOAD` /
+    `PRESERVED_RETAINED` / `PRESERVED_IN_FLIGHT_RETRY` / `REPORTED_*`, never a blanket
+    delete) and the row-side scan reports stale `FAILED` records and dangling
+    rows for the operator — never a blind deletion. The `DocumentOrphanSweepScheduler`
+    runs it on a cadence (default off — enabled by the `ingestion-worker` role), dry-run
+    by default (`agentflow.worker.orphan-sweep-dry-run=true`), with the deletion-completed
+    metric `agentflow.knowledgebase.orphan-sweep.deleted` (no tenant/document label).
   - `S10-02` — `knowledgebase`'s upload path implements rule 2 (object → verify →
     metadata row + outbox in one transaction) and rule 7 (checksum re-verify on
     read).

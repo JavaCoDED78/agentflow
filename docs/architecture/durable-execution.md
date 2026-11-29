@@ -300,7 +300,8 @@ in the worker does so today.
 
 **Artifact cleanup rules.** A stray checkpoint object is **never** deleted by hand to "fix" a drift:
 the row is authoritative for ownership; an orphan object is reconciled by the operator-visible
-orphan sweep (`S10-02F`, not yet built — `garage-s3.md` §9), which reports and lets an operator
+orphan sweep (`S10-02F`, landed for the document-originals prefix — `garage-s3.md` §9; the
+checkpoint-prefix variant is not yet a shipped path), which reports and lets an operator
 decide; and a row whose object is gone is reported honestly (a `get`/`head` miss), never silently
 accepted. A checkpoint whose stored reference cannot be decoded, or whose bytes do not re-check
 (truncated or hash-mismatched), is a failure, never a reusable checkpoint.
