@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import com.example.agentflow.knowledgebase.domain.DocumentContentType;
 import com.example.agentflow.knowledgebase.persistence.DocumentRepository;
+import com.example.agentflow.knowledgebase.persistence.KnowledgeBaseRepository;
 import com.example.agentflow.messaging.application.OutboxService;
 import com.example.agentflow.messaging.domain.OutboxEvent;
 import com.example.agentflow.messaging.persistence.OutboxEventRepository;
@@ -139,7 +140,12 @@ class DocumentServiceIT {
   private DocumentService realService(ObjectStoragePort port) {
     DocumentObjectStorageService storageService = new DocumentObjectStorageService(port);
     return new DocumentService(
-        documentRepository, new OutboxService(outboxRepository), null, storageService, committer);
+        documentRepository,
+        new OutboxService(outboxRepository),
+        null,
+        storageService,
+        committer,
+        new KnowledgeBaseRepository(jdbc));
   }
 
   /**

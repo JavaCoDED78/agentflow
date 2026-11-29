@@ -15,6 +15,7 @@ import com.example.agentflow.knowledgebase.domain.DocumentContentType;
 import com.example.agentflow.knowledgebase.domain.DocumentUploadStatus;
 import com.example.agentflow.knowledgebase.persistence.DocumentLookupRow;
 import com.example.agentflow.knowledgebase.persistence.DocumentRepository;
+import com.example.agentflow.knowledgebase.persistence.KnowledgeBaseRepository;
 import com.example.agentflow.messaging.application.OutboxService;
 import com.example.agentflow.messaging.domain.OutboxEvent;
 import com.example.agentflow.storage.ObjectReference;
@@ -72,19 +73,26 @@ class DocumentServiceTest {
   @Mock private DocumentTransitionService documentTransitionService;
   @Mock private DocumentObjectStorageService documentObjectStorageService;
   @Mock private DocumentUploadCommitter documentUploadCommitter;
+  @Mock private KnowledgeBaseRepository knowledgeBaseRepository;
 
   private DocumentService service;
   private ValidatedUpload validated;
 
   @BeforeEach
   void setUp() {
+    // The parent-knowledge-base ownership guard is on the happy path by default; per-test
+    // overrides replace the lenient stub for the guard's own cases.
+    org.mockito.Mockito.lenient()
+        .when(knowledgeBaseRepository.existsByTenantAndId(any(UUID.class), any(UUID.class)))
+        .thenReturn(true);
     service =
         new DocumentService(
             documentRepository,
             outboxService,
             documentTransitionService,
             documentObjectStorageService,
-            documentUploadCommitter);
+            documentUploadCommitter,
+            knowledgeBaseRepository);
     validated =
         new ValidatedUpload(
             "report.pdf",
@@ -311,7 +319,8 @@ class DocumentServiceTest {
             outboxService,
             documentTransitionService,
             documentObjectStorageService,
-            documentUploadCommitter);
+            documentUploadCommitter,
+            null);
 
     ResponseStatusException ex =
         assertThrows(
@@ -323,6 +332,54 @@ class DocumentServiceTest {
         .storeOriginal(any(), any(), anyInt(), any(), any(), anyLong(), any());
     verify(documentUploadCommitter, never())
         .commit(any(), any(), any(), any(), any(), any(), anyLong(), any(), any(), any());
+  }
+
+  /**
+   * A parent knowledge base that does not exist for this tenant is refused with a single {@code
+   * 404}, before anything is read, stored or committed — a missing or cross-tenant collection is
+   * indistinguishable (invariant 1).
+   */
+  @Test
+  void upload_refuses_an_unknown_or_cross_tenant_knowledge_base_with_404() {
+    org.mockito.Mockito.when(
+            knowledgeBaseRepository.existsByTenantAndId(eq(TENANT), eq(KNOWLEDGE_BASE)))
+        .thenReturn(false);
+
+    ResponseStatusException ex =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> service.upload(TENANT, KNOWLEDGE_BASE, validated, payload(), null));
+
+    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    verify(documentObjectStorageService, never())
+        .storeOriginal(any(), any(), anyInt(), any(), any(), anyLong(), any());
+    verify(documentUploadCommitter, never())
+        .commit(any(), any(), any(), any(), any(), any(), anyLong(), any(), any(), any());
+  }
+
+  /**
+   * A null knowledge-base repository (the S01-02 skeleton, no database) makes the upload
+   * unavailable with {@code 503} before anything is stored or committed.
+   */
+  @Test
+  void upload_fails_loudly_without_a_knowledge_base_repository() {
+    DocumentService noKb =
+        new DocumentService(
+            documentRepository,
+            outboxService,
+            documentTransitionService,
+            documentObjectStorageService,
+            documentUploadCommitter,
+            null);
+
+    ResponseStatusException ex =
+        assertThrows(
+            ResponseStatusException.class,
+            () -> noKb.upload(TENANT, KNOWLEDGE_BASE, validated, payload(), null));
+
+    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+    verify(documentObjectStorageService, never())
+        .storeOriginal(any(), any(), anyInt(), any(), any(), anyLong(), any());
   }
 
   /**
@@ -547,7 +604,8 @@ class DocumentServiceTest {
             outboxService,
             null,
             documentObjectStorageService,
-            documentUploadCommitter);
+            documentUploadCommitter,
+            knowledgeBaseRepository);
     UUID documentId = UUID.fromString("11111111-1111-1111-1111-111111111111");
 
     ResponseStatusException ex =

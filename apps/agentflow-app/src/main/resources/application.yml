@@ -11,6 +11,18 @@
 spring:
   application:
     name: agentflow-app
+  # Document-upload HTTP limits (S10-03). `max-file-size` and `max-request-size` are a hard ceiling
+  # deliberately FAR ABOVE the application bound (agentflow.upload.max-bytes, 10 MiB) so that the
+  # application-level DocumentUploadValidator — not the servlet multipart parser — is the authoritative
+  # rejection for an oversized payload (the validator throws DocumentUploadValidationException, which
+  # is mapped to a 400). A request that exceeds the hard ceiling is refused by the controller's
+  # MaxUploadSizeExceededException handler as a 400, never a 500. The stream is spooled to the
+  # temporary files directory (never in memory), so the ceiling bounds the parse, not the heap.
+  servlet:
+    multipart:
+      enabled: true
+      max-file-size: 100MB
+      max-request-size: 100MB
   # Schema migrations (S03-01): apply on an explicit step only
   # (./gradlew flywayMigrate locally, a controlled Helm Job in Kubernetes),
   # never on application startup. The service must be able to boot before the

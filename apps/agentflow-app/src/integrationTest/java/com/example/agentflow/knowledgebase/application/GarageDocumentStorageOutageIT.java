@@ -10,6 +10,7 @@ import com.example.agentflow.knowledgebase.domain.DocumentObjectKey;
 import com.example.agentflow.knowledgebase.domain.DocumentUploadStatus;
 import com.example.agentflow.knowledgebase.persistence.DocumentChunkRepository;
 import com.example.agentflow.knowledgebase.persistence.DocumentRepository;
+import com.example.agentflow.knowledgebase.persistence.KnowledgeBaseRepository;
 import com.example.agentflow.messaging.application.OutboxService;
 import com.example.agentflow.messaging.persistence.OutboxEventRepository;
 import com.example.agentflow.storage.ObjectStorageErrorCode;
@@ -559,7 +560,8 @@ class GarageDocumentStorageOutageIT {
               new OutboxService(outbox),
               null,
               stallStorage,
-              new DocumentUploadCommitter(documents, new OutboxService(outbox)));
+              new DocumentUploadCommitter(documents, new OutboxService(outbox)),
+              new KnowledgeBaseRepository(jdbc));
       byte[] distinctBytes = distinctPayload;
       ObjectStorageException uploadFailure =
           assertThrows(
@@ -836,7 +838,13 @@ class GarageDocumentStorageOutageIT {
     OutboxService outboxService = new OutboxService(outbox);
     DocumentUploadCommitter uploadCommitter = new DocumentUploadCommitter(documents, outboxService);
     DocumentService upload =
-        new DocumentService(documents, outboxService, null, storage, uploadCommitter);
+        new DocumentService(
+            documents,
+            outboxService,
+            null,
+            storage,
+            uploadCommitter,
+            new KnowledgeBaseRepository(jdbc));
     DocumentTransitionService transitions = new DocumentTransitionService(documents);
     AuditService auditService = new AuditService(audit);
     DocumentDeleteCommitter deleteCommitter =

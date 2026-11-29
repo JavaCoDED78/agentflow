@@ -39,6 +39,27 @@ public class KnowledgeBaseRepository {
   }
 
   /**
+   * Whether a knowledge base exists for the given tenant (invariant 1). The tenant predicate is
+   * part of the query itself: another tenant's id is indistinguishable from a missing one, so a
+   * forged or cross-tenant id answers {@code false} exactly like a genuinely absent row. The upload
+   * boundary uses this to refuse an upload into a collection the caller does not own — an absent or
+   * cross-tenant collection is a {@code 404}, never a silent write into another tenant's scope.
+   *
+   * @param tenantId the owning tenant (from the verified security context)
+   * @param knowledgeBaseId the knowledge base id
+   * @return {@code true} when a tenant-owned row exists for this id
+   */
+  public boolean existsByTenantAndId(UUID tenantId, UUID knowledgeBaseId) {
+    List<?> rows =
+        jdbc.queryForList(
+            "SELECT 1 FROM " + TABLE + " WHERE tenant_id = ? AND id = ?",
+            Integer.class,
+            tenantId,
+            knowledgeBaseId);
+    return !rows.isEmpty();
+  }
+
+  /**
    * Read the embedding model pinned on one tenant-owned knowledge base (S10-05). The tenant
    * predicate is part of the query itself (invariant 1); a forged or cross-tenant id yields {@link
    * Optional#empty()}.
