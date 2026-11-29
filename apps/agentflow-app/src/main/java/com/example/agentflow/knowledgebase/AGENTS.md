@@ -171,6 +171,25 @@ originals prefix — the objects the lifecycle never reaches. It composes the up
   `orphan-sweep-*` knobs (enabled / fixed-rate-ms / grace-period-ms / dry-run / max-objects-per-pass
   / list-page-size / max-tenants-per-pass / max-rows-per-tenant), validated at startup.
 
+## Garage outage / recovery / tenant isolation (`S10-02G`)
+
+`knowledgebase` owns the outage/recovery/tenant-isolation proof for the document-storage contract —
+the real stop/restart/stall-server integration suite over the exact services above (`DocumentService`,
+`ObjectStorageDocumentPayloadStore`, `DocumentDeleteService`) plus the repositories — against the real
+`dxflrs/garage:v2.4.1` and `pgvector/pgvector:0.8.6-pg18` images:
+
+- [`GarageDocumentStorageOutageIT`](../../../../../../integrationTest/java/com/example/agentflow/knowledgebase/application/GarageDocumentStorageOutageIT.java)
+  is the S10-02G suite: an outage during upload leaves nothing durable and the retry completes exactly
+  once; an outage during the read never produces an `INDEXED` document without its original; an outage
+  during the delete leaves a retryable `DELETE_REQUESTED` row and the bounded sweep completes it after
+  recovery; the same document id under two tenants stays isolated (the forged object key is refused
+  before any port call); a checksum mismatch is detected at store time and at read time; a network
+  timeout during upload/download/delete is a transient fault, never a terminal failure.
+
+The one production change the suite pinned: the streaming `put` is issued through a single-attempt
+client (`putS3Client`, `maxAttempts=1`) — the caller's non-re-readable stream cannot be re-sent by
+the SDK — never the shared bounded-retry client; `StorageClientConfiguration` wires both singletons.
+
 ## Vector retrieval (`S10-14`)
 
 `knowledgebase` owns the tenant/ACL-filtered vector search the glossary "Retrieval" names:

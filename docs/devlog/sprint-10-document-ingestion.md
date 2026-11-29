@@ -583,7 +583,7 @@ The S10-02 deliverable above landed the storage configuration and the object-key
 
 **Verification.** Against the live `core` stack (`docker compose --file infra/compose/docker-compose.yml --profile core up -d`): `bash scripts/garage-provision-bucket.sh` (idempotent no-op on the existing bucket), `--bucket test-provision-bucket-<n>` (creates a fresh bucket, verifies, exits 0; re-run is a no-op), a public bucket (website access enabled via the CLI, then the script → non-zero exit with the recovery note; the bucket was then deleted again), a missing container (`--container definitely-not-a-container` → non-zero exit with the recovery note). `GarageS3AdapterIT` re-run after the change: `tests="33" skipped="0" failures="0" errors="0"` (fresh XML). `./gradlew :apps:agentflow-app:check --rerun-tasks` — BUILD SUCCESSFUL, 8/8 tasks executed; `git diff --check` clean.
 
-**Not changed.** No production code, schema, contract, migration or metric changed; the app reaches objects only through its runtime credential over the S3 API (ADR-024 rule 5) — the script is operator-driven and never enters the app process. The remaining S10-02 sub-tasks (S10-02G and later: the Garage-outage/tenant-isolation proof and so on) are untouched and still pending; the bucket-provisioning half (S10-02A), the document-originals upload service (`S10-02B`), the upload orchestration (`S10-02C`), the read path (`S10-02D`), the delete path (`S10-02E`) and the orphan sweep (`S10-02F`) are landed — see the follow-up sections above.
+**Not changed.** No production code, schema, contract, migration or metric changed; the app reaches objects only through its runtime credential over the S3 API (ADR-024 rule 5) — the script is operator-driven and never enters the app process. The remaining S10-02 sub-tasks (S10-02H and later: the document-lifecycle guide and so on) are untouched and still pending; the bucket-provisioning half (S10-02A), the document-originals upload service (`S10-02B`), the upload orchestration (`S10-02C`), the read path (`S10-02D`), the delete path (`S10-02E`) and the orphan sweep (`S10-02F`) are landed — see the follow-up sections above.
 
 #### follow-up — S10-02B: document-originals upload service (`DocumentObjectStorageService`)
 
@@ -610,7 +610,7 @@ The `S10-02B` service landed the storage-half of the upload path (a stream → s
 
 **Verification.** `./gradlew :apps:agentflow-app:test --tests '*DocumentServiceTest' --tests '*DocumentObjectStorageServiceTest' --tests '*DocumentUploadCommitterTest' --rerun-tasks` — 17/23/7 tests, XML-verified, all green (store-before-commit order, row + event in one commit exactly once each, duplicate absorb, cross-tenant fresh upload, storage-failure propagation, missing-port `503` wrap, commit-failure compensation + rethrow, compensation-delete-failure rethrow, async `UPLOADED` return, no `QUEUED` transition, `retryFailed` re-enqueue). `./gradlew :apps:agentflow-app:integrationTest --tests '*DocumentServiceIT' --rerun-tasks` — 5/5 green against real PostgreSQL (`pgvector/pgvector:0.8.6-pg18`, migrations applied, real repositories + real `OutboxService`): the happy path commits the row + the event with exact values (tenant-scoped, one row each), a commit-failure rollback probe (a pre-inserted outbox row colliding with the event id) proves no row and no event survive, the duplicate absorb creates no row/event/object, a cross-tenant identical payload is a fresh upload, and a storage failure leaves no state and propagates the error. `git diff --check` clean.
 
-**Not changed.** No schema, migration, contract, new module edge or invariant changed — the `knowledgebase → messaging` edge already existed (`S10-06`, `ADR-015`) and `DocumentUploadCommitter` lives in the same module (no new public type crosses the module boundary); the planned `UPLOAD_PENDING` state stays planned (`S10-02C` never persisted it — see the `ADR-024` note above), and the `DELETE_REQUESTED` / `DELETED` states have since landed with `S10-02E` (see the follow-up section below). The Garage outage / tenant-isolation proof (`S10-02G`) is untouched and still pending (the ingestion-worker read path (`S10-02D`), the delete path (`S10-02E`) and the orphan sweep (`S10-02F`) have since landed — see the follow-up sections below). Related changelog entry: **Upload orchestration and the atomic commit (S10-02C)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased → Added).
+**Not changed.** No schema, migration, contract, new module edge or invariant changed — the `knowledgebase → messaging` edge already existed (`S10-06`, `ADR-015`) and `DocumentUploadCommitter` lives in the same module (no new public type crosses the module boundary); the planned `UPLOAD_PENDING` state stays planned (`S10-02C` never persisted it — see the `ADR-024` note above), and the `DELETE_REQUESTED` / `DELETED` states have since landed with `S10-02E` (see the follow-up section below). The ingestion-worker read path (`S10-02D`), the delete path (`S10-02E`), the orphan sweep (`S10-02F`) and the Garage outage / tenant-isolation proof (`S10-02G`) have since landed — see the follow-up sections below. Related changelog entry: **Upload orchestration and the atomic commit (S10-02C)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased → Added).
 
 #### follow-up — S10-02D: safe document read for the ingestion worker (`ObjectStorageDocumentPayloadStore`)
 
@@ -645,7 +645,7 @@ The **`S10-02E`** sub-task is now on disk:
 
 **Verification.** `./gradlew :apps:agentflow-app:test --tests '*DocumentDeleteServiceTest' --tests '*DocumentDeleteCommitterTest' --tests '*DocumentCleanupSchedulerTest' --tests '*DocumentRepositoryTest' --rerun-tasks` — 14 + 5 + 4 + 5 new tests, XML-verified, all green (happy path, the lease drain, the already-`DELETED` no-op, the lost-request and lost-commit races, the retryable-failure state never becoming a terminal `DELETED`, the terminal-failure propagation, the 404 masking, the sweep bounds/oldest-first/no-item-stops-the-batch, the committer's atomic commit and the lost-race no-op, the scheduler counter and the swallowed pass). `./gradlew :apps:agentflow-app:integrationTest --tests '*DocumentDeleteCommitterIT' --rerun-tasks` — 4/4 green against real PostgreSQL (`pgvector/pgvector:0.8.6-pg18`, migrations applied, real repositories + real `AuditRepository`): the atomic tombstone + chunk delete + audit row, the lost race never writes anything, the sweep read returns only pending rows oldest-first with the row tenant, and the bounded limit. `git diff --check` clean.
 
-**Not changed.** The Garage outage / tenant-isolation proof (`S10-02G`) is untouched and still pending (the orphan sweep, `S10-02F`, has since landed — see the follow-up section below). The `knowledgebase → audit` edge is new (`ADR-025`, arrow 24) — the deletion audit row is written through the public `AuditService` port the same way the DLQ/approval audits are. Related changelog entry: **Tenant-scoped document deletion with automatic cleanup (S10-02E)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased → Added).
+**Not changed.** The orphan sweep (`S10-02F`) and the Garage outage / tenant-isolation proof (`S10-02G`) have since landed — see the follow-up sections below. The `knowledgebase → audit` edge is new (`ADR-025`, arrow 24) — the deletion audit row is written through the public `AuditService` port the same way the DLQ/approval audits are. Related changelog entry: **Tenant-scoped document deletion with automatic cleanup (S10-02E)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased → Added).
 
 #### follow-up — S10-02F: orphan object reconciliation (`DocumentOrphanReconciliationService`)
 
@@ -660,7 +660,85 @@ The `S10-02E` deletion path leaves the document's terminal `DELETED` state hones
 
 **Verification.** `./gradlew :apps:agentflow-app:test --tests '*DocumentOrphanReconciliationServiceTest' --tests '*DocumentOrphanSweepSchedulerTest' --tests '*DocumentRepositoryTest' --rerun-tasks` — 19 + 4 + 7 new tests, XML-verified, all green (dry-run vs live, the grace protection, the retained/in-flight/terminal guards, the unparseable/cross-tenant/failure reports, the audit-failure honesty, the row-side findings, the tenant scoping, the sweep bounds and the counter). `./gradlew :apps:agentflow-app:integrationTest --tests '*DocumentRepositoryIT' --rerun-tasks` — 11/11 against real PostgreSQL (`pgvector/pgvector:0.8.6-pg18`, migrations applied): the bounded tenant discovery, the tenant-scoped status read, the stale-`FAILED` window (time-scoped and tenant-scoped, never a foreign tenant), and the bounded most-recent-rows read. `./gradlew :apps:agentflow-app:compileJava` clean; `git diff --check` clean.
 
-**Not changed.** The Garage-outage / tenant-isolation proof (`S10-02G`) is untouched and still pending. The `knowledgebase → storage` edge is unchanged (`S10-02B`, `ADR-014`); the `knowledgebase → audit` edge is unchanged (`ADR-025`, arrow 24, the deletion audit — the orphan sweep reuses the same port and the same actor). The checkpoint-prefix orphan variant is **not** built — the sweep covers the document-originals prefix (`documents/<tenantId>/<documentId>`) only; the checkpoint-side reconciliation remains report-only until a checkpoint sweep exists. Related changelog entry: **Orphan object reconciliation (S10-02F)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased → Added).
+**Not changed.** The Garage-outage / tenant-isolation proof (`S10-02G`) has since landed — see the follow-up section below. The `knowledgebase → storage` edge is unchanged (`S10-02B`, `ADR-014`); the `knowledgebase → audit` edge is unchanged (`ADR-025`, arrow 24, the deletion audit — the orphan sweep reuses the same port and the same actor). The checkpoint-prefix orphan variant is **not** built — the sweep covers the document-originals prefix (`documents/<tenantId>/<documentId>`) only; the checkpoint-side reconciliation remains report-only until a checkpoint sweep exists. Related changelog entry: **Orphan object reconciliation (S10-02F)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased → Added).
+
+#### follow-up — S10-02G: Garage outage / recovery / tenant-isolation proof
+
+The `S10-02A`…`S10-02F` blocks prove the document-storage contract's happy paths and the idempotent
+edges; none of them answers the plan's failure question — what happens when **Garage itself is down**
+or **a network call is slow** during upload, download and delete, and what happens when two tenants
+race the same document id. That is the **`S10-02G`** sub-task: a real outage/recovery/timeout/tenant-isolation
+proof against the pinned images, never a mock.
+
+The suite is [`GarageDocumentStorageOutageIT`](../../apps/agentflow-app/src/integrationTest/java/com/example/agentflow/knowledgebase/application/GarageDocumentStorageOutageIT.java)
+— 6 tests, the same `dxflrs/garage:v2.4.1` + `pgvector/pgvector:0.8.6-pg18` pin the other integration
+suites use:
+
+- **Outage during the upload leaves nothing durable; the retry after recovery completes exactly once.**
+  The Garage is stopped, the upload fails with a retryable fault, and nothing is committed (no row,
+  no event, no object). The Garage is brought back and the same upload commits exactly once — one
+  row, one event, one object, and the object carries the declared `checksum-sha256` metadata. The
+  idempotent re-upload is a no-op: no new row, event or object.
+- **Outage during the read never produces an `INDEXED` document without its original.** The upload is
+  committed and the document is claimed for indexing; the Garage is stopped; the read fails retryably
+  and the document is still `PROCESSING` — never `INDEXED`. After the restart the read verifies
+  against the trusted row and the document completes indexing, with the verified bytes equal to the
+  payload.
+- **Outage during the delete leaves the row retryable; the bounded sweep completes it after recovery.**
+  The upload commits; the Garage is stopped; the delete fails with `RETRYABLE_FAILURE` and the row
+  stays `DELETE_REQUESTED` (with no audit row). After the restart the sweep drives the row to `DELETED`
+  exactly once — one audit row, the object gone, and the repeated delete is the idempotent
+  `ALREADY_ABSENT`.
+- **The same document id under two tenants is isolated; a forged key is refused before any read.**
+  Tenant A owns a document with id D under key `documents/<tenantA>/<D>`; tenant B has an object under
+  the same id D under key `documents/<tenantB>/<D>`. The pair is indistinguishable — tenant B holds
+  no row with that id, so a fetch is refused (no port call); tenant A reads its own payload. The
+  forged-key variant: tenant B's own row (a different id) carries `object_key` pointing at tenant A's
+  object — the read is refused fail-closed (`PAYLOAD_KEY_MISMATCH`) before any port call.
+- **A checksum mismatch is detected explicitly at store time and at read time.** Store time: the adapter
+  rejects a declared `checksum-sha256` that contradicts the streamed bytes (`INVALID_REQUEST`) —
+  nothing is committed. Read time: the bytes on disk are tampered (the stored metadata still carries
+  the original digest) — the read fails with `PAYLOAD_CHECKSUM_MISMATCH`, the summary never carries the
+  digest or the key, and the trusted row keeps the declared digest.
+- **Network timeouts during upload/download/delete are transient, never terminal.** A stall-server
+  (a local socket that accepts and never answers) plays the transport role: the upload fails transiently
+  (no new row), the read fails transiently, the delete fails transiently (`RETRYABLE_FAILURE`, the row
+  still `DELETE_REQUESTED`) — and after the stall the sweep completes the row exactly once.
+
+**One production change — the streaming-put client.** The suite pinned a real wire-level defect: the
+shared bounded-retry client is not honest for the streaming `put`. The caller's non-re-readable
+`InputStream` cannot be re-sent by the SDK, so the SDK's retry loop over the streaming put would
+re-send an empty body and report a terminal failure for a transient condition. The adapter now issues
+the streaming `put` through a **single-attempt client** (`putS3Client`, `maxAttempts=1`) — the bounded
+retry belongs to the caller (the document upload path owns the bounded backoff with a fresh stream).
+`StorageClientConfiguration` now wires two singletons: the shared client (every non-streaming
+operation, bounded by `max-retry-attempts`) and the single-attempt put client (the streaming put only).
+`StorageAdapterConfiguration` wires both into the adapter. The `StorageCredentialsSecurityTest` source
+scan now asserts the full contract surface across both clients (`s3Client.<method>(` /
+`putClient().<method>(`).
+
+**Why.** `ADR-024` rules 2/8 and the object-storage contract make the failure modes the **defining**
+properties of the document-storage contract — an outage must never produce a committed row with no
+object behind it, never a `INDEXED` document with no reachable original, and never a false `DELETED`.
+The integration suite is the only honest place to prove them: a unit test cannot stop a real Garage or
+make a socket refuse to answer. The `GarageDocumentStorageOutageIT` suite exercises the real
+upload/read/delete services against a real bucket and a real PostgreSQL, so every verdict — retryable
+vs terminal, `DELETE_REQUESTED` vs `DELETED`, the duplicate absorb, the forged-key refusal, the
+checksum mismatch — is proven on the wire, not on a mock.
+
+**Verification.** `./gradlew :apps:agentflow-app:integrationTest --tests '*GarageDocumentStorageOutageIT' --rerun-tasks` — 6/6 XML-verified, all green (21.9s). `./gradlew :apps:agentflow-app:integrationTest --tests '*GarageS3AdapterIT' --rerun-tasks` — 33/33 green. `./gradlew :apps:agentflow-app:test --tests 'StorageClientConfigurationTest' --tests 'StorageAdapterConfigurationTest' --tests 'StorageCredentialsSecurityTest' --tests '*GarageS3AdapterTest' --tests '*GarageS3AdapterMetricsTest' --tests 'StoragePropertiesTest' --tests 'StorageHealthIndicatorTest' --rerun-tasks` — all green (8 + 5 + 8 + 75 + 15 + 8 + 5). `./gradlew :apps:agentflow-app:check --rerun-tasks` — BUILD SUCCESSFUL (exit 0, 8/8 tasks). `git diff --check` clean.
+
+**Not changed.** The S10-02H guide is only minimally updated — the `docs/storage/garage-s3.md` intro and
+retry paragraph now state the two-client wiring and the single-attempt put exception; the full lifecycle
+guide (`docs/storage/garage-s3.md` / `docs/rag/pipeline.md`) remains `S10-02H`'s task. The
+checkpoint-prefix outage variant is not built — the suite covers the document-originals prefix only.
+The `StorageAdapterConfiguration` injection is parameter-name-based (`s3Client` / `putS3Client`), so the
+two `S3Client` beans inject unambiguously. The Garage restart mechanism uses testcontainers 2.x's
+stop + re-create shape (`stop()` removes the container) with a bind-mounted data dir so the objects and
+the auto-bootstrapped bucket survive the restart — the honest container-restart-against-a-persistent-volume
+shape, never an ephemeral container-local directory. Related changelog entry: **Garage outage /
+recovery / tenant-isolation proof (S10-02G)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased →
+Added).
 
 ## S10-03 — Document upload validation (accept/bound layer).
 

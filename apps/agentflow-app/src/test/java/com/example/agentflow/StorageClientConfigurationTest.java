@@ -98,14 +98,26 @@ class StorageClientConfigurationTest {
         .run(
             context -> {
               assertThat(context.getStartupFailure()).isNull();
-              S3Client first = context.getBean(S3Client.class);
-              S3Client second = context.getBean(S3Client.class);
+              S3Client first = context.getBean("s3Client", S3Client.class);
+              S3Client second = context.getBean("s3Client", S3Client.class);
               assertThat(first).as("the S3 client must be created").isNotNull();
               assertThat(second)
                   .as("the client must be a singleton, never per request")
                   .isSameAs(first);
               assertThat(first.toString())
                   .as("the client toString must never echo the canary credential")
+                  .doesNotContain(canary);
+              // The single-attempt streaming-put client is a separate singleton — the streaming put
+              // must never reuse the shared bounded-retry client (S10-02G).
+              S3Client putClient = context.getBean("putS3Client", S3Client.class);
+              assertThat(putClient)
+                  .as("the streaming put has its own singleton client")
+                  .isNotNull();
+              assertThat(putClient)
+                  .as("the streaming put client must never be the shared client")
+                  .isNotSameAs(first);
+              assertThat(putClient.toString())
+                  .as("the put client toString must never echo the canary credential")
                   .doesNotContain(canary);
             });
   }

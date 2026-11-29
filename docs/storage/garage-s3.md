@@ -9,7 +9,8 @@
 > a plan.
 
 This guide is about the **opt-in** storage path: the typed `agentflow.storage.*` configuration, the
-singleton `S3Client`, the `GarageS3Adapter` and the bounded observability wiring. The contract
+two singleton `S3Client` beans (the shared client for every non-streaming operation and the single-
+attempt streaming-put client), the `GarageS3Adapter` and the bounded observability wiring. The contract
 itself is [`object-storage.md`](../architecture/object-storage.md); the consistency/security/lifecycle
 policy is [`ADR-024`](../adr/ADR-024-object-storage.md). This guide links to both instead of
 re-stating them — anything not here is in one of those two documents.
@@ -267,6 +268,11 @@ and content-free; the contract boundary is message-safe.
   `maxAttempts = agentflow.storage.max-retry-attempts + 1` (default `3` → at most 4 attempts), bounded
   connect/socket timeouts from the typed config. The adapter issues one request per operation, never
   sleeps and never swallows a failure. A caller may add its own bounded backoff on top.
+- **The streaming `put` is the one exception** (`S10-02G`): the caller's non-re-readable `InputStream`
+  cannot be re-sent by the SDK, so the streaming put is issued through a **single-attempt client**
+  (`putS3Client`, `maxAttempts=1`) — the bounded retry belongs to the caller (the document upload path
+  owns the bounded backoff with a fresh stream). The shared client stays for every non-streaming
+  operation, which the SDK retries safely.
 - **The provider's request/correlation id** (`x-amzn-request-id`), when supplied, is preserved as
   `ObjectStorageException.requestId()` — a safe correlation value for tracing a failure back to the
   provider request. It is never fabricated and never a secret; callers read it via `requestId()`.
