@@ -78,7 +78,7 @@ public class DocumentChunkRepository {
           + "FROM "
           + TABLE
           + " c JOIN documents d ON d.id = c.document_id "
-          + "WHERE c.tenant_id = ? AND d.knowledge_base_id = ? AND c.embedding IS NOT NULL "
+          + "WHERE c.tenant_id = ? AND d.knowledge_base_id = ? AND c.embedding IS NOT NULL AND d.status NOT IN ('DELETE_REQUESTED', 'DELETED') "
           + "ORDER BY c.embedding <=> ?::vector "
           + "LIMIT ?";
 
@@ -98,7 +98,7 @@ public class DocumentChunkRepository {
           + "FROM "
           + TABLE
           + " c JOIN documents d ON d.id = c.document_id "
-          + "WHERE c.tenant_id = ? AND d.knowledge_base_id = ? "
+          + "WHERE c.tenant_id = ? AND d.knowledge_base_id = ? AND d.status NOT IN ('DELETE_REQUESTED', 'DELETED') "
           + "AND c.search_vector @@ plainto_tsquery('english', ?)"
           + ") "
           + "SELECT id, tenant_id, document_id, filename, pipeline_version, chunk_index, page_from, page_to, "
@@ -187,7 +187,10 @@ public class DocumentChunkRepository {
    * cross-tenant lookup of any other resource does. Rows whose {@code embedding} is {@code NULL} (a
    * chunk created by ingestion that indexing has not vectorised yet, or whose embedding failed) are
    * excluded: a {@code NULL} distance would order unpredictably and map to a bogus {@code 0.0}, so
-   * an unindexed chunk can never surface as a false "closest" hit.
+   * an unindexed chunk can never surface as a false "closest" hit. A document in {@code
+   * DELETE_REQUESTED} or {@code DELETED} is excluded as well ({@code S10-02E}): a requested or
+   * completed deletion never yields its chunks — the deletion is the authority over what remains
+   * retrievable, so an in-flight delete cannot leak a half-deleted document.
    *
    * <p>The cosine distance to {@code query} orders the rows and is also selected as the plain
    * {@code float8} {@code distance} column, so the caller receives the score without reading the
@@ -243,11 +246,13 @@ public class DocumentChunkRepository {
    * <p>The keyword is tokenised with {@code plainto_tsquery('english', ?)} (not {@code
    * to_tsquery}), so an untrusted search string is read as natural language and can never throw on
    * a malformed operator: an odd or hostile keyword is simply a no-match, never an error (invariant
-   * 7 — the caller / model is never an authority over query construction). The relevance is {@code
-   * ts_rank(search_vector, ...)}; the lexical half (S10-15) returns it as {@code rank} for {@link
-   * DocumentChunkRow}; {@link RetrievalService#lexicalSearch} maps it to the candidate score. The
-   * {@code search_vector} is the generated {@code tsvector} the {@code S10-15} migration built over
-   * {@code content}, so the index recomputes when {@code content} changes.
+   * 7 — the caller / model is never an authority over query construction). A document in {@code
+   * DELETE_REQUESTED} or {@code DELETED} is excluded as well ({@code S10-02E}): a requested or
+   * completed deletion never yields its chunks. The relevance is {@code ts_rank(search_vector,
+   * ...)}; the lexical half (S10-15) returns it as {@code rank} for {@link DocumentChunkRow};
+   * {@link RetrievalService#lexicalSearch} maps it to the candidate score. The {@code
+   * search_vector} is the generated {@code tsvector} the {@code S10-15} migration built over {@code
+   * content}, so the index recomputes when {@code content} changes.
    *
    * @param tenantId the owning tenant (from the verified security context)
    * @param knowledgeBaseId the knowledge base to search (a cross-tenant id yields an empty list —
@@ -420,6 +425,31 @@ public class DocumentChunkRepository {
     bindString(ps, 9, contentHash);
     bindVector(ps, 10, embedding);
     bindString(ps, 11, createdBy);
+  }
+
+  /**
+   * Delete every {@code document_chunks} row of a tenant-owned document ({@code S10-02E}).
+   *
+   * <p>The tenant predicate is part of the query itself (invariant 1): a cross-tenant or missing
+   * document affects zero rows and is a no-op — the caller re-reads the trusted row first, so this
+   * is the last-mile cleanup, not an authorization check. The delete is idempotent by construction
+   * (a missing chunk is not an error) and runs inside the same transaction as the tombstone and the
+   * audit record, so a retry after a partial failure re-cleans cleanly. Deleting the rows leaves no
+   * orphaned vector to retrieve after the document is marked deleted.
+   *
+   * @param tenantId the owning tenant (never null)
+   * @param documentId the document id (never null)
+   * @return the number of chunk rows deleted (zero is a valid, idempotent outcome)
+   */
+  public int deleteByDocument(UUID tenantId, UUID documentId) {
+    if (tenantId == null) {
+      throw new IllegalArgumentException("tenantId must not be null");
+    }
+    if (documentId == null) {
+      throw new IllegalArgumentException("documentId must not be null");
+    }
+    return jdbc.update(
+        "DELETE FROM " + TABLE + " WHERE tenant_id = ? AND document_id = ?", tenantId, documentId);
   }
 
   /**

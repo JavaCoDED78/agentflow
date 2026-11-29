@@ -1,14 +1,14 @@
 # Document Lifecycle — AgentFlow
 
 > **Status:** Accepted
-> **Owner:** `knowledgebase` — the `documents.status` state machine and its single transition service. The `ingestion` worker leases the document and publishes `document.indexed`; the `knowledgebase` `DocumentService` drives the upload (row commit + outbox enqueue, `UPLOADED`) and the (planned) delete command (`… → DELETE_REQUESTED`).
+> **Owner:** `knowledgebase` — the `documents.status` state machine and its single transition service. The `ingestion` worker leases the document and publishes `document.indexed`; the `knowledgebase` `DocumentService` drives the upload (row commit + outbox enqueue, `UPLOADED`) and the delete command (`… → DELETE_REQUESTED → DELETED`, `S10-02E`).
 > **Task:** `S10-01`
 > **Upstream reference:** `AGENTFLOW_ARCHITECTURE_AND_PLAN.md` (Sprint 10, `S10-01`) ·
 > `docs/domain-glossary.md` §7 (canonical document lifecycle: `UPLOADED → QUEUED → PROCESSING → INDEXED`, with `FAILED`, `DELETE_REQUESTED`, `DELETED` and the planned `UPLOAD_PENDING`) ·
 > `docs/architecture/module-map.md` (`knowledgebase` owns the `documents` table; `ingestion` indexes into it, driven through `messaging` events) ·
 > `docs/architecture/events/README.md` (the `ingestion-requested` / `indexed` topics, partition key `tenantId:documentId`) ·
 > `docs/architecture/error-taxonomy.md` (transient vs. permanent) and `docs/architecture/durable-execution.md` (lease / fencing).
-> **Purpose:** the document-level state machine of `knowledgebase` — the set of `documents.status` values, which of them are terminal, the transitions between them, and the event or command that triggers each one with its guard condition. This is `S10-01`'s deliverable (the lifecycle diagram). The downstream code tasks implement it: the Java enum + transition service in `knowledgebase` (owned by `knowledgebase`, the document-layer mirror of the run transition service of `S05-11`) and the upload / ingestion / (planned) delete API.
+> **Purpose:** the document-level state machine of `knowledgebase` — the set of `documents.status` values, which of them are terminal, the transitions between them, and the event or command that triggers each one with its guard condition. This is `S10-01`'s deliverable (the lifecycle diagram). The downstream code tasks implement it: the Java enum + transition service in `knowledgebase` (owned by `knowledgebase`, the document-layer mirror of the run transition service of `S05-11`) and the upload / ingestion / delete API.
 
 ---
 
@@ -30,8 +30,8 @@ A document is an uploaded object plus its metadata (`docs/domain-glossary.md` §
 | `PROCESSING` | No | persisted | An ingestion worker holds the lease and is extracting → chunking → embedding → indexing. |
 | `INDEXED` | **Yes** | persisted | Every chunk is indexed (pgvector + FTS). The document is ready for tenant-scoped search. |
 | `FAILED` | Partial — one outgoing edge (manual retry, `FAILED → QUEUED`); no worker edge | persisted | Processing failed permanently, or a retryable failure exhausted its bounded retry budget. |
-| `DELETE_REQUESTED` | No | planned (`S10-02E`) | Deletion was requested; the document is drained (its lease is released) before the object and its chunks are physically removed. |
-| `DELETED` | **Yes** | planned (`S10-02E`) | The object was removed from object storage and its chunks deleted from PostgreSQL. |
+| `DELETE_REQUESTED` | No | persisted (`S10-02E`) | Deletion was requested; the document is drained (its lease is released) before the object and its chunks are physically removed. A transient object-delete failure leaves the document in this retryable state — the terminal `DELETED` is never recorded without a successful object delete. |
+| `DELETED` | **Yes** | persisted (`S10-02E`) | The object was removed from object storage and its chunks deleted from PostgreSQL. |
 
 Terminal states: `INDEXED` and `DELETED` are **absorbing** — the transition table has no outgoing edge from them. `FAILED` is absorbing for *automatic* processing (no worker-driven transition fires out of it), but it has exactly one outgoing edge: the explicit, manual retry command (`FAILED → QUEUED`, `S10-19`), plus the planned delete edge. A second command-driven transition on a document in `INDEXED` or `DELETED` is a domain error — the same guarantee the run state machine gives its terminal states.
 
@@ -46,13 +46,13 @@ stateDiagram-v2
     PROCESSING --> INDEXED: document.indexed (ingestion complete)
     PROCESSING --> QUEUED: retry (transient, budget not exhausted)
     PROCESSING --> FAILED: retry exhausted / permanent failure
-    UPLOADED --> DELETE_REQUESTED: delete (S10-02E, planned)
-    QUEUED --> DELETE_REQUESTED: delete (S10-02E, planned)
-    PROCESSING --> DELETE_REQUESTED: delete (lease released — S10-02E, planned)
-    INDEXED --> DELETE_REQUESTED: delete (S10-02E, planned)
-    FAILED --> DELETE_REQUESTED: delete (S10-02E, planned)
+    UPLOADED --> DELETE_REQUESTED: delete (S10-02E, landed)
+    QUEUED --> DELETE_REQUESTED: delete (S10-02E, landed)
+    PROCESSING --> DELETE_REQUESTED: delete (lease released — S10-02E, landed)
+    INDEXED --> DELETE_REQUESTED: delete (S10-02E, landed)
+    FAILED --> DELETE_REQUESTED: delete (S10-02E, landed)
     FAILED --> QUEUED: manual retry (S10-19)
-    DELETE_REQUESTED --> DELETED: object + chunks removed (S10-02E, planned)
+    DELETE_REQUESTED --> DELETED: object + chunks removed (S10-02E, landed)
     INDEXED --> [*]
     FAILED --> [*]
     DELETED --> [*]
@@ -75,8 +75,8 @@ Each transition below names the triggering **event/command** and the **condition
 | 5 | `PROCESSING` | `QUEUED` | retry — the worker releases the lease on a transient failure | The failure is a retryable transient class and the retry count is below the document retry policy's `maxAttempts`; the lease is released. At-least-once redelivery: a duplicate `ingestion-requested` is deduplicated (inbox, same transaction as the business change) and never re-drives the document (S10-13 idempotency keyed by `tenant_id + sha256 + pipeline_version`). |
 | 6 | `PROCESSING` | `FAILED` | retry exhausted / permanent failure | A permanent failure (unsupported MIME, corrupt/encrypted PDF beyond partial success, embedding-dimensionality mismatch — the `S10-08` error code), or a transient failure with `retry_count >= maxAttempts`. Permanent classes go straight to `FAILED` (invariant 12 / error taxonomy). |
 | 7 | `FAILED` | `QUEUED` | manual retry command (`retryFailed`, `S10-19`) | The caller (a human or a runbook) holds the permission for this tenant-scoped document; the document exists and is tenant-owned and is in the `FAILED` state (a cross-tenant or non-`FAILED` target is indistinguishable / a `400`). The release and the re-enqueued `ingestion-requested` event commit in one transaction. |
-| 8 | `UPLOADED` / `QUEUED` / `PROCESSING` / `INDEXED` / `FAILED` *(planned)* | `DELETE_REQUESTED` | `delete` (command; `DELETE /api/v1/documents/{documentId}`) | **planned** (`S10-02E`): the caller holds the permission for this tenant-scoped document; another tenant's document and a missing one are indistinguishable (`403`/`404`). From `PROCESSING` the lease is released cooperatively and any in-flight indexing is abandoned without overwriting a completed result (like the run cancellation that preserves completed steps). |
-| 9 | `DELETE_REQUESTED` *(planned)* | `DELETED` | object + chunks removed | **planned** (`S10-02E`): the object is deleted from object storage first (idempotent delete — `ALREADY_ABSENT` is a success, see [`ADR-024`](../adr/ADR-024-object-storage.md)) and its `document_chunks` rows removed (tenant-scoped); the `documents` row is removed (or tombstoned) only after the object delete succeeds. `DELETED` is absorbing. |
+| 8 | `UPLOADED` / `QUEUED` / `PROCESSING` / `INDEXED` / `FAILED` | `DELETE_REQUESTED` | `delete` (command; the deletion path — `DocumentDeleteService`, `S10-02E`) | **landed** (`S10-02E`): the caller holds the permission for this tenant-scoped document; another tenant's document and a missing one are indistinguishable (`404`). From `PROCESSING` the lease is released cooperatively (`transitions.requestDeletion` — the guarded conditional `UPDATE` re-checks the status and releases no lease in the table: the stale worker write affects zero rows) and any in-flight indexing is abandoned without overwriting a completed result (like the run cancellation that preserves completed steps). |
+| 9 | `DELETE_REQUESTED` | `DELETED` | object + chunks removed | **landed** (`S10-02E`): the object is deleted from object storage first (idempotent delete — `ALREADY_ABSENT` is a success, see [`ADR-024`](../adr/ADR-024-object-storage.md)); on a transient failure the document stays in `DELETE_REQUESTED` (the retryable cleanup state) and the automatic cleanup sweep re-drives it — the terminal `DELETED` is never recorded without a successful object delete. The chunks are removed (tenant-scoped) and the `documents.status` flips to `DELETED` in the **same** transaction as the `DELETE` audit row (`DocumentDeleteCommitter`, `ADR-025`). `DELETED` is absorbing. |
 
 Note on transition 3: the upload API commits the row as `UPLOADED` and enqueues the `ingestion-requested` outbox event in one transaction — the row stays `UPLOADED` until a worker claims it (`UPLOADED → PROCESSING`). `QUEUED` is persisted only by the two retry/release edges (rows 5 and 7); it is never assigned by the upload itself.
 
@@ -93,7 +93,7 @@ Note on transition 3: the upload API commits the row as `UPLOADED` and enqueues 
 - **State changes through one service.** Every document transition is applied by `knowledgebase`'s single transition service — a conditional update (`UPDATE documents SET status = :new, version = version + 1, lease_owner = :leaseOwner, lease_until = :leaseUntil WHERE id = :id AND tenant_id = :tenantId AND status = :expected`) whose zero-row outcome is a `409 Conflict` (optimistic lock / stale owner) plus one append-only record, in the same transaction (`ADR-002`…`ADR-004`). A controller or Kafka listener never sets the status directly (`S05-11`).
 - **Each transition is a durable, observable fact.** A transition appends an append-only audit record (the `audit` module) and is visible on `GET /api/v1/documents/{documentId}` and its history, so a document's status can be replayed (the run-equivalent of the `workflow_events` replay, `S05-09`). `tenantId` and the document id appear only in traces/logs, never in metric labels (invariant 9).
 - **Lease and fencing govern the working transitions.** Only the current lease owner may move a document out of `QUEUED`/`PROCESSING` (`lease_epoch` check on every write, `durable-execution.md`). A stale worker's `PROCESSING → INDEXED` / `PROCESSING → FAILED` is fenced.
-- **The worker and the transition owner are separate.** The `ingestion` worker leases the document, indexes it, and publishes `document.indexed` — it never writes `documents.status`. `knowledgebase` consumes `document.indexed` (deduplicated via its inbox) and applies `PROCESSING → INDEXED`. The upload (row commit + outbox enqueue, `UPLOADED`) and the (planned) delete command (`… → DELETE_REQUESTED`) are also `knowledgebase` `DocumentService` operations, so the status machine has exactly one writer per event (`knowledgebase`).
+- **The worker and the transition owner are separate.** The `ingestion` worker leases the document, indexes it, and publishes `document.indexed` — it never writes `documents.status`. `knowledgebase` consumes `document.indexed` (deduplicated via its inbox) and applies `PROCESSING → INDEXED`. The upload (row commit + outbox enqueue, `UPLOADED`) and the delete command (`… → DELETE_REQUESTED`, then `DELETE_REQUESTED → DELETED`) are also `knowledgebase` `DocumentService` operations, so the status machine has exactly one writer per event (`knowledgebase`).
 - **Idempotent indexed event.** A redelivered `document.indexed` is deduplicated; a second one is a no-op on an already-`INDEXED` document (the terminal state is absorbing).
 - **Retry and classification** follow the error taxonomy (invariant 12): only transient classes route through `PROCESSING → QUEUED`; permanent classes go straight to `FAILED`. The document parsing error codes (`S10-08`) live in `ingestion` — `CORRUPT`, `ENCRYPTED` (S10-07) and the wall-clock `TIMEOUT` (S14-10, the bounded parser's classification of an extraction that exceeds `agentflow.ingestion.max-extraction-seconds`) are all permanent classes that route straight to `FAILED`.
 
@@ -103,4 +103,4 @@ Note on transition 3: the upload API commits the row as `UPLOADED` and enqueues 
 - **Step states** — the analogous step-level state machine is documented in [`step-state-machine.md`](step-state-machine.md).
 - **Events catalog** — the `ingestion-requested` / `indexed` topics that drive the `QUEUED` / `INDEXED` transitions are in [`events/README.md`](events/README.md).
 - **Durable execution** — lease, heartbeat and fencing are in [`durable-execution.md`](durable-execution.md).
-- **The downstream code** — the Java enum and transition service (`knowledgebase.domain` / `knowledgebase.application`, DB-free, unit tested), the upload orchestration (`knowledgebase.application.DocumentService` + `DocumentUploadCommitter`, `S10-02C`; the `web` controller is a follow-up, S10-06) and the ingestion worker (`ingestion.worker`, S10-13) are implemented; the delete command and the `DELETE_REQUESTED → DELETED` moves are planned (`S10-02E`). This document is the design they implement.
+- **The downstream code** — the Java enum and transition service (`knowledgebase.domain` / `knowledgebase.application`, DB-free, unit tested), the upload orchestration (`knowledgebase.application.DocumentService` + `DocumentUploadCommitter`, `S10-02C`; the `web` controller is a follow-up, S10-06), the ingestion worker (`ingestion.worker`, S10-13) and the delete path (`knowledgebase.application.DocumentDeleteService` + `DocumentDeleteCommitter` + `DocumentCleanupScheduler`, `S10-02E`) are implemented. This document is the design they implement.

@@ -82,6 +82,7 @@ flowchart LR
     wfexc -->|13| messaging
     wfexc -->|20| audit
     messaging -->|21| audit
+    kb -->|24| audit
     kb -->|22| storage
     wfexc -->|23| storage
     feedback["execution SPI<br/>StepHandler port (defined in wfexc)"]
@@ -132,7 +133,7 @@ allowed `module -> module` edges are the numbered arrows above and the table in
 | `workflowdefinition` | versioned workflow graph, DSL/graph validation, activation | `agentcatalog` |
 | `workflowexecution` | run/step state machine, lease + fencing, recovery, idempotency keys, approvals, `StepHandler` port | `common` (error taxonomy, fingerprint, redaction), `workflowdefinition`, messaging (outbox/inbox), `audit` (approval decisions, arrow 20), `storage` (public contract — large-payload checkpoints, arrow 23) |
 | `toolexecution` | typed tool registry (in-memory `ToolRegistry`; register at startup, deduplicate on `name`/`version`, no dynamic registration), permission/budget check, timeout, JSON Schema-validated results | `agentcatalog`, `audit`, `workflowexecution` (SPI) |
-| `knowledgebase` | document metadata, access policy, tenant/ACL-filtered chunk search, citations | `ai` (embedding port: chunk embedding `S10-12`, query embedding `S10-14`), `messaging` (outbox, `S10-06`), `storage` (public contract — upload/read object bytes; the document-originals upload service `DocumentObjectStorageService` (`S10-02B`) and the streaming verified payload read `ObjectStorageDocumentPayloadStore` (`S10-02D`) live here over the contract) |
+| `knowledgebase` | document metadata, access policy, tenant/ACL-filtered chunk search, citations | `ai` (embedding port: chunk embedding `S10-12`, query embedding `S10-14`), `messaging` (outbox, `S10-06`), `storage` (public contract — upload/read object bytes; the document-originals upload service `DocumentObjectStorageService` (`S10-02B`) and the streaming verified payload read `ObjectStorageDocumentPayloadStore` (`S10-02D`) live here over the contract), `audit` (the document deletion audit, arrow 24 — `S10-02E`) |
 | `ingestion` | extract → chunk → embed → index, retry, ingestion idempotency | `knowledgebase`, messaging, `ai` (embedding port, arrow 19); object bytes via `knowledgebase`'s `DocumentPayloadStore` (`S10-02D` `ObjectStorageDocumentPayloadStore` — trusted-row read, streaming, size+checksum verified, key cross-checked) — never `storage` directly |
 | `storage` | provider-neutral `ObjectStoragePort` contract (object references/metadata, checksums) — in code at `S07-06B` — and the Garage adapter that implements it (`S07-06C` put + `S07-06D` get + `S07-06E` head/list/delete landed; `S07-06F` unified error policy landed — one `mapFailure` mapper for every operation, retryable/permanent classification, request/correlation id preservation; `S07-06G` access policy landed — least-privilege runtime credentials, no administrative operations at the runtime credential, public access not configurable, tenant authorization stays in the consumer; `S07-06H` the §9-equivalent integration suite landed — `GarageS3AdapterIT` runs the full contract scenario set against the real pinned Garage fixture, with a best-effort sweep of every `it/` prefix after the run; `S07-06I` the health/metrics wiring landed — `GarageS3Adapter` registers the bounded `agentflow.storage.operation.*` metrics (operation/result labels, never a tenant/key/filename) and `StorageHealthIndicator` probes the Garage endpoint with a bounded single-key list request on a non-critical health group (never part of readiness/liveness) + `S10-02A` — the idempotent bucket-provisioning script `scripts/garage-provision-bucket.sh` (create-or-verify, website-access refusal, admin path only) and the `GarageS3AdapterIT` bucket-existence/privacy pre-check (`awaitBucket()` + `verifyBucketPrivacy()`)); owns the physical objects in Garage · contract [`object-storage.md`](./object-storage.md) (`S02-19`) · consistency/security/lifecycle policy [ADR-024](../adr/ADR-024-object-storage.md) (`S02-20`) — both consumers (`knowledgebase`, `workflowexecution`) use the contract, never the adapter | `AWS SDK for Java v2` (external), Garage S3 API (external); **no app-module dependencies** — no imports from another module, ever |
 | `ai` | model provider adapter, Planner, validation gate, executor, finalizer | `toolexecution` (tool port), `workflowexecution` (SPI), model provider |
@@ -292,8 +293,8 @@ with `S07-06C`/`S07-06D`, the remaining operations with `S07-06E`, the suite wit
 The numbered arrows in the diagram are the **only** allowed compile-time `module -> module`
 edges, as tabulated below. They follow the plan's §4.2 "outgoing dependencies"
 column and the glossary's ownership, plus the ADR-recorded later edges (18, `ADR-015`;
-19, `ADR-016`; 20, `ADR-018`), the storage ownership edges (22, 23 — `S02-18`) and the
-`S12-11` DLQ audit edge (21, `ADR-022`). Everything else is a runtime dependency of
+19, `ADR-016`; 20, `ADR-018`), the storage ownership edges (22, 23 — `S02-18`), the
+`S12-11` DLQ audit edge (21, `ADR-022`) and the `S10-02E` document-deletion audit edge (24, `ADR-025`). Everything else is a runtime dependency of
 a single package (Keycloak, PostgreSQL, Kafka, Redis, object storage, the
 model provider) and is **not** a module edge.
 
@@ -318,6 +319,7 @@ model provider) and is **not** a module edge.
 | 21 | `messaging -> audit` | the DLQ inspection audit is written through the public `AuditService` port — a `READ` on the operator `DLQ` resource (S12-11; ADR-022) |
 | 22 | `knowledgebase -> storage` | the document object is stored/read/deleted through the public storage contract — the metadata row stays in PostgreSQL (`S02-18`) |
 | 23 | `workflowexecution -> storage` | large-payload checkpoint outputs are externalized through the public storage contract (`S07-07`; `S02-18`) |
+| 24 | `knowledgebase -> audit` | the document deletion (`DELETE` action) is written to the append-only audit trail through the public `AuditService` port, in the same transaction as the terminal `DELETED` transition, the chunk delete and the tombstone (`S10-02E`; `ADR-025`) |
 | 14–16 | `toolexecution -> workflowexecution`, `ai -> workflowexecution`, `knowledgebase -> workflowexecution` | **the execution SPI**: these packages implement the `StepHandler` port that `workflowexecution` owns (open decision §4) |
 | 17 | `workflowexecution -> toolexecution/ai/knowledgebase` | **runtime only**, via the SPI (never a compile edge) |
 

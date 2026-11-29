@@ -335,6 +335,110 @@ public class DocumentRepository {
   }
 
   /**
+   * Request a deletion: move a document out of any of the given states into {@code
+   * DELETE_REQUESTED} ({@code S10-02E}, {@code document-lifecycle.md} transition 8 / {@code
+   * ADR-024} rule 3). The guard is the single-writer fence: exactly one caller can move the row out
+   * of a claimable state, so a concurrent duplicate delete is a no-op. The optimistic {@code
+   * version} is bumped like every working transition. The allowed from-states are bound as enum
+   * names (never caller-typed SQL).
+   *
+   * <p>A document already in {@code DELETE_REQUESTED} or {@code DELETED} is not claimable — the
+   * caller treats the no-op as the idempotent repeated-delete case.
+   *
+   * @param tenantId the owning tenant
+   * @param documentId the document id
+   * @param fromStates the states the request may move out of (never empty); the states {@code
+   *     DELETE_REQUESTED} and {@code DELETED} are never claimable
+   * @return {@code true} when this call claimed the document (exactly one row transitioned)
+   */
+  public boolean requestDeletion(
+      UUID tenantId, UUID documentId, Set<DocumentUploadStatus> fromStates) {
+    if (fromStates == null || fromStates.isEmpty()) {
+      throw new IllegalArgumentException("fromStates must not be empty");
+    }
+    if (fromStates.contains(DocumentUploadStatus.DELETE_REQUESTED)
+        || fromStates.contains(DocumentUploadStatus.DELETED)) {
+      throw new IllegalArgumentException("fromStates must not include the deletion states");
+    }
+    String placeholders = fromStates.stream().map(s -> "?").collect(Collectors.joining(", "));
+    List<String> stateNames = fromStates.stream().map(Enum::name).collect(Collectors.toList());
+    Object[] args = new Object[2 + stateNames.size()];
+    args[0] = tenantId;
+    args[1] = documentId;
+    for (int i = 0; i < stateNames.size(); i++) {
+      args[2 + i] = stateNames.get(i);
+    }
+    int updated =
+        jdbc.update(
+            "UPDATE "
+                + TABLE
+                + " SET status = 'DELETE_REQUESTED', version = version + 1, updated_at = now() "
+                + "WHERE tenant_id = ? AND id = ? AND status IN ("
+                + placeholders
+                + ")",
+            args);
+    return updated > 0;
+  }
+
+  /**
+   * Complete a deletion ({@code DELETE_REQUESTED -> DELETED}, the terminal edge of {@code
+   * document-lifecycle.md}): the object has been removed and the chunks are gone, so the row is
+   * tombstoned. Guarded by {@code status = 'DELETE_REQUESTED'} — a document in any other state
+   * affects zero rows and reports {@code false}, so a concurrent double-delete or a late retry is a
+   * no-op. The optimistic {@code version} is bumped like every working transition.
+   *
+   * @param tenantId the owning tenant
+   * @param documentId the document id
+   * @return {@code true} when the transition applied
+   */
+  public boolean markDeleted(UUID tenantId, UUID documentId) {
+    int updated =
+        jdbc.update(
+            "UPDATE "
+                + TABLE
+                + " SET status = 'DELETED', version = version + 1, updated_at = now() "
+                + "WHERE tenant_id = ? AND id = ? AND status = 'DELETE_REQUESTED'",
+            tenantId,
+            documentId);
+    return updated > 0;
+  }
+
+  /**
+   * Read the earliest-queued {@code DELETE_REQUESTED} rows for the automatic cleanup sweep ({@code
+   * S10-02E}): a document whose object delete failed transiently stays in {@code DELETE_REQUESTED}
+   * — the retryable cleanup state — and this query re-drives the pending ones, bounded by {@code
+   * limit}, so a restart or a Garage outage never leaves a stuck deletion.
+   *
+   * <p>The tenant comes from the stored row — never from the caller — exactly like the worker path:
+   * the sweep is an internal maintenance flow, and the row's tenant is what the tenant-scoped
+   * re-read re-checks against PostgreSQL before any cleanup work. The order is deterministic
+   * (oldest {@code updated_at} first) so a repeatedly-failing row is not starved by fresh rows.
+   *
+   * @param limit the maximum number of rows to return (a bounded page, never unbounded)
+   * @return the pending rows, never {@code null}; empty when no clean-up is pending
+   */
+  public List<PendingDeleteCleanupRow> findPendingDeleteCleanups(int limit) {
+    if (limit <= 0) {
+      throw new IllegalArgumentException("limit must be positive");
+    }
+    return jdbc.query(
+        "SELECT id, tenant_id, knowledge_base_id, status FROM "
+            + TABLE
+            + " WHERE status = 'DELETE_REQUESTED' ORDER BY updated_at ASC LIMIT ?",
+        pendingCleanupRowMapper,
+        limit);
+  }
+
+  /** Maps a {@code documents} row in {@code DELETE_REQUESTED} to the sweep projection. */
+  private final RowMapper<PendingDeleteCleanupRow> pendingCleanupRowMapper =
+      (rs, rowNum) ->
+          new PendingDeleteCleanupRow(
+              rs.getObject("tenant_id", UUID.class),
+              rs.getObject("id", UUID.class),
+              rs.getObject("knowledge_base_id", UUID.class),
+              DocumentUploadStatus.valueOf(rs.getString("status")));
+
+  /**
    * Maps the joined {@code documents} + {@code knowledge_bases} read to {@link DocumentIndexRow}.
    */
   private final RowMapper<DocumentIndexRow> indexRowMapper =

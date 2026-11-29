@@ -43,6 +43,22 @@ public class DocumentTransitionService {
       Set.of(
           DocumentUploadStatus.UPLOADED, DocumentUploadStatus.QUEUED, DocumentUploadStatus.INDEXED);
 
+  /**
+   * The states a deletion request may move out of ({@code S10-02E}): any non-terminal state the
+   * document can be in when a deletion is requested — the upload committed ({@code UPLOADED}), the
+   * queued await ({@code QUEUED}), claimed or being processed ({@code PROCESSING}), indexed ({@code
+   * INDEXED}) and failed ({@code FAILED}). {@code DELETE_REQUESTED} and {@code DELETED} are
+   * deliberately absent — a deletion is already in flight or complete and the request is the
+   * idempotent no-op case, not a transition.
+   */
+  private static final Set<DocumentUploadStatus> DELETABLE =
+      Set.of(
+          DocumentUploadStatus.UPLOADED,
+          DocumentUploadStatus.QUEUED,
+          DocumentUploadStatus.PROCESSING,
+          DocumentUploadStatus.INDEXED,
+          DocumentUploadStatus.FAILED);
+
   private final DocumentRepository documentRepository;
 
   /**
@@ -151,6 +167,46 @@ public class DocumentTransitionService {
   public boolean releaseFailedToQueued(UUID tenantId, UUID documentId) {
     requireRepository();
     return documentRepository.requeueFailedToQueued(tenantId, documentId);
+  }
+
+  /**
+   * Request a deletion ({@code S10-02E}, {@code document-lifecycle.md} transition 8): move a
+   * document out of any claimable state into {@code DELETE_REQUESTED}. Worker-claimable states only
+   * — the same single-writer fence as every working transition, so a concurrent duplicate request
+   * affects zero rows and reports {@code false}.
+   *
+   * <p>The lease is drained here: a {@code PROCESSING} document is moved out of its claimed state,
+   * so a worker writing {@code PROCESSING -> INDEXED} after the request affects zero rows and the
+   * document never resurrects out of a deletion.
+   *
+   * @param tenantId the owning tenant
+   * @param documentId the document id
+   * @return {@code true} when this call claimed the deletion (exactly one row transitioned); {@code
+   *     false} when the document was already in a deletion state (the idempotent repeated-delete
+   *     case)
+   * @throws IllegalStateException when no database connection is configured (S01-02)
+   */
+  public boolean requestDeletion(UUID tenantId, UUID documentId) {
+    requireRepository();
+    return documentRepository.requestDeletion(tenantId, documentId, DELETABLE);
+  }
+
+  /**
+   * Complete a deletion ({@code DELETE_REQUESTED -> DELETED}, the terminal edge of {@code
+   * document-lifecycle.md}): the object has been removed and the chunks are gone, so the row is
+   * tombstoned. Guarded by {@code status = 'DELETE_REQUESTED'} — a document in any other state
+   * affects zero rows and reports {@code false}, so a late retry or a concurrent double-delete is a
+   * no-op.
+   *
+   * @param tenantId the owning tenant
+   * @param documentId the document id
+   * @return {@code true} when the transition applied; {@code false} when the document was not in
+   *     {@code DELETE_REQUESTED}
+   * @throws IllegalStateException when no database connection is configured (S01-02)
+   */
+  public boolean markDeleted(UUID tenantId, UUID documentId) {
+    requireRepository();
+    return documentRepository.markDeleted(tenantId, documentId);
   }
 
   private void requireRepository() {

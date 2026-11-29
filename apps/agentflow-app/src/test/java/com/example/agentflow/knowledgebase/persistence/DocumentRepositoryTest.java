@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 
 import com.example.agentflow.knowledgebase.domain.DocumentUploadStatus;
 import java.util.Collections;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -230,5 +231,104 @@ class DocumentRepositoryTest {
     assertThat(bound[1]).isEqualTo("corrupt");
     assertThat(bound[2]).isEqualTo(TENANT);
     assertThat(bound[3]).isEqualTo(DOC);
+  }
+
+  /**
+   * The deletion request is guarded by the claimable states (never the deletion states) and
+   * advances the optimistic {@code version} exactly like every working transition.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void request_deletion_is_guarded_by_the_claimable_states_and_bumps_the_version() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    DocumentRepository repo = new DocumentRepository(jdbc);
+    when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
+
+    Set<DocumentUploadStatus> claimable =
+        Set.of(DocumentUploadStatus.UPLOADED, DocumentUploadStatus.PROCESSING);
+    assertThat(repo.requestDeletion(TENANT, DOC, claimable)).isTrue();
+
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+    verify(jdbc).update(sql.capture(), args.capture());
+
+    String query = sql.getValue();
+    assertThat(query).contains("SET status = 'DELETE_REQUESTED'");
+    assertThat(query).contains("version = version + 1");
+    assertThat(query).contains("WHERE tenant_id = ? AND id = ? AND status IN (");
+
+    Object[] bound = args.getValue();
+    assertThat(bound[0]).isEqualTo(TENANT);
+    assertThat(bound[1]).isEqualTo(DOC);
+    assertThat(bound[2])
+        .isIn(DocumentUploadStatus.UPLOADED.name(), DocumentUploadStatus.PROCESSING.name());
+  }
+
+  @Test
+  void request_deletion_rejects_the_deletion_states_themselves() {
+    DocumentRepository repo = new DocumentRepository(mock(JdbcTemplate.class));
+    assertThatThrownBy(
+            () -> repo.requestDeletion(TENANT, DOC, Set.of(DocumentUploadStatus.DELETE_REQUESTED)))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> repo.requestDeletion(TENANT, DOC, Collections.emptySet()))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /**
+   * The terminal tombstone is guarded by exactly {@code status = 'DELETE_REQUESTED'} — the
+   * concurrent double-delete and the late retry are zero-row no-ops.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void mark_deleted_is_guarded_by_the_requested_state_only() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    DocumentRepository repo = new DocumentRepository(jdbc);
+    when(jdbc.update(anyString(), any(Object[].class))).thenReturn(1);
+
+    assertThat(repo.markDeleted(TENANT, DOC)).isTrue();
+
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+    verify(jdbc).update(sql.capture(), args.capture());
+
+    assertThat(sql.getValue()).contains("SET status = 'DELETED'");
+    assertThat(sql.getValue())
+        .contains("WHERE tenant_id = ? AND id = ? AND status = 'DELETE_REQUESTED'");
+    assertThat(args.getValue()[0]).isEqualTo(TENANT);
+    assertThat(args.getValue()[1]).isEqualTo(DOC);
+  }
+
+  /**
+   * The sweep read is tenant-agnostic (the tenant comes from the row), bounded by {@code limit},
+   * ordered oldest-first — the same deterministic shape the worker recovery read uses.
+   */
+  @Test
+  void pending_delete_cleanups_read_is_bounded_and_oldest_first() {
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    DocumentRepository repo = new DocumentRepository(jdbc);
+    PendingDeleteCleanupRow row =
+        new PendingDeleteCleanupRow(TENANT, DOC, KB, DocumentUploadStatus.DELETE_REQUESTED);
+    when(jdbc.query(
+            anyString(), any(org.springframework.jdbc.core.RowMapper.class), any(Object[].class)))
+        .thenReturn(List.of(row));
+
+    assertThat(repo.findPendingDeleteCleanups(7)).containsExactly(row);
+
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<Object[]> args = ArgumentCaptor.forClass(Object[].class);
+    verify(jdbc)
+        .query(sql.capture(), any(org.springframework.jdbc.core.RowMapper.class), args.capture());
+
+    assertThat(sql.getValue()).contains("WHERE status = 'DELETE_REQUESTED'");
+    assertThat(sql.getValue()).contains("ORDER BY updated_at ASC");
+    assertThat(sql.getValue()).contains("LIMIT ?");
+    assertThat(args.getValue()[0]).isEqualTo(7);
+  }
+
+  @Test
+  void pending_delete_cleanups_rejects_a_non_positive_bound() {
+    DocumentRepository repo = new DocumentRepository(mock(JdbcTemplate.class));
+    assertThatThrownBy(() -> repo.findPendingDeleteCleanups(0))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 }
