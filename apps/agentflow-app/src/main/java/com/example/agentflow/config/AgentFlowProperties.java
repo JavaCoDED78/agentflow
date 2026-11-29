@@ -764,6 +764,34 @@ public class AgentFlowProperties {
     private int approvalExpiryBatchSize = 16;
 
     /**
+     * Whether the document-cleanup sweep (S10-02E) runs in this process. {@code false} by default
+     * so the skeleton (and the API role) does not reclaim deleted documents; the {@code
+     * ingestion-worker} role enables it, so the automatic reclamation of a document whose object
+     * delete failed transiently lives only where a live worker can complete it. Enabled explicitly,
+     * not "everywhere by default" (apps/agentflow-app AGENTS.md). Bound from {@code
+     * agentflow.worker.cleanup-sweep-enabled}.
+     */
+    private boolean cleanupSweepEnabled = false;
+
+    /**
+     * Document-cleanup sweep poll cadence, in milliseconds (S10-02E). Drives the {@code @Scheduled}
+     * scan of {@code DELETE_REQUESTED} documents whose object delete failed transiently. At least
+     * 1; a value below 1 fails startup. Bound from {@code
+     * agentflow.worker.cleanup-sweep-fixed-rate-ms}.
+     */
+    @Min(value = 1, message = "agentflow.worker.cleanup-sweep-fixed-rate-ms must be at least 1")
+    private long cleanupSweepFixedRateMs = 5_000L;
+
+    /**
+     * Maximum number of pending {@code DELETE_REQUESTED} documents the cleanup sweep re-drives in
+     * one pass (S10-02E). Bounded so one sweep takes ownership of a limited batch rather than
+     * table-scanning every pending deletion at once. Default 16; a value below 1 fails startup.
+     * Bound from {@code agentflow.worker.cleanup-sweep-batch-size}.
+     */
+    @Min(value = 1, message = "agentflow.worker.cleanup-sweep-batch-size must be at least 1")
+    private int cleanupSweepBatchSize = 16;
+
+    /**
      * Whether the worker poll loop (S07-13, the graceful-shutdown lifecycle) drives the {@link
      * WorkflowWorker} in this process. {@code true} by default for the {@code workflow-worker}
      * role; the {@code api} role and the skeleton leave it {@code false} so no loop runs without a
@@ -1068,6 +1096,52 @@ public class AgentFlowProperties {
      */
     public void setApprovalExpiryBatchSize(int approvalExpiryBatchSize) {
       this.approvalExpiryBatchSize = approvalExpiryBatchSize;
+    }
+
+    /**
+     * @return whether the document-cleanup sweep (S10-02E) runs in this process (default {@code
+     *     false}, enabled by the {@code ingestion-worker} role)
+     */
+    public boolean isCleanupSweepEnabled() {
+      return cleanupSweepEnabled;
+    }
+
+    /**
+     * @param cleanupSweepEnabled whether the document-cleanup sweep runs in this process (default
+     *     {@code false})
+     */
+    public void setCleanupSweepEnabled(boolean cleanupSweepEnabled) {
+      this.cleanupSweepEnabled = cleanupSweepEnabled;
+    }
+
+    /**
+     * @return the document-cleanup sweep poll cadence in milliseconds (default {@code 5000})
+     */
+    public long getCleanupSweepFixedRateMs() {
+      return cleanupSweepFixedRateMs;
+    }
+
+    /**
+     * @param cleanupSweepFixedRateMs the document-cleanup sweep poll cadence in milliseconds (at
+     *     least 1)
+     */
+    public void setCleanupSweepFixedRateMs(long cleanupSweepFixedRateMs) {
+      this.cleanupSweepFixedRateMs = cleanupSweepFixedRateMs;
+    }
+
+    /**
+     * @return the maximum number of pending deletions the cleanup sweep re-drives per pass (default
+     *     {@code 16})
+     */
+    public int getCleanupSweepBatchSize() {
+      return cleanupSweepBatchSize;
+    }
+
+    /**
+     * @param cleanupSweepBatchSize the per-pass cleanup bound (at least 1)
+     */
+    public void setCleanupSweepBatchSize(int cleanupSweepBatchSize) {
+      this.cleanupSweepBatchSize = cleanupSweepBatchSize;
     }
 
     /**

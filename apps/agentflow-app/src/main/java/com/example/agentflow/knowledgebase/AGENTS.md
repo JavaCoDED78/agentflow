@@ -102,6 +102,43 @@ trusted-record-verify-then-stream path over the same `ObjectStoragePort` the upl
   wired the bean does not exist, `IngestionConfiguration`'s `ObjectProvider<DocumentPayloadStore>`
   stays empty and `IngestionService#index` fails loudly at call time — the S01-02 boot skeleton.
 
+## Document deletion (`S10-02E`)
+
+`knowledgebase` owns the tenant-scoped document deletion — the terminal half of the document-storage
+contract. It composes the upload contract (`S10-02B`/`S10-02C`) and the single transition owner
+(`DocumentTransitionService`) and adds exactly one `knowledgebase → audit` edge already in place
+(`ADR-025`):
+
+- [`application.DocumentDeleteService`](application/DocumentDeleteService.java) is the deletion entry
+  point: trusted-row read (`(tenant_id, document_id)` — the tenant predicate inside the query, so a
+  cross-tenant or forged id is indistinguishable from a missing one) → the `DELETE_REQUESTED`
+  transition (the lease drain: `transitions.requestDeletion`, the guarded conditional `UPDATE`, never
+  a lease-release column — a stale worker write affects zero rows, exactly like the run cancel) → the
+  idempotent object delete through `DocumentObjectStorageService#deleteOriginal` (a network call, never
+  inside a transaction) → the committer. The actor recorded is the requester principal, never a token;
+  a sweep-driven deletion records the stable system principal `agentflow-worker` (`AGENTS.md`
+  precedent). A transient object-delete failure (`UNAVAILABLE`/`TIMEOUT`) leaves the document in
+  `DELETE_REQUESTED` (never a terminal `DELETED`) and returns `RETRYABLE_FAILURE`; a terminal failure
+  propagates unmodified and the document stays in `DELETE_REQUESTED` for the sweep; a document
+  already `DELETED` is the idempotent `ALREADY_ABSENT` no-op.
+- [`application.DocumentDeleteCommitter`](application/DocumentDeleteCommitter.java) is the single
+  transaction that commits the terminal deletion — `DELETE_REQUESTED → DELETED` (the state machine
+  gate: a lost race leaves the row unwritten, and the no-op is only valid once the document is
+  `DELETED`) + the tenant-scoped chunk delete (`DocumentChunkRepository#deleteByDocument`) + the
+  `DELETE`/`DOCUMENT` audit row (`ADR-025`), recorded atomically — the audit record can never diverge
+  from the state it describes. A lost race rolls back the row **and** the chunk delete.
+- [`application.DocumentCleanupScheduler`](application/DocumentCleanupScheduler.java) is the
+  bounded `@Scheduled` sweep (`agentflow.worker.cleanup-sweep-enabled`, default off, enabled by the
+  `ingestion-worker` role; cadence `agentflow.worker.cleanup-sweep-fixed-rate-ms`; per-pass bound
+  `agentflow.worker.cleanup-sweep-batch-size`). Each pass reads a bounded page of `DELETE_REQUESTED`
+  rows (oldest first, `DocumentRepository#findPendingDeleteCleanups`) and re-drives the same
+  idempotent deletion — the tenant comes from the stored row, never from the caller — so a Garage
+  outage at delete time never leaves a document stuck; one failing item never stops the batch. It
+  registers the bounded `agentflow.knowledgebase.document-cleanup.completed` counter (no labels,
+  invariant 9) and skips the counter when no meter registry is wired.
+- `DocumentChunkRepository#findNearest` and `findByKeyword` now exclude chunks whose document is in
+  `DELETE_REQUESTED`/`DELETED` — an in-flight deletion can never surface as a false hit.
+
 ## Vector retrieval (`S10-14`)
 
 `knowledgebase` owns the tenant/ACL-filtered vector search the glossary "Retrieval" names:

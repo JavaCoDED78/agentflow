@@ -158,6 +158,12 @@ public final class TelemetryCatalogue {
               MetricType.COUNTER,
               "chunks"),
           metric("agentflow.ingestion.index.failures.total", MetricType.COUNTER, "passes"),
+          // the S10-02E automatic cleanup sweep counter — one increment per successful terminal
+          // deletion (the DocumentCleanupScheduler pass), never a tenant/document label
+          metric(
+              "agentflow.knowledgebase.document-cleanup.completed",
+              MetricType.COUNTER,
+              "deletions"),
           metric("agentflow.knowledgebase.retrieval.hybrid", MetricType.COUNTER, "calls"),
           metric("agentflow.knowledgebase.retrieval.half-results", MetricType.COUNTER, "results"),
           metric("agentflow.knowledgebase.retrieval.duration", MetricType.TIMER, "seconds"),

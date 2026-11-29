@@ -105,6 +105,7 @@ The catalogue also fixes the **closed label value sets** — every label key has
 | `agentflow.toolexecution.tool.duration.seconds` | Timer | seconds | `outcome` (bounded: `succeeded` / `throttled` / `timed_out` / `faulted`) | One sample per concluded tool call, from just before the call through its conclusion (success or fault). |
 | `agentflow.knowledgebase.retrieval.chunks.returned.total` | Counter | chunks | none | Fused chunks returned by one hybrid-retrieval call, incremented once when the retrieval concludes (never an invented value). |
 | `agentflow.ingestion.index.failures.total` | Counter | passes | none | One increment per failed indexing pass — a transient provider fault, a permanent (extraction) failure or a dimension-mismatch failure. |
+| `agentflow.knowledgebase.document-cleanup.completed` | Counter | deletions | none | One increment per successfully terminal deletion driven by the `DocumentCleanupScheduler` sweep (the document reaches `DELETED` after a retryable object-delete failure). A retryable failure records nothing — the document stays in `DELETE_REQUESTED` for the next tick. |
 
 Pre-existing retrieval meters (`S10-16`, instrumented with the hybrid search before the catalogue existed — documented here because the AI/RAG dashboard (S13-16) renders them):
 
