@@ -635,6 +635,14 @@ S13-01 assigned traces to one home (OpenTelemetry → OTLP → Collector → Tem
 
 Traces-only: the Collector, Prometheus, Grafana, Loki and Tempo services (S13-04…S13-08), the workflow/messaging/AI-RAG trace attributes (`agentflow.operation`, `agentflow.step.*`, `agentflow.ai.*` — S13-11…S13-13), the correlation/causation attributes on the outbox/worker hops and the cardinality/privacy check (S13-19) remain scheduled. The kubernetes profile's OTLP endpoint lands with the in-cluster Collector (S15).
 
+#### follow-up — S13-03: bounded wait on the async span export in `OtlpTracingExportTest`
+
+The S13-03 deliverable is unchanged — but its test was not stable: it asserted, immediately after the HTTP exchange returned, that a captured payload carries the route span. Spans are exported **asynchronously**: the server thread stops the http-request observation in the `ServerHttpObservationFilter` finally block *after* the response is fully written, so the response can already be back to the test while the span is still in flight — `forceFlush()` does not wait for a span that has not even been stopped yet. The failing run was `spans_never_carry_the_raw_request_body` (`AssertionError: ... anyMatch ... "/api/v1/runs"`): with the 401-unauthorized path (the POST), the span is exported from the filter chain that handles the request, and the response reaching the test first means the span may simply not have reached the process yet.
+
+**Fix (test-only).** `OtlpTracingExportTest` gains `awaitSpansContaining(needle)` — a bounded poll (10 s budget, 50 ms cadence, `forceFlush()` each iteration) that waits until at least one captured payload carries the needle. Both tests now use it (the GET test on `get /actuator/health`, the POST test on `/api/v1/runs`), which is the same assertion, just no longer fired before the span exists. The marker-absence assertion is unchanged; the POST test no longer carries the trailing route-visibility assertion — that exact assertion is what `awaitSpansContaining` covers, and the error now points at the wait, not a mid-export race.
+
+**Verification.** `./gradlew :apps:agentflow-app:test --tests '*OtlpTracingExportTest'` — green, and three consecutive `--rerun-tasks` runs all green (JUnit XML: `tests="2" failures="0" errors="0" skipped="0"`). The full `./gradlew :apps:agentflow-app:check --rerun-tasks` is the gate; a test-only change touches no schema, code, contract or invariant, so the CHANGELOG entry above is left as-is (N/A — no user-visible behavior change).
+
 ## S13-07 — Loki as code
 
 ### What changed
