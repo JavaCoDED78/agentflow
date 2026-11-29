@@ -583,7 +583,7 @@ The S10-02 deliverable above landed the storage configuration and the object-key
 
 **Verification.** Against the live `core` stack (`docker compose --file infra/compose/docker-compose.yml --profile core up -d`): `bash scripts/garage-provision-bucket.sh` (idempotent no-op on the existing bucket), `--bucket test-provision-bucket-<n>` (creates a fresh bucket, verifies, exits 0; re-run is a no-op), a public bucket (website access enabled via the CLI, then the script → non-zero exit with the recovery note; the bucket was then deleted again), a missing container (`--container definitely-not-a-container` → non-zero exit with the recovery note). `GarageS3AdapterIT` re-run after the change: `tests="33" skipped="0" failures="0" errors="0"` (fresh XML). `./gradlew :apps:agentflow-app:check --rerun-tasks` — BUILD SUCCESSFUL, 8/8 tasks executed; `git diff --check` clean.
 
-**Not changed.** No production code, schema, contract, migration or metric changed; the app reaches objects only through its runtime credential over the S3 API (ADR-024 rule 5) — the script is operator-driven and never enters the app process. The remaining S10-02 sub-tasks (S10-02H and later: the document-lifecycle guide and so on) are untouched and still pending; the bucket-provisioning half (S10-02A), the document-originals upload service (`S10-02B`), the upload orchestration (`S10-02C`), the read path (`S10-02D`), the delete path (`S10-02E`) and the orphan sweep (`S10-02F`) are landed — see the follow-up sections above.
+**Not changed.** No production code, schema, contract, migration or metric changed; the app reaches objects only through its runtime credential over the S3 API (ADR-024 rule 5) — the script is operator-driven and never enters the app process. All S10-02 sub-tasks — the bucket-provisioning half (`S10-02A`), the document-originals upload service (`S10-02B`), the upload orchestration (`S10-02C`), the read path (`S10-02D`), the delete path (`S10-02E`), the orphan sweep (`S10-02F`), the Garage outage proof (`S10-02G`) and the document-lifecycle guide (`S10-02H`) — are landed; the guide is folded into `docs/storage/garage-s3.md` §10 and `docs/rag/pipeline.md` §8 (see the follow-up section below).
 
 #### follow-up — S10-02B: document-originals upload service (`DocumentObjectStorageService`)
 
@@ -728,9 +728,9 @@ checksum mismatch — is proven on the wire, not on a mock.
 
 **Verification.** `./gradlew :apps:agentflow-app:integrationTest --tests '*GarageDocumentStorageOutageIT' --rerun-tasks` — 6/6 XML-verified, all green (21.9s). `./gradlew :apps:agentflow-app:integrationTest --tests '*GarageS3AdapterIT' --rerun-tasks` — 33/33 green. `./gradlew :apps:agentflow-app:test --tests 'StorageClientConfigurationTest' --tests 'StorageAdapterConfigurationTest' --tests 'StorageCredentialsSecurityTest' --tests '*GarageS3AdapterTest' --tests '*GarageS3AdapterMetricsTest' --tests 'StoragePropertiesTest' --tests 'StorageHealthIndicatorTest' --rerun-tasks` — all green (8 + 5 + 8 + 75 + 15 + 8 + 5). `./gradlew :apps:agentflow-app:check --rerun-tasks` — BUILD SUCCESSFUL (exit 0, 8/8 tasks). `git diff --check` clean.
 
-**Not changed.** The S10-02H guide is only minimally updated — the `docs/storage/garage-s3.md` intro and
-retry paragraph now state the two-client wiring and the single-attempt put exception; the full lifecycle
-guide (`docs/storage/garage-s3.md` / `docs/rag/pipeline.md`) remains `S10-02H`'s task. The
+**Not changed.** The S10-02H guide is **landed** — `docs/storage/garage-s3.md` §10 and `docs/rag/pipeline.md` §8 now document the full
+document-lifecycle path end to end, including this two-client / single-attempt-put wiring (see the
+follow-up section below). The
 checkpoint-prefix outage variant is not built — the suite covers the document-originals prefix only.
 The `StorageAdapterConfiguration` injection is parameter-name-based (`s3Client` / `putS3Client`), so the
 two `S3Client` beans inject unambiguously. The Garage restart mechanism uses testcontainers 2.x's
@@ -739,6 +739,24 @@ the auto-bootstrapped bucket survive the restart — the honest container-restar
 shape, never an ephemeral container-local directory. Related changelog entry: **Garage outage /
 recovery / tenant-isolation proof (S10-02G)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased →
 Added).
+
+#### follow-up — S10-02H: document-lifecycle guide (`garage-s3.md` §10 + `pipeline.md` §8)
+
+The `S10-02A`…`S10-02G` halves landed the document-storage contract's code paths — storage config, the
+object-key convention, the upload service, the upload orchestration, the safe read, the delete path,
+the orphan sweep and the real outage proof — but no single document walked a developer or an
+operator through the **full lifecycle** as one journey. That is the **`S10-02H`** sub-task: the
+document-lifecycle guide, landed in both lifecycle documents.
+
+- **[`docs/storage/garage-s3.md`](../../docs/storage/garage-s3.md) §10** — the developer/operator companion to the §4 contract: the journey end to end (validate → store → commit → index → download → delete → reconcile) as a mermaid flow with the landed pieces named; the upload sequence (the two orderings and what happens on each failure shape); the key convention and the object reference; the consistency gap (object-then-commit order, the one un-closed crash between them and the orphan-sweep backstop); the download path (trusted-row read, key cross-check, bounded streaming, verification before trust, the typed failures); the delete path (the trusted-row read, the guarded transitions, the atomic tombstone+chunk+audit commit, the transient-failure → `DELETE_REQUESTED` retry owned by the cleanup sweep); the retention contract (what is preserved, what is never auto-deleted, no retention knob); the reconciliation sweep (verdicts, deletion gate, bounded knobs); the outage/retry behaviour (the single-attempt streaming-put exception and the caller's bounded backoff, retryable vs terminal, the three outage stories); the manual diagnostics (bucket state, `/health/storage`, the `agentflow.storage.operation.*` meters, the document row, the audit trail); and the clean-room verification scenario (bring the base stack up, provision the bucket, run the four lifecycle suites, inspect the bucket, tear down) with the commands that are actually reproducible. The doc header (Task line) and intro link to it.
+- **[`docs/rag/pipeline.md`](../../docs/rag/pipeline.md) §8** — the pipeline view of the same journey: how the document-storage path feeds the pipeline (object-first upload commit → the `document.ingestion-requested.v1` event → the worker's trusted-row read → chunk/embed/index), what the pipeline must read and what it must never trust, the outage/deletion/reconciliation stories from the pipeline's side, and the lifecycle state map for the states the pipeline observes and the transitions it triggers — with the document-lifecycle and the garage guide linked, and the evaluation/retrieval halves left in §2/§3/§5/§7 untouched. The header (Task line) and purpose note the new section.
+
+Both documents are **documentation-only**: no production code, schema, contract, migration, metric or new module edge touched. The state machine is re-stated nowhere (document-lifecycle.md §4 owns it); the pipeline's own stages are re-stated nowhere (pipeline.md §1–§3 own them). Every state, service and knob referenced is in code today — nothing is a plan, nothing is marked ⚠.
+
+**Verification.** Documentation-only. The reproducible local scenario was actually executed in this session: `docker compose --file infra/compose/docker-compose.yml --profile core up -d` (base stack started; the `garage` container answering on :3900 — proven by the bucket-list/bucket-info commands below; the four suites run against fresh Testcontainers, not the compose stack); `bash scripts/garage-provision-bucket.sh` (idempotent no-op on the existing bucket); `docker exec agentflow-garage /garage bucket list` (the `agentflow` bucket listed) and `docker exec agentflow-garage /garage bucket info agentflow` (bucket state + created date); the four lifecycle suites green for real — `IngestionIndexingIT` **8/8**, `DocumentDeleteCommitterIT` **4/4**, `DocumentServiceIT` **5/5**, `GarageDocumentStorageOutageIT` **6/6** (`./gradlew :apps:agentflow-app:integrationTest --tests '*DocumentServiceIT' --tests '*DocumentDeleteCommitterIT' --tests '*IngestionIndexingIT' --tests '*GarageDocumentStorageOutageIT'` — fresh output, 23/23 tests, 0 failures). `git diff --check` clean on all touched files.
+
+**Not changed.** No code, config, schema, migration, contract, metric or new module edge changed; no ADR (no new module edge, no persistence/migration change, no invariant change); no production behavior changed. The guide states, honestly, that an automatic retry loop is not wired in the local stack today (the caller drives the bounded backoff — the outage suite drives the retry explicitly after recovery) and that the checkpoint-prefix orphan variant remains out of scope (the sweep covers the document-originals prefix only). Related changelog entry: **Document lifecycle guide (S10-02H)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased → Added).
+
 
 ## S10-03 — Document upload validation (accept/bound layer).
 

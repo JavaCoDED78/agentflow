@@ -2,7 +2,7 @@
 
 > **Status:** Implemented (anchored to the runtime, not the plan)
 > **Owner:** `knowledgebase` (retrieval, citation, grounding) with `ingestion` (upload → chunk → embed → index) and `ai` (embeddings through the ADR-014 `EmbeddingPort`). The document lifecycle the whole pipeline rides on is owned by `knowledgebase` (`S10-01`).
-> **Task:** `S10-11` … `S10-18` (the implemented pipeline). The implemented-vs-planned split lives in the [`docs/rag/` README](README.md) — read it before treating any step as done or planned.
+> **Task:** `S10-11` … `S10-18` (the implemented pipeline) + `S10-02H` (the document-lifecycle view, §8). The implemented-vs-planned split lives in the [`docs/rag/` README](README.md) — read it before treating any step as done or planned.
 > **Upstream reference:** `AGENTFLOW_ARCHITECTURE_AND_PLAN.md` (Sprint 10, `S10-11` … `S10-18`) ·
 > `docs/domain-glossary.md` (§7: *Retrieval*, *Chunk*, *Citation*, *Embedding*, *Knowledge base*) ·
 > `docs/architecture/module-map.md` (`knowledgebase` owns `documents` / `document_chunks`; `ingestion` indexes into it through `messaging` events; `ai` owns the embedding port) ·
@@ -10,7 +10,7 @@
 > `docs/architecture/events/README.md` (the `ingestion-requested` / `indexed` topics) ·
 > `docs/evaluation/rag/` (the eval that compares retrieval changes) ·
 > [`adr/ADR-002`](../adr/ADR-002-postgresql-source-of-truth.md), [`adr/ADR-006`](../adr/ADR-006-untrusted-planner.md), [`adr/ADR-007`](../adr/ADR-007-tenant-isolation.md), [`adr/ADR-009`](../adr/ADR-009-single-persistence-spring-data-jdbc.md), [`adr/ADR-013`](../adr/ADR-013-s3-object-storage-garage.md), [`adr/ADR-014`](../adr/ADR-014-provider-port.md) (persistence, planner, tenant isolation, object storage, the opt-in embedding seam).
-> **Purpose:** the end-to-end RAG pipeline **as it runs today** — upload → chunk → embed → index → retrieve → ground — anchored to the current code (`RetrievalService`, `CitationBuilder`, `GroundingPolicy`, the `ingestion` worker), not the plan's target state. The two directions run at different times: indexing writes vectors (`ingestion` + `ai`), retrieval reads them (`knowledgebase`).
+> **Purpose:** the end-to-end RAG pipeline **as it runs today** — upload → chunk → embed → index → retrieve → ground — anchored to the current code (`RetrievalService`, `CitationBuilder`, `GroundingPolicy`, the `ingestion` worker), not the plan's target state. The two directions run at different times: indexing writes vectors (`ingestion` + `ai`), retrieval reads them (`knowledgebase`). **§8** is the pipeline's view of the document-storage lifecycle upstream — the upload → commit → index chain, what the pipeline may read and what it must never trust, the lifecycle states it observes and the outage/deletion/reconciliation stories it sees — linking [`docs/storage/garage-s3.md`](../storage/garage-s3.md) §10 and [`docs/architecture/document-lifecycle.md`](../architecture/document-lifecycle.md) for the details.
 
 ---
 
@@ -181,10 +181,94 @@ The S10 RAG pipeline is **implemented end to end** for what it does today: uploa
 
 The concrete, verifiable boundary between "implemented" and "planned" right now is the **wiring to an end-to-end answer endpoint**. The retrieval, citation and grounding methods live in `knowledgebase.application.RetrievalService` as application services — exercised by the eval runner and by the unit / integration suites — but there is **no `knowledgebase.web` controller yet** that exposes a single `POST …/answers` endpoint driving the model with `groundedAnswer`'s output. The planner separation (`ai.PlanterService`, `PromptCatalogue`, `ADR-006`) exists, and the retrieval layer is what fills the untrusted `USER` message — but the endpoint that stitches query → retrieve → ground → model → grounded answer into one HTTP call is a follow-up, not part of the S10 deliverable. Where the plan points beyond the implemented set, the authoritative split is the implemented-vs-planned diagram in the [`docs/rag/` README](README.md), not this section.
 
-## 8. Related documents
+## 8. The document-storage lifecycle — the pipeline's upstream journey (`S10-02H`)
+
+The pipeline above (§1–§7) is the **index-and-retrieve** half of the document. Its upstream — how
+the bytes arrive and what happens to the document before the worker ever runs — is owned and documented
+in [`docs/storage/garage-s3.md`](../storage/garage-s3.md) §10 (the document-lifecycle path) and
+[`docs/architecture/document-lifecycle.md`](../architecture/document-lifecycle.md) (the state machine).
+This section re-states neither: it is the pipeline's **view** of that journey — the ordering, the trust
+boundaries it must never cross, and the stories the pipeline observes.
+
+### 8.1 The upload → commit → index chain
+
+```mermaid
+flowchart LR
+    V["DocumentUploadValidator<br/>validate + bound (S10-03)"] --> U["DocumentService#upload<br/>object first (S10-02B/C)"]
+    U -->|UPLOADED row + outbox in one txn (S10-02C)| E["document.ingestion-requested.v1<br/>event (S10-06)"]
+    E --> W["ingestion.worker.DocumentIndexingWorker<br/>claim (S10-13)"]
+    W --> R["trusted-row read<br/>(S10-02D)"]
+    R --> X["extract → chunk → embed → index<br/>(S10-07/09/12/13)"]
+```
+
+The pipeline consumes exactly one event — `agentflow.document.ingestion-requested.v1`, partitioned by
+`tenantId:documentId` ([`docs/architecture/events/README.md`](../architecture/events/README.md)) —
+carrying only **identity** plus correlation headers. It never carries the key, size, checksum, or any
+byte of payload. Every number the pipeline uses — the object key, the size, the checksum — comes from
+the trusted `documents` row, never from the event.
+
+### 8.2 What the pipeline must read — and what it must never trust
+
+- **Read:** the `documents` row by `(tenant_id, documentId)` (its `status` is the inbox gate; its
+  `object_key`, `mime_type`, `size_bytes` and `checksum_sha256` are the payload contract) and the
+  referenced object through `ObjectStorageDocumentPayloadStore`, which verifies the declared
+  size/digest before the payload is handed to Tika/PDFBox.
+- **Never trust, before the verification gate:** any key, size, checksum or content type that rides
+  on the event; any client filename; any "trusted" metadata from a stored object; any state derived
+  from Kafka headers or the request body. The `DocumentPayloadStore` implementation treats a forged
+  key as a controlled refusal, not as a read.
+- **Tenant isolation (invariant 1).** The tenant is read off the trusted row — the event carries the
+  pair, and the row is checked against PostgreSQL. A foreign pair is indistinguishable from a missing
+  document and never reaches the port. The `documents.status` gate is the inbox contract: a
+  **`PROCESSING`** or otherwise-not-claimable row is never re-indexed by a stale event.
+
+### 8.3 The states the pipeline observes — and the transitions it triggers
+
+The pipeline observes the lifecycle states of [`document-lifecycle.md`](../architecture/document-lifecycle.md)
+and triggers the ones that are its own:
+
+| State | Who observes / triggers | Pipeline side |
+|---|---|---|
+| `UPLOADED` / `QUEUED` | the worker claims the document | the claim (`UPLOADED`/`QUEUED → PROCESSING`) is the pipeline's entry point |
+| `PROCESSING` | the worker owns it | the pipeline never re-claims a `PROCESSING` row — it is already the pipeline's own work |
+| `INDEXED` | the transition service writes it | the pipeline completes with the transition and the `document.indexed.v1` outbox record committed in one transaction |
+| `FAILED` | the transition service writes it | the pipeline records the honest permanent / terminal failure — never a silent success |
+| `DELETE_REQUESTED` / `DELETED` | the delete path (`S10-02E`) | the pipeline excludes those chunks from retrieval (`findNearest` / `findByKeyword` status predicate) |
+| `UPLOAD_PENDING` | (planned) | **not persisted** — ADR-024 rule 2 forbids a row before the object exists |
+
+### 8.4 Outage, deletion and reconciliation from the pipeline's side
+
+- **Outage during the read** (`S10-02G`): the ingestion worker's trusted-row read is the gate — an
+  outage never produces an `INDEXED` document without its original. The upload is equally honest: a
+  store failure commits no row and no event; the commit-failure path best-effort deletes the object.
+  The outage suite proves all three paths (upload/read/delete) against the real bucket — no mock.
+- **Outage during the delete** (`S10-02E`): the pipeline never sees the document reach `DELETED`
+  without the object actually being gone. A transient failure leaves the row in `DELETE_REQUESTED`
+  and is owned by the `DocumentCleanupScheduler`, not the worker.
+- **Orphan reconciliation** (`S10-02F`): the pipeline does not reconcile. A document that never made
+  it past the upload (the one crash window behind the commit) is the `DocumentOrphanSweepScheduler`'s
+  backstop — bounded, dry-run-by-default, dry-run writes no audit row and deletes nothing, and a
+  live pass deletes only safe orphans (a `DELETED` row whose object survived, or an object with no
+  row — never either of those without the grace period and classification). The sweep is
+  **report-only for stale `FAILED` rows**, never an auto-delete.
+- **Retention:** nothing in this pipeline auto-deletes a document. Retention is exactly what the
+  `documents` row says — the pipeline preserves the document whenever the row is present. The explicit
+  delete path is the only way to `DELETED`; the only automatic object deletion anywhere is the orphan
+  sweep, and it preserves every retained row.
+
+### 8.5 What this section does not re-state
+
+The pipeline's own stages — extraction, chunking, embedding, indexing, hybrid retrieval, citations and
+grounding — are owned by §1–§6 and remain authoritative there. The state machine is owned by
+[`document-lifecycle.md`](../architecture/document-lifecycle.md) (§4 of the garage guide documents the
+§4 contract, not the pipeline). The evaluation corpus is owned by §5. The two documents linked above
+are the sources of truth — this section is the pipeline's view of them.
+
+## 9. Related documents
 
 - **[`docs/rag/README.md`](README.md)** — the implemented-vs-planned split, the invariant-shaped retrieval diagram, and the per-task implementation notes (`S10-11` … `S10-18`).
 - **[`docs/architecture/document-lifecycle.md`](../architecture/document-lifecycle.md)** — the `UPLOADED → QUEUED → PROCESSING → INDEXED` (+ `FAILED` / `DELETE_REQUESTED` / `DELETED`; `UPLOAD_PENDING` planned with the upload orchestration) state machine the write direction drives.
+- **[`docs/storage/garage-s3.md`](../storage/garage-s3.md)** — the Garage contract in practice + the document-lifecycle section (§10, `S10-02H`) — the upload → commit → index → download → delete → reconcile path this pipeline rides on.
 - **[`docs/architecture/module-map.md`](../architecture/module-map.md)** / **[`docs/architecture/module-api.md`](../architecture/module-api.md)** — owners and public-API boundaries per module.
 - **[`docs/domain-glossary.md` §7/§8](../domain-glossary.md)** — *Retrieval*, *Chunk*, *Citation*, *Embedding*, *Knowledge base*.
 - **[`docs/evaluation/rag/README.md`](../evaluation/rag/README.md)** / **[`docs/evaluation/rag/corpus.md`](../evaluation/rag/corpus.md)** — the eval command, the fixed corpus, and the recorded baseline rendering.

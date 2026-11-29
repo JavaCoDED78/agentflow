@@ -86,12 +86,12 @@ docs/
 │   └── dsl-v1.md                      ← workflow DSL v1: shape, node types, validation, examples (S05-17)
 ├── tools/
 │   └── README.md                      ← tool authoring guide (S08-15)
-├── ai/                                README.md ← AI integration guide (S09-15); provider-configuration.md ← S09-15; real-provider-contract-test.md ← S09-12; mcp.md ← MCP transport & configuration (S11-07); rag/ README.md ← RAG grounding guide (S10-11 follow-up); pipeline.md ← full pipeline: upload→chunk→embed→index→retrieval→ground (S10-11…S10-20)
+├── ai/                                README.md ← AI integration guide (S09-15); provider-configuration.md ← S09-15; real-provider-contract-test.md ← S09-12; mcp.md ← MCP transport & configuration (S11-07); rag/ README.md ← RAG grounding guide (S10-11 follow-up); pipeline.md ← full pipeline: upload→chunk→embed→index→retrieval→ground (S10-11…S10-20) + the document-lifecycle view (S10-02H)
 ├── evaluation/
 │   ├── README.md                      ← Planner baseline eval cases (S09-14)
 │   └── rag/                           README.md ← how the RAG eval works (S10-20); corpus.md ← the fixed sample documents, questions and reference pages/chunks (S10-20)
 ├── storage/
-│   └── garage-s3.md                   ← Garage adapter developer guide: local run, configuration, the contract in practice, stream ownership, error/retry mapping, integration tests, troubleshooting (S07-06J)
+│   └── garage-s3.md                   ← Garage adapter developer guide: local run, configuration, the contract in practice, stream ownership, error/retry mapping, integration tests, troubleshooting (S07-06J) + the document-lifecycle section: upload → commit → index → download → delete → reconcile, diagnostics and the reproducible scenario (S10-02H)
 ├── runbooks/                          ← operational runbooks: workflow-recovery.md (S07-17); local-auth.md (S04-14); dlq-redrive.md (S12-12); redis-outage.md (S12-21)
 ├── observability/                     README.md (S13-21) ← the observability handbook; standards.md (S13-01) ← telemetry conventions; metrics.md (S13-11) ← metric catalogue (machine-checked, S13-19); SLOs ⚠ planned (S14-16/S16-14)
 ├── testing/                           README.md (⚠ planned — Sprint 14 test strategy, S14-17); failure-matrix.md (S14-01) ← outage scenarios for every critical dependency
@@ -129,7 +129,7 @@ documentation, `contracts/` holds machine-readable integration contracts.
 | Security & threat model | `docs/security/`, `docs/threat-model/` | `permissions.md` (S04-04 catalogue), `tenant-claim.md` (S04-05 tenant claim), `response-policy.md` (S04-09 masking policy), `secrets.md` (S09-03 secrets policy), `scan-policy.md` (S14-11 security scan policy), `agent-actions.md` (S11-15 agent execution guide); threat-model full model (S11) |
 | Workflow DSL & examples | `docs/workflows/` | `docs/workflows/dsl-v1.md` (S05-17) |
 | Tools | `docs/tools/` | `README.md` authoring guide (S08-15) |
-| AI, RAG, evaluation | `docs/ai/`, `docs/rag/`, `docs/evaluation/` | `docs/evaluation/README.md` (S09-14 Planner baseline eval cases), `docs/ai/README.md` (S09-15 AI integration guide), `docs/ai/provider-configuration.md` (S09-15 provider configuration), `docs/ai/real-provider-contract-test.md` (S09-12 opt-in live provider contract test), `docs/rag/README.md` (RAG grounding — S10-11 follow-up), `docs/rag/pipeline.md` (full pipeline upload→…→ground — S10-11…S10-20) |
+| AI, RAG, evaluation | `docs/ai/`, `docs/rag/`, `docs/evaluation/` | `docs/evaluation/README.md` (S09-14 Planner baseline eval cases), `docs/ai/README.md` (S09-15 AI integration guide), `docs/ai/provider-configuration.md` (S09-15 provider configuration), `docs/ai/real-provider-contract-test.md` (S09-12 opt-in live provider contract test), `docs/rag/README.md` (RAG grounding — S10-11 follow-up), `docs/rag/pipeline.md` (full pipeline upload→…→ground — S10-11…S10-20; + the document-lifecycle view — S10-02H) |
 | Observability (metrics, dashboards, alerts, SLOs) | `docs/observability/` | `README.md` (S13-21) ← the observability handbook; `standards.md` (S13-01) ← telemetry conventions; `metrics.md` (S13-11) ← metric catalogue (machine-checked, S13-19); SLOs ⚠ planned (`S14-16`/`S16-14`) |
 | Load tests | `docs/load-tests/` | `create-run-status.k6.js` (S14-12) + `README.md` (scenario docs, commands, output catalogue) |
 | Failure matrix (outage scenarios for critical dependencies) | `docs/testing/failure-matrix.md` | S14-01 |
@@ -137,7 +137,7 @@ documentation, `contracts/` holds machine-readable integration contracts.
 | Usage, costs, budgets | `docs/usage-and-costs.md` | S12-15 |
 | Redis helper reference (applications, key format + TTL, failure policy, config, metrics) | `docs/architecture/redis-usage.md` | S12-21 |
 | Object storage contract & policy (operations, `ObjectReference`, stream ownership, idempotency, error policy — S02-19; PostgreSQL-metadata/Garage-bytes, tenant-scoped keys, checksum, streaming, no logging of credentials/content — ADR-024, S02-20; planned Sprint 7/10/15 integration scenarios — S02-21) | `docs/architecture/object-storage.md` | S02-19 / S02-20 / S02-21 |
-| Object storage developer guide (Garage: local run, config, contract in practice, stream ownership, error/retry mapping, integration tests, troubleshooting — S07-06J) | `docs/storage/garage-s3.md` | S07-06J |
+| Object storage developer guide (Garage: local run, config, contract in practice, stream ownership, error/retry mapping, integration tests, troubleshooting — S07-06J; + the document-lifecycle section — upload → commit → index → download → delete → reconcile, diagnostics and the reproducible scenario — S10-02H) | `docs/storage/garage-s3.md` | S07-06J / S10-02H |
 | Operational runbooks (Redis outage) | `docs/runbooks/redis-outage.md` | S12-21 |
 | Audit action catalogue (audit contract) | `docs/security/audit-contract.md` | S12-07 |
 | HTTP API (`/api/v1`) | `contracts/openapi/` | `../contracts/openapi/README.md` |
