@@ -319,7 +319,7 @@ model provider) and is **not** a module edge.
 | 21 | `messaging -> audit` | the DLQ inspection audit is written through the public `AuditService` port — a `READ` on the operator `DLQ` resource (S12-11; ADR-022) |
 | 22 | `knowledgebase -> storage` | the document object is stored/read/deleted through the public storage contract — the metadata row stays in PostgreSQL (`S02-18`) |
 | 23 | `workflowexecution -> storage` | large-payload checkpoint outputs are externalized through the public storage contract (`S07-07`; `S02-18`) |
-| 24 | `knowledgebase -> audit` | the document deletion (`DELETE` action) is written to the append-only audit trail through the public `AuditService` port, in the same transaction as the terminal `DELETED` transition, the chunk delete and the tombstone (`S10-02E`; `ADR-025`) |
+| 24 | `knowledgebase -> audit` | the document lifecycle audits (`UPLOAD` in `DocumentUploadCommitter.commit`, `DELETE` in `DocumentDeleteCommitter.completeDelete`) are written to the append-only audit trail through the public `AuditService` port, in the same transaction as the state they record (`S10-04` / `S10-02E`; `ADR-025`) |
 | 14–16 | `toolexecution -> workflowexecution`, `ai -> workflowexecution`, `knowledgebase -> workflowexecution` | **the execution SPI**: these packages implement the `StepHandler` port that `workflowexecution` owns (open decision §4) |
 | 17 | `workflowexecution -> toolexecution/ai/knowledgebase` | **runtime only**, via the SPI (never a compile edge) |
 

@@ -3,6 +3,8 @@ package com.example.agentflow.knowledgebase.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import com.example.agentflow.audit.application.AuditService;
+import com.example.agentflow.audit.persistence.AuditRepository;
 import com.example.agentflow.knowledgebase.domain.DocumentContentType;
 import com.example.agentflow.knowledgebase.persistence.DocumentRepository;
 import com.example.agentflow.knowledgebase.persistence.KnowledgeBaseRepository;
@@ -48,11 +50,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * <p>Three facts are proven here, none of which the DB-free unit suite can:
  *
  * <ol>
- *   <li>the {@code documents} row and the {@code ingestion-requested} event commit in one
- *       transaction — the happy path writes both (real SQL against the real schema, tenant-scoped,
- *       exact values asserted), and a rollback probe (an event whose {@code id} collides with a
- *       pre-inserted row) proves that a commit failure rolls back <b>both</b> writes: no row, no
- *       event — invariant 3 / ADR-004 / ADR-024 rule 2;
+ *   <li>the {@code documents} row, the {@code ingestion-requested} event and the {@code UPLOAD}
+ *       audit row commit in one transaction — the happy path writes all three (real SQL against the
+ *       real schema, tenant-scoped, exact values asserted), and a rollback probe (an event whose
+ *       {@code id} collides with a pre-inserted row) proves that a commit failure rolls back <b>all
+ *       three</b> writes: no row, no event, no audit row — invariant 3 / ADR-004 / ADR-024 rule 2;
  *   <li>the duplicate-upload path is tenant-scoped and content-addressed ({@code (tenant_id,
  *       sha256)}): a second upload of the same payload from the same tenant is absorbed — no new
  *       row, no new event, no store — while another tenant's identical payload is a fresh upload;
@@ -65,6 +67,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * TransactionTemplate}, which is exactly the transaction the application's {@code @Transactional}
  * proxy provides. The template wraps the commit only, never the object-storage call: the network
  * call must never hold a pooled connection ({@code ADR-024} rule 2).
+ *
+ * <p>The audit row is written by the real {@link AuditService}/{@link AuditRepository} pair against
+ * the real {@code audit_events} table — no fake audit writer — so the three-write atomicity is
+ * proven against the same schema the application uses.
  */
 @Testcontainers
 class DocumentServiceIT {
@@ -82,6 +88,7 @@ class DocumentServiceIT {
   private static JdbcTemplate jdbc;
   private static DocumentRepository documentRepository;
   private static OutboxEventRepository outboxRepository;
+  private static AuditRepository auditRepository;
   private static DocumentUploadCommitter committer;
 
   private static AtomicInteger fakePuts;
@@ -103,18 +110,26 @@ class DocumentServiceIT {
     jdbc = new JdbcTemplate(dataSource);
     documentRepository = new DocumentRepository(jdbc);
     outboxRepository = new OutboxEventRepository(jdbc);
+    auditRepository = new AuditRepository(jdbc);
     committer =
-        new DocumentUploadCommitter(documentRepository, new OutboxService(outboxRepository));
+        new DocumentUploadCommitter(
+            documentRepository,
+            new OutboxService(outboxRepository),
+            new AuditService(auditRepository));
   }
 
   @BeforeEach
   void cleanTables() {
     // Rows from earlier probes must not be visible to later ones — the shared container holds
     // them otherwise. Each probe creates its own tenant/knowledge base/document chain.
+    // audit_events is append-only (a trigger forbids DELETE), so it is never cleaned — each probe
+    // creates its own tenant chain, and every audit assertion is tenant-scoped.
+    // tenants are never deleted: an audit row whose tenant_id references the tenant is append-only
+    // and cannot be removed, so every test creates a fresh tenant chain and all counts are
+    // tenant-scoped.
     jdbc.update("DELETE FROM outbox_events");
     jdbc.update("DELETE FROM documents");
     jdbc.update("DELETE FROM knowledge_bases");
-    jdbc.update("DELETE FROM tenants");
     fakePuts = new AtomicInteger();
     fakeDeletes = new AtomicInteger();
     putFailure = null;
@@ -283,6 +298,28 @@ class DocumentServiceIT {
                 result.documentId()))
         .isEqualTo(1);
     assertThat(fakePuts.get()).isEqualTo(1);
+
+    // The UPLOAD audit row is written in the same transaction — one row, tenant-scoped, carrying
+    // the actor and a bounded size marker (never the filename, checksum, key or content).
+    String audit =
+        jdbc.queryForObject(
+            "SELECT tenant_id::text || '|' || actor_subject || '|' || action || '|' || resource_type"
+                + " || '|' || resource_id::text || '|' || metadata_redacted FROM audit_events WHERE resource_id = ? AND action = 'UPLOAD'",
+            String.class,
+            result.documentId());
+    String[] auditParts = audit.split("\\|");
+    assertThat(auditParts[0]).isEqualTo(fixture.tenantId.toString());
+    assertThat(auditParts[1]).isEqualTo("actor@example.com");
+    assertThat(auditParts[2]).isEqualTo("UPLOAD");
+    assertThat(auditParts[3]).isEqualTo("DOCUMENT");
+    assertThat(auditParts[4]).isEqualTo(result.documentId().toString());
+    assertThat(auditParts[5]).isEqualTo("sizeBytes=" + PAYLOAD.length);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM audit_events WHERE resource_id = ? AND action = 'UPLOAD'",
+                Integer.class,
+                result.documentId()))
+        .isEqualTo(1);
   }
 
   // --- atomicity: a commit failure rolls back both writes ---
@@ -338,9 +375,9 @@ class DocumentServiceIT {
                   return null;
                 }));
 
-    // The rollback probe proves the two writes are atomic (invariant 3): the row insert happened,
-    // the event insert failed — and NEITHER row survived. The pre-existing outbox row is the only
-    // one.
+    // The rollback probe proves the three writes are atomic (invariant 3): the row insert
+    // happened, the event insert failed — and NEITHER row survived, nor the audit record. The
+    // pre-existing outbox row is the only one.
     assertThat(
             jdbc.queryForObject(
                 "SELECT count(*) FROM documents WHERE id = ?", Integer.class, documentId))
@@ -349,6 +386,12 @@ class DocumentServiceIT {
             jdbc.queryForObject(
                 "SELECT count(*) FROM outbox_events WHERE id = ?", Integer.class, eventId))
         .isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM audit_events WHERE resource_id = ?",
+                Integer.class,
+                documentId))
+        .isEqualTo(0);
   }
 
   // --- duplicate upload: tenant-scoped and content-addressed ---
@@ -377,10 +420,21 @@ class DocumentServiceIT {
     assertThat(second.status())
         .isEqualTo(com.example.agentflow.knowledgebase.domain.DocumentUploadStatus.UPLOADED);
 
-    // One row, one event, one store.
+    // One row, one event, one store, one audit row — the absorbed re-upload writes nothing.
     assertThat(fakePuts.get()).isEqualTo(1);
-    assertThat(jdbc.queryForObject("SELECT count(*) FROM documents", Integer.class)).isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM documents WHERE tenant_id = ?",
+                Integer.class,
+                fixture.tenantId))
+        .isEqualTo(1);
     assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox_events", Integer.class))
+        .isEqualTo(1);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM audit_events WHERE tenant_id = ?",
+                Integer.class,
+                fixture.tenantId))
         .isEqualTo(1);
   }
 
@@ -410,9 +464,23 @@ class DocumentServiceIT {
     // 1):
     assertThat(bobUpload.documentId()).isNotEqualTo(aliceUpload.documentId());
     assertThat(bobUpload.knowledgeBaseId()).isEqualTo(bob.knowledgeBaseId);
-    // Two rows, two events, two stores — never a cross-tenant hit.
-    assertThat(jdbc.queryForObject("SELECT count(*) FROM documents", Integer.class)).isEqualTo(2);
+    // Two rows, two events, two stores, two audit rows — never a cross-tenant hit, never a
+    // shared audit record.
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM documents WHERE tenant_id IN (?, ?)",
+                Integer.class,
+                alice.tenantId,
+                bob.tenantId))
+        .isEqualTo(2);
     assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox_events", Integer.class))
+        .isEqualTo(2);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM audit_events WHERE tenant_id IN (?, ?)",
+                Integer.class,
+                alice.tenantId,
+                bob.tenantId))
         .isEqualTo(2);
     assertThat(fakePuts.get()).isEqualTo(2);
   }
@@ -438,9 +506,20 @@ class DocumentServiceIT {
                     null));
 
     assertThat(ex).isEqualTo(putFailure);
-    // The failure happened before any durable write: no row, no event, no delete.
-    assertThat(jdbc.queryForObject("SELECT count(*) FROM documents", Integer.class)).isEqualTo(0);
+    // The failure happened before any durable write: no row, no event, no audit row, no delete.
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM documents WHERE tenant_id = ?",
+                Integer.class,
+                fixture.tenantId))
+        .isEqualTo(0);
     assertThat(jdbc.queryForObject("SELECT count(*) FROM outbox_events", Integer.class))
+        .isEqualTo(0);
+    assertThat(
+            jdbc.queryForObject(
+                "SELECT count(*) FROM audit_events WHERE tenant_id = ?",
+                Integer.class,
+                fixture.tenantId))
         .isEqualTo(0);
     assertThat(fakeDeletes.get()).isEqualTo(0);
   }

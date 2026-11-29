@@ -104,15 +104,16 @@ no new ADR.
 
 | Action | `AuditAction` | `AuditResourceType` | Coverage | Code reference | edge |
 |---|---|---|---|---|---|
-| Upload document | `UPLOAD` | `DOCUMENT` | CANON | — (to wire in `DocumentService#upload`) | `knowledgebase → audit` (ADR-025) |
-| Read / retrieve | `READ` | `DOCUMENT` | CANON | — (to wire in `RetrievalService` / `DocumentService#read`) | `knowledgebase → audit` (ADR-025) |
+| Upload document | `UPLOAD` | `DOCUMENT` | WIRED | `DocumentUploadCommitter.commit` (the same transaction as the `documents` row + the `ingestion-requested` outbox event, `S10-04`) | `knowledgebase → audit` (ADR-025) |
+| Read / retrieve | `READ` | `DOCUMENT` | CANON | — (to wire in `RetrievalService` / `DocumentService#read`); `UPLOAD` is wired and reuses the same edge | `knowledgebase → audit` (ADR-025) |
 | Delete document | `DELETE` | `DOCUMENT` | WIRED | `DocumentDeleteCommitter.completeDelete` (the terminal `DELETE_REQUESTED → DELETED` transition, same transaction as the tombstone + chunk delete) | `knowledgebase → audit` (ADR-025) |
 
 > **Scope note on `READ`.** A tenant reading its own document is tenant-isolated, not a privilege
 > boundary, so auditing *every* read is high-volume / low-sensitivity. The catalogue records `READ`
 > so the vocabulary is complete, but the decision to audit each read (vs. only uploads, or only
 > deletes) is an operational one for the follow-up task; `UPLOAD` — a write boundary — is the
-> security-sensitive half.
+> security-sensitive half and is wired in `DocumentUploadCommitter.commit` alongside the row and the
+> event.
 
 ### 4.4 Tool authorization — `toolexecution` / `agentcatalog`
 
@@ -165,17 +166,16 @@ verb) and records the operator-supplied reason redacted through `AuditService` (
 |---|---|---|
 | Definition mutations | `CREATE` (definition + version), `ACTIVATE` | `UPDATE` |
 | Run lifecycle | — | `START`, `CANCEL` |
-| Document lifecycle | `DELETE` | `UPLOAD`, `READ` |
+| Document lifecycle | `DELETE`, `UPLOAD` | `READ` |
 | Tool authorization | `INVOKE` | `ALLOW`, `DENY` |
 | Approval decisions | `APPROVE`, `REJECT`, `EXPIRE` | — |
 | Ops actions | `READ`/`DLQ` (inspection detail, S12-11), `READ`/`DLQ` (controlled redrive, S12-12) | — |
 
 The acceptance criterion — *every security-sensitive action leaves an `audit_events` row* — is fully
-met for **definition mutations, tool side-effect invocation, approval decisions and document
-deletion** today. The pending verbs (`UPDATE`, `START`, `CANCEL`, `UPLOAD`, `READ`, `ALLOW`,
+met for **definition mutations, tool side-effect invocation, approval decisions, document upload
+and document deletion** today. The pending verbs (`UPDATE`, `START`, `CANCEL`, `READ`, `ALLOW`,
 `DENY`) are recorded in this catalogue so the remaining wiring is explicit; `START` / `CANCEL` / `ALLOW` / `DENY` reuse existing
-audit edges, and `UPLOAD` / `READ` reuse the `knowledgebase → audit` edge (ADR-025) once the upload
-path wires them.
+audit edges, and `READ` reuses the `knowledgebase → audit` edge (ADR-025) for the read path.
 
 ## 6. Redaction policy
 

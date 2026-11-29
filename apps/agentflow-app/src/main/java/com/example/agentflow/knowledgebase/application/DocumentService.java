@@ -136,7 +136,9 @@ public class DocumentService {
    *     checksum)
    * @param stream the payload stream; ownership transfers to the storage port — the caller must not
    *     reuse it
-   * @param createdBy the actor recorded on the row, or {@code null} for a system actor
+   * @param createdBy the actor recorded on the row, or {@code null} for a system actor — the audit
+   *     trail then records the stable {@code agentflow-worker} system principal (ADR-025), never a
+   *     null actor
    * @return the persisted document in the {@link DocumentUploadStatus#UPLOADED} state: the id, the
    *     parent collection and {@code UPLOADED}. The async status signals that parsing/embedding has
    *     <em>not</em> run and will not be awaited here.

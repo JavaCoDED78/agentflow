@@ -2,7 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-11-29
-- **Task:** S10-02E (Sprint 10 — document ingestion; the delete path completes the document storage contract)
+- **Task:** S10-02E (Sprint 10 — document ingestion; the delete path completes the document storage contract). Extended by `S10-04`: the upload path reuses the same edge to write the `UPLOAD` audit record through the same `AuditService` port (see the note below).
 - **Supersedes:** none. Extends the audit-edge precedent (`ADR-010`, `ADR-018`, `ADR-022`) to the
   document deletion surface.
 - **Superseded by:** none
@@ -25,8 +25,8 @@ ADR (root `AGENTS.md`).
 
 ## Decision
 
-**Grant `knowledgebase` a new compile edge to `audit`, recorded here, and record the deletion through
-the public `audit.application.AuditService` port.** The deletion path is the {@code
+**Grant `knowledgebase` a new compile edge to `audit`, recorded here, and record the document-lifecycle
+actions through the public `audit.application.AuditService` port.** The deletion path is the {@code
 knowledgebase.application.DocumentDeleteService} — it transitions the document to {@code
 DELETE_REQUESTED} (the lease drain), deletes the object through the {@code DocumentObjectStorageService}
 contract (idempotent), and then invokes the {@code DocumentDeleteCommitter}, which commits the
@@ -51,6 +51,16 @@ catalogue line (the document-lifecycle DELETE row) and no other change.
 
 The edge is a compile edge only; the {@code DELETE} audit row is written by the same transaction as
 the state it describes, so the record is as durable as the state it records (invariant 3).
+
+### Follow-up: the upload reuses the same edge (S10-04)
+
+The `UPLOAD` verb (`docs/security/audit-contract.md` §4.3) is written by the same module through the
+same `audit.application.AuditService` port, in the same transaction as the `documents` row and the
+`ingestion-requested` outbox event (`DocumentUploadCommitter.commit`, `S10-04`) — a write boundary,
+the security-sensitive half of the document lifecycle — so the edge grants `knowledgebase` exactly one
+compile dependency on `audit` and no new ADR is needed. The audit metadata is bounded and content-free
+(`sizeBytes=<n>` plus the actor, never the filename, checksum, key or content), exactly like the
+`DELETE` row.
 
 ## Alternatives considered
 

@@ -503,12 +503,44 @@ interface or design choice is left open beyond the closed `knowledgebase` value 
   against the closed `knowledgebase` value types plus `java.util.*` (no new edge, no ADR).
 
 ### Not changed
-The row binding of `documents` to the verified `TenantContext`, the real `(tenant_id, id)` read that
-enforces cross-tenant isolation, the object storage client (`S10-03`), the append-only **audit event**
-the upload must write (needs the `knowledgebase → audit` edge, an ADR) and the no-public-URL enforcement
-(the private-by-bucket policy from `S10-02`) are the rest of the `secure upload flow`; they complete when
-their schema / persistence / wiring land (`S10-05` … `S10-06`) and are not on disk yet, so they are not
-tested here. Related changelog entry: **Tenant-safe file upload (S10-04)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased → Added).
+The row binding of `documents` to the verified `TenantContext` — the controller still derives the tenant
+from the local-skeleton `agentflow.local.tenant-id` config (the temporary bypass, same as the sibling
+controllers), the real security-context edge is tracked in S04-10 — and the no-public-URL enforcement
+(the private-by-bucket policy from `S10-02` and the default-disabled `public-access` property, which
+the `S10-02` suite pins) are the rest of the `secure upload flow`; they complete when their wiring lands
+(`S04-10` … `S10-06`) and are not on disk yet, so they are not tested here.
+
+**Wired in this change (the S10-04 audit-event gap).** The upload now writes its append-only
+**audit event** in the same transaction as the `documents` row and the `ingestion-requested` outbox event
+(`ADR-024` rule 2 / invariant 3 / `ADR-025`), through the `knowledgebase → audit` edge (ADR-025):
+
+- **DocumentUploadCommitter** — the single transaction now writes three writes, atomically: the
+  `documents` row (the `S10-06` upsert shape), the `agentflow.document.ingestion-requested.v1` event
+  and the `UPLOAD` / `DOCUMENT` audit record. The audit metadata is bounded and content-free
+  (`sizeBytes=<n>` + the actor, never the filename, checksum, object key or content), written only
+  for a row that actually committed — an audit record can never be written for state that rolled back.
+- The audit record's actor is the verified upload actor recorded on the row — or the stable
+  `agentflow-worker` system principal when the caller passes no actor (a system actor), the same stable
+  principal the delete and orphan-reconciliation paths use (never a token); the audit table's mandatory
+  `actor_subject` never records a null. The row's own `created_by` still records `null` for a system
+  actor, exactly as the row contract allows.
+- The event is correlation metadata only (opaque ids + `CorrelationHeaders`), never a secret or document
+  content; the DTO carries no bytes, digest or key.
+
+Verification: [`DocumentUploadCommitterTest`](../../apps/agentflow-app/src/test/java/com/example/agentflow/knowledgebase/application/DocumentUploadCommitterTest.java)
+(10 DB-free tests: the audit row is written with the actor and the size marker, the null actor degrades
+to the stable system principal, the row-before-event-before-audit order, the commit's atomicity on any
+failure, and the `503` skeleton guard); [`DocumentServiceIT`](../../apps/agentflow-app/src/integrationTest/java/com/example/agentflow/knowledgebase/application/DocumentServiceIT.java)
+(5 ITs: the happy path now asserts the `UPLOAD` audit row with the exact actor/size, the commit-failure
+probe rolls back **all three** writes, the duplicate re-upload stays a 1-row/1-event/1-audit-row no-op,
+the cross-tenant duplicate is a fresh upload and the storage-failure probe leaves nothing);
+[`GarageDocumentStorageOutageIT`](../../apps/agentflow-app/src/integrationTest/java/com/example/agentflow/knowledgebase/application/GarageDocumentStorageOutageIT.java)
+(6 ITs, Garage down/up): the retry after an outage writes exactly one audit row and the idempotent
+re-upload writes no second row — the audit record is now part of the 3-write atomicity chain end to
+end, against the real append-only `audit_events` trigger (it never deletes the table — the per-test
+tenants and tenant-scoped counts keep the probes isolated). `:apps:agentflow-app:check` green
+(unit + architecture + no-cycles + spotless + OpenAPI gates); `git diff --check` clean.
+Related changelog entry: **Tenant-safe file upload (S10-04)** in [`CHANGELOG.md`](../../CHANGELOG.md) (Unreleased → Added).
 ## S10-01 — Define the document lifecycle (status state machine of `knowledgebase`).
 
 

@@ -259,6 +259,8 @@ class GarageDocumentStorageOutageIT {
       assertThat(failure.code().retryable()).as("an outage is a retryable fault").isTrue();
       assertThat(rowCount()).as("the failed attempt commits nothing").isZero();
       assertThat(eventCount()).as("no ingestion event is enqueued").isZero();
+      // The failed attempt writes no audit row — the committer is never reached.
+      assertThat(uploadAuditCount(tenant)).as("no UPLOAD audit row is written").isZero();
     } finally {
       garageUp();
     }
@@ -279,6 +281,7 @@ class GarageDocumentStorageOutageIT {
     assertThat(head.orElseThrow().metadata().get("checksum-sha256"))
         .as("the stored metadata digest matches the declared checksum")
         .isEqualTo(CHECKSUM);
+    assertThat(uploadAuditCount(tenant)).as("exactly one UPLOAD audit row is written").isEqualTo(1);
 
     // --- The idempotent re-upload is a safe no-op: no new row, event or object.
     DocumentDto duplicate =
@@ -288,6 +291,9 @@ class GarageDocumentStorageOutageIT {
     assertThat(rowCount()).isEqualTo(1);
     assertThat(eventCount()).isEqualTo(1);
     assertThat(objectCount(tenant)).isEqualTo(1);
+    assertThat(uploadAuditCount(tenant))
+        .as("the idempotent re-upload writes no second audit row")
+        .isEqualTo(1);
   }
 
   @Test
@@ -560,7 +566,8 @@ class GarageDocumentStorageOutageIT {
               new OutboxService(outbox),
               null,
               stallStorage,
-              new DocumentUploadCommitter(documents, new OutboxService(outbox)),
+              new DocumentUploadCommitter(
+                  documents, new OutboxService(outbox), new AuditService(audit)),
               new KnowledgeBaseRepository(jdbc));
       byte[] distinctBytes = distinctPayload;
       ObjectStorageException uploadFailure =
@@ -679,6 +686,15 @@ class GarageDocumentStorageOutageIT {
   private String rowSha256(UUID documentId) {
     return jdbc.queryForObject(
         "SELECT sha256 FROM documents WHERE id = ?", String.class, documentId);
+  }
+
+  private int uploadAuditCount(UUID tenantId) {
+    Integer count =
+        jdbc.queryForObject(
+            "SELECT count(*) FROM audit_events WHERE tenant_id = ? AND action = 'UPLOAD'",
+            Integer.class,
+            tenantId);
+    return count == null ? 0 : count;
   }
 
   private int auditCount(UUID documentId) {
@@ -836,7 +852,9 @@ class GarageDocumentStorageOutageIT {
     GarageS3Adapter adapter = new GarageS3Adapter(client, putClient, BUCKET);
     DocumentObjectStorageService storage = new DocumentObjectStorageService(adapter);
     OutboxService outboxService = new OutboxService(outbox);
-    DocumentUploadCommitter uploadCommitter = new DocumentUploadCommitter(documents, outboxService);
+    AuditService auditService = new AuditService(audit);
+    DocumentUploadCommitter uploadCommitter =
+        new DocumentUploadCommitter(documents, outboxService, auditService);
     DocumentService upload =
         new DocumentService(
             documents,
@@ -846,7 +864,6 @@ class GarageDocumentStorageOutageIT {
             uploadCommitter,
             new KnowledgeBaseRepository(jdbc));
     DocumentTransitionService transitions = new DocumentTransitionService(documents);
-    AuditService auditService = new AuditService(audit);
     DocumentDeleteCommitter deleteCommitter =
         new DocumentDeleteCommitter(transitions, chunks, auditService);
     DocumentDeleteService delete =
