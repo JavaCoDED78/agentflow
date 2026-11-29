@@ -41,8 +41,9 @@ import software.amazon.awssdk.services.s3.model.PutObjectResponse;
  *       through every contract operation — a provider/transport failure whose message carries the
  *       canary cannot leak it through the contract boundary;
  *   <li>the runtime adapter never issues an administrative SDK operation (the source scan asserts
- *       every {@code s3Client.<method>(} is one of the five contract operations; nothing else — no
- *       bucket/key/policy/lifecycle/ACL admin call — exists in the runtime path;
+ *       every {@code s3Client.<method>(} / {@code putClient().<method>(} is one of the five
+ *       contract operations; nothing else — no bucket/key/policy/lifecycle/ACL admin call — exists
+ *       in the runtime path;
  *   <li>the runtime adapter never implements tenant authorization — no tenant concept in the
  *       adapter source, and authorization stays with the consuming application service (the port
  *       contract is pinned by {@code ObjectStoragePortContractTest}).
@@ -61,7 +62,7 @@ class StorageCredentialsSecurityTest {
     "putObject", "getObject", "headObject", "listObjectsV2", "deleteObject"
   };
   private static final Pattern S3_CLIENT_CALL =
-      Pattern.compile("s3Client\\.([a-zA-Z0-9_]+)\\s*\\(");
+      Pattern.compile("(?:s3Client|putClient\\(\\))\\.([a-zA-Z0-9_]+)\\s*\\(");
 
   private final S3Client s3Client = mock(S3Client.class);
   private final GarageS3Adapter adapter = new GarageS3Adapter(s3Client, BUCKET);
@@ -262,7 +263,7 @@ class StorageCredentialsSecurityTest {
     }
     assertThat(sdkCalls)
         .as(
-            "every s3Client.<method>( call in the runtime adapter must be one of the five contract operations")
+            "every s3Client/putClient().<method>( call in the runtime adapter must be one of the five contract operations")
         .isSubsetOf(Set.of(CONTRACT_OPERATIONS));
     assertThat(sdkCalls)
         .as("the runtime adapter must use the full contract surface (put/get/head/list/delete)")

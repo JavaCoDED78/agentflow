@@ -33,8 +33,10 @@ import software.amazon.awssdk.services.s3.S3Client;
  * context — metering is a silent no-op), and the {@link StorageHealthIndicator} bean is owned by
  * the same opt-in condition as the adapter.
  *
- * <p>{@link GarageS3Adapter} holds no secrets itself — the credentials stay inside the shared
- * client — so there is nothing credential-shaped to assert on the adapter beyond safe toString.
+ * <p>{@link GarageS3Adapter} holds no secrets itself — the credentials stay inside the two shared
+ * clients — so there is nothing credential-shaped to assert on the adapter beyond safe toString.
+ * The adapter is wired with the shared client (non-streaming operations) and the single-attempt
+ * streaming-put client (the streaming {@code put} only).
  */
 class StorageAdapterConfigurationTest {
 
@@ -82,10 +84,17 @@ class StorageAdapterConfigurationTest {
               GarageS3Adapter second = context.getBean(GarageS3Adapter.class);
               assertThat(first).as("the adapter must be created").isNotNull();
               assertThat(second).as("the adapter must be a singleton").isSameAs(first);
-              S3Client client = context.getBean(S3Client.class);
+              S3Client client = context.getBean("s3Client", S3Client.class);
               assertThat(client)
                   .as("an adapter needs a shared client — the same wiring condition must gate both")
                   .isNotNull();
+              S3Client putClient = context.getBean("putS3Client", S3Client.class);
+              assertThat(putClient)
+                  .as("the streaming put has its own single-attempt client (S10-02G)")
+                  .isNotNull();
+              assertThat(putClient)
+                  .as("the streaming put must never use the shared bounded-retry client")
+                  .isNotSameAs(client);
             });
   }
 
@@ -135,7 +144,9 @@ class StorageAdapterConfigurationTest {
               // Both beans are gated on the same condition — when the context starts, the shared
               // client and the adapter are both present or both absent.
               assertThat(context.getStartupFailure()).isNull();
-              assertThat(context.getBeanNamesForType(S3Client.class)).hasSize(1);
+              // Both clients are gated on the same condition — the shared client and the
+              // streaming-put client are both present or both absent.
+              assertThat(context.getBeanNamesForType(S3Client.class)).hasSize(2);
               assertThat(context.getBeanNamesForType(GarageS3Adapter.class)).hasSize(1);
             });
   }

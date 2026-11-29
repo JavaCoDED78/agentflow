@@ -103,6 +103,13 @@ import software.amazon.awssdk.services.s3.model.S3Object;
  * owns it; the caller may add its own bounded backoff on top. Messages stay key-free and
  * content-free; the provider's request/correlation id, when supplied, is preserved on the exception
  * (never a secret).
+ *
+ * <p><b>Streaming put (S10-02G).</b> The streaming {@code put} is issued through the adapter's own
+ * single-attempt client (never the shared bounded-retry client): the caller's non-re-readable
+ * {@code InputStream} cannot be re-sent by the SDK (the contract forbids heap-buffering the
+ * object), so a retried put would report a terminal failure for a transient condition. The adapter
+ * issues exactly one request per streaming put — the bounded retry belongs to the caller (the
+ * document upload path owns the bounded backoff with a fresh stream).
  */
 public class GarageS3Adapter implements ObjectStoragePort {
 
@@ -128,6 +135,15 @@ public class GarageS3Adapter implements ObjectStoragePort {
       "agentflow.storage.operation.latency.seconds";
 
   private final S3Client s3Client;
+
+  /**
+   * The single-attempt streaming-PUT client (S10-02G) — the client used ONLY for the streaming
+   * {@code put}, which the SDK cannot safely re-send (the caller's non-re-readable stream). The
+   * shared {@link #s3Client} is used for every other operation and for the put path when this is
+   * absent (test/sliced contexts).
+   */
+  private final S3Client putS3Client;
+
   private final String bucket;
   private final MeterRegistry meterRegistry;
 
@@ -148,13 +164,49 @@ public class GarageS3Adapter implements ObjectStoragePort {
    *     tolerated (the no-observability / standby path), in which case metering is skipped silently
    */
   public GarageS3Adapter(S3Client s3Client, String bucket, MeterRegistry meterRegistry) {
+    this(s3Client, null, bucket, meterRegistry);
+  }
+
+  /**
+   * @param s3Client the shared {@link S3Client} built by {@code StorageClientConfiguration} (never
+   *     per-request) — every non-streaming operation uses this
+   * @param putS3Client the single-attempt client used ONLY for the streaming {@code put}; {@code
+   *     null} falls back to {@link #s3Client} (the test/sliced-context shape — the bounded retry is
+   *     the caller's responsibility)
+   * @param bucket the configured bucket the adapter is bound to; never blank
+   */
+  public GarageS3Adapter(S3Client s3Client, S3Client putS3Client, String bucket) {
+    this(s3Client, putS3Client, bucket, null);
+  }
+
+  /**
+   * @param s3Client the shared {@link S3Client} built by {@code StorageClientConfiguration} (never
+   *     per-request) — every non-streaming operation uses this
+   * @param putS3Client the single-attempt client used ONLY for the streaming {@code put}; {@code
+   *     null} falls back to {@link #s3Client} (the test/sliced-context shape — the bounded retry is
+   *     the caller's responsibility)
+   * @param bucket the configured bucket the adapter is bound to; never blank
+   * @param meterRegistry the shared registry the S07-06I meters register on — {@code null} is
+   *     tolerated (the no-observability / standby path)
+   */
+  public GarageS3Adapter(
+      S3Client s3Client, S3Client putS3Client, String bucket, MeterRegistry meterRegistry) {
     this.s3Client = Objects.requireNonNull(s3Client, "s3 client must not be null");
     if (bucket == null || bucket.isBlank()) {
       throw new IllegalArgumentException(
           "agentflow.storage.bucket must not be blank — the Garage adapter is bound to its configured bucket");
     }
+    this.putS3Client = putS3Client;
     this.bucket = bucket;
     this.meterRegistry = meterRegistry;
+  }
+
+  /**
+   * The client used for the streaming put — the single-attempt put client when wired, else the
+   * shared one.
+   */
+  private S3Client putClient() {
+    return putS3Client != null ? putS3Client : s3Client;
   }
 
   /**
@@ -291,7 +343,7 @@ public class GarageS3Adapter implements ObjectStoragePort {
           declaredLength == 0
               ? RequestBody.empty()
               : RequestBody.fromInputStream(verifying, declaredLength);
-      s3Client.putObject(putRequest, body);
+      putClient().putObject(putRequest, body);
 
       return new ObjectReference(
           bucket,
