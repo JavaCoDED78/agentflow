@@ -354,10 +354,10 @@ The contract is **sufficient** for both document originals and workflow artifact
 Garage-specific type. Unit tests for future adapters are specified in §9 and land with `S07-06B` /
 `S07-06H`.
 
-### 11.1 Integration scenarios — Sprint 7 / 10 / 15 (planned; the S07-07 checkpoint scenario, the S10-02A bucket-provisioning path and the S10-02B document-originals upload path are landed)
+### 11.1 Integration scenarios — Sprint 7 / 10 / 15 (planned; the S07-07 checkpoint scenario, the S10-02A bucket-provisioning path, the S10-02B document-originals upload path, the S10-02C upload orchestration and the S10-02D safe document read are landed)
 
 These are the cross-module scenarios that exercise the contract end to end. The
-`storage` root-package contract is in code (`S07-06B`, landed) and the adapter's `put`/`get`/`head`/`list`/`delete` paths are in code (`S07-06C`…`S07-06I`, landed); the consuming paths are partially landed — the `workflowexecution` large-payload checkpoint path (`S07-07`) and the S10-02A bucket-provisioning gate (`scripts/garage-provision-bucket.sh` + the `GarageS3AdapterIT` pre-check) are in code, and the `knowledgebase` document-originals upload path (`S10-02B` — `DocumentObjectStorageService`) is in code, while the upload orchestration, read, deletion and orphan-sweep scenarios (`S10-02C`/`S10-02D`/`S10-02E`/`S10-02F`/`S10-02G`) are not — so those scenarios are recorded here as planned, each checked against this contract and ADR-024, never as shipped behaviour:
+`storage` root-package contract is in code (`S07-06B`, landed) and the adapter's `put`/`get`/`head`/`list`/`delete` paths are in code (`S07-06C`…`S07-06I`, landed); the consuming paths are partially landed — the `workflowexecution` large-payload checkpoint path (`S07-07`) and the S10-02A bucket-provisioning gate (`scripts/garage-provision-bucket.sh` + the `GarageS3AdapterIT` pre-check) are in code, and the `knowledgebase` document-originals upload path (`S10-02B` — `DocumentObjectStorageService`) and the upload orchestration (`S10-02C` — `DocumentService#upload` + `DocumentUploadCommitter`) and the safe document read for the ingestion worker (`S10-02D` — `ObjectStorageDocumentPayloadStore`) are in code, while the deletion and orphan-sweep scenarios (`S10-02E`/`S10-02F`/`S10-02G`) are not — so those remaining scenarios are recorded here as planned, each checked against this contract and ADR-024, never as shipped behaviour:
 
 | Sprint | Task | Scenario (planned) |
 |---|---|---|
@@ -376,7 +376,7 @@ These are the cross-module scenarios that exercise the contract end to end. The
 | 10 | `S10-02A` (landed) | Idempotent bucket provisioning Job/script; bucket exists check before storage integration tests |
 | 10 | `S10-02B` (landed) | `DocumentObjectStorageService` — server-generated keys via a key builder, checksum + metadata, provider-neutral `ObjectReference` |
 | 10 | `S10-02C` | Upload orchestration — `UPLOAD_PENDING → object stored/verified → UPLOADED/QUEUED + outbox` in one transaction; no event on an unverified object |
-| 10 | `S10-02D` | Safe document read — tenant/document ownership from PostgreSQL, streaming read, checksum re-verify before Tika/PDFBox |
+| 10 | `S10-02D` | Safe document read — tenant/document ownership from PostgreSQL, streaming read, size + SHA-256 re-verify before Tika/PDFBox (`ObjectStorageDocumentPayloadStore` — trusted-row read, key cross-check, never the Kafka envelope) |
 | 10 | `S10-02E` | Document deletion — `DELETE_REQUESTED → DELETED`, object deleted first, `DELETED` only after successful removal |
 | 10 | `S10-02F` | Orphan object reconciliation — bounded windows, grace period, dry-run, audited decisions (never blind deletion) |
 | 10 | `S10-02G` | Garage outage / recovery / tenant isolation — upload/download/delete failure modes, cross-tenant denial, checksum mismatch detection |

@@ -27,6 +27,7 @@ import com.example.agentflow.ingestion.domain.Strategy;
 import com.example.agentflow.knowledgebase.application.ChunkIndexingResult;
 import com.example.agentflow.knowledgebase.application.ChunkIndexingService;
 import com.example.agentflow.knowledgebase.application.ChunkToIndex;
+import com.example.agentflow.knowledgebase.application.DocumentPayloadIntegrityException;
 import com.example.agentflow.knowledgebase.application.DocumentPayloadStore;
 import com.example.agentflow.knowledgebase.application.DocumentQueryService;
 import com.example.agentflow.knowledgebase.application.DocumentTransitionService;
@@ -249,6 +250,31 @@ class IngestionServiceTest {
 
     assertThat(result.status()).isEqualTo("FAILED");
     verify(transitionService).markFailed(TENANT, DOCUMENT, "EXTRACTION_CORRUPT", "bad file");
+    verify(chunkIndexingService, never())
+        .index(any(), any(), any(), anyList(), anyBoolean(), any());
+    verify(outboxService, never()).enqueue(any());
+  }
+
+  @Test
+  void a_payload_integrity_failure_marks_the_document_failed_with_the_safe_code() {
+    when(queryService.findForIndexing(TENANT, DOCUMENT)).thenReturn(Optional.of(view("QUEUED")));
+    when(transitionService.claimForIndexing(TENANT, DOCUMENT, false)).thenReturn(true);
+    when(payloadStore.fetch(TENANT, DOCUMENT))
+        .thenThrow(
+            new DocumentPayloadIntegrityException(
+                DocumentPayloadIntegrityException.SIZE_MISMATCH,
+                "the stored document exceeds its declared size"));
+
+    IngestionStatusDto result =
+        skipService.index(new IngestionEventKey(TENANT, DOCUMENT), INGESTION_EVENT);
+
+    assertThat(result.status()).isEqualTo("FAILED");
+    verify(transitionService)
+        .markFailed(
+            TENANT,
+            DOCUMENT,
+            "PAYLOAD_SIZE_MISMATCH",
+            "the stored document exceeds its declared size");
     verify(chunkIndexingService, never())
         .index(any(), any(), any(), anyList(), anyBoolean(), any());
     verify(outboxService, never()).enqueue(any());
