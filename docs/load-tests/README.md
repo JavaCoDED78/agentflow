@@ -6,9 +6,11 @@ fixed-parameter scenario — the platform's production-readiness numbers come fr
 `S14-13` (baseline environment) and `S14-14` (p50/p95/p99 and saturation), which
 measure this scenario and record the results. `S14-13` (baseline environment) is
 done — see [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md);
-`S14-14` (p50/p95/p99, throughput, saturation) has **not** been measured. This
+`S14-14` (p50/p95/p99, throughput, saturation) is measured — see
+[`s14-14-saturation-report.md`](s14-14-saturation-report.md) — and the evidence is
+the swept export under `docs/load-tests/results/`. This
 directory is the source of truth for **where the scenarios live and how to run
-them**, not for any performance claim.
+them**, not for any performance claim beyond those reports' recorded numbers.
 
 ## What the scenario does
 
@@ -147,7 +149,7 @@ command above writes one file there.
 
 ## What this scenario does not prove
 
-- **No performance claims** — the baseline environment is `S14-13`, which is measured: see [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md) for the frozen environment, the two-batch variability and the known gaps (workerless, run-1 warm-up exclusion, runtime pool readings). The p50/p95/p99/saturation numbers are `S14-14` and are **not** measured — nothing in this directory is a performance claim beyond that report's environment/variability description.
+- **No performance claims beyond the recorded reports** — the baseline environment is `S14-13` and the p50/p95/p99/saturation numbers are `S14-14`, both measured; see [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md) and [`s14-14-saturation-report.md`](s14-14-saturation-report.md). Read those reports as local-host `api`-only numbers, not a production claim.
 - **No workflow duration** — without a worker attached, every run stays `QUEUED`
   and the polls end at the horizon. Full workflow duration is a different
   measurement.

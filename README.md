@@ -383,7 +383,7 @@ TOKEN=$TOKEN k6 run \
   docs/load-tests/create-run-status.k6.js
 ```
 
-The full scenario documentation, configuration reference and output-metric catalogue live in [`docs/load-tests/README.md`](docs/load-tests/README.md). The baseline environment (`S14-13`) is measured — [`docs/load-tests/s14-13-baseline-environment.md`](docs/load-tests/s14-13-baseline-environment.md) freezes the environment, the 5-run variability and the known gaps; the p50/p95/p99 measurement is `S14-14` and is not measured — this scenario is a smoke/shape tool, not a performance baseline.
+The full scenario documentation, configuration reference and output-metric catalogue live in [`docs/load-tests/README.md`](docs/load-tests/README.md). The baseline environment (`S14-13`) is measured — [`docs/load-tests/s14-13-baseline-environment.md`](docs/load-tests/s14-13-baseline-environment.md) freezes the environment, the 5-run variability and the known gaps; the p50/p95/p99 measurement is `S14-14` and is measured — [`docs/load-tests/s14-14-saturation-report.md`](docs/load-tests/s14-14-saturation-report.md) — this scenario remains a smoke/shape tool, not a performance baseline.
 
 ## Security
 

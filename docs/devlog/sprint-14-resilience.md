@@ -4,6 +4,7 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 
 ## Contents
 
+- [S14-14 — p50/p95/p99 and saturation](#s14-14--p5095100-and-saturation)
 - [S14-13 — baseline environment report](#s14-13--baseline-environment-report)
 - [S14-12 — create-run/status polling scenario](#s14-12--create-runstatus-polling-scenario)
 - [S14-11 — dependency/secret/container scanning](#s14-11--dependencysecretcontainer-scanning)
@@ -17,6 +18,36 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 - [S14-03 — cross-tenant regression tests](#s14-03--cross-tenant-regression-tests)
 - [S14-02 — Testcontainers suite stability](#s14-02--testcontainers-suite-stability)
 - [S14-01 — failure matrix](#s14-01--failure-matrix)
+
+---
+
+## S14-14 — p50/p95/p99 and saturation
+
+### What changed
+
+No code change. The p50/p95/p99 and saturation measurement (`S14-14`, P0) is frozen into [`docs/load-tests/s14-14-saturation-report.md`](../load-tests/s14-14-saturation-report.md): the `create-run/status-polling` scenario swept across **5/10/20/40/60 constant VUs** (2 runs at 5 and 40/60 VUs, 1 each at 10/20), 60 s duration, machine-readable `k6 --summary-export` + `--summary-trend-stats avg,p(95),p(99)` (the default export omits percentiles), plus a 6-second prometheus scrape running in the background during the run capturing the DB pool, heap, GC, CPU, threads and the outbox gauges. The report separates **HTTP acceptance latency** (measured: `POST /api/v1/runs` 202 + status poll 200, the documented scope of the scenario) from **full workflow duration** (not measurable in the `api`-only fixture — runs stay `QUEUED`, the horizon ends every iteration — documented honestly with the operator path to measure it), records **Kafka lag** as not measurable (no consumer in the api-only profile, 0 topics expected) and measures **outbox age/pending** (gauges, honestly reported as an un-drained queue — the api-only profile has no outbox-publisher trigger; pending grows 151→191→251 across the runs, oldest age ≈1 657→≈1 769→≈1 886 s (final scrapes, sampled)).
+
+### Why
+
+`S14-14` is the P0 task: "измерить latency, throughput, errors, heap/GC, DB pool, Kafka lag и outbox age; разделить HTTP acceptance latency и полное workflow duration." Without this record the `S14-15` bottleneck fix and the `S14-16` SLO check would rest on S14-13's frozen environment — variability — but no p50/p95/p99, no saturation curve and no bottleneck named from metrics.
+
+### Verification
+
+All 9 runs (tags `baseline-3/-4`, `sweep-10`, `sweep-20`, `sweep-40`/`sweep-40-2`, `sweep-60`/`sweep-60-2`): every check passed (0 failed; `checks` = creates + polls + 0 extras, e.g. 605/605 at 5 VUs, 7 260/7 260 at 60 VUs), 0 rejected creates (`agentflow_load_creates_rejected` absent from every export — k6 omits zero counters), 0 `http_req_failed`, every run ends at the polling horizon (`agentflow_load_runs_horizon` = the VU count — the workerless API never executes a run). Exports (git-ignored): `docs/load-tests/results/s14-14-*.summary.json`; sampler logs: `pool-<tag>.log` (scratch). Stale intermediate runs from the setup phase that were unambiguously broken (`s14-14-sweep-20vus`: ~266 req/s with 10 119 failed checks and 10 179 creates — not a measurement) were deleted, not reported.
+
+- **Steady-state (5 VUs, mean of 2 runs):** create med ≈ 34 ms / avg ≈ 33.6 ms / p95 ≈ 34.3 ms; poll med ≈ 11.1 ms / avg ≈ 11.6 ms / p95 ≈ 13.1 ms / p99 ≈ 35.1 ms; ≈ 9.8 req/s; heap 8–80 MB, GC overhead ≈ 4×10⁻⁵, threads 107–670 (peak 855), CPU ≤0.010, outbox pending 151.
+- **Latency scaling (avg create, ms):** 33.6 (5) → 44.4 (10) → 84.5 (20) → 141.1 (40) → 162.2 (60); poll avg ≈ 11.6 → 12.6 → 13.8 → 13.1 → 14.0 — flat throughout. Throughput 9.8 → 19.6 → 39.0 → 78.0 → 116.7 req/s (~2 req/s per VU), zero errors, zero rejections anywhere.
+- **No resource saturates**: pool active 0.0 (idle 10.0, pending 0.0, timeout 0.0 at every scrape), heap ≤80 MB, GC pauses 0.0 s, overhead ≤9.5×10⁻⁴, threads peak 936, process CPU ≤8 %. The create-run limiter (60/min default) never fires — the 60-VU run makes exactly 60 creates at t ≈ 0.
+- **Bottleneck named from metrics, not feelings: the create-run acceptance path.** It grows 4–5× from 5→40 VUs (33.6 → 141.1 ms avg; p95 34.3 → 212.0 ms) and plateaus at ~146–162 ms from 40→60 VUs; the poll path stays flat. The report hands `S14-15` this target explicitly (transaction + outbox-write + authz/rate-limit cost of `POST /api/v1/runs`), not the pool / heap / GC / threads.
+
+### Docs
+
+- [`docs/load-tests/s14-14-saturation-report.md`](../load-tests/s14-14-saturation-report.md) — the full report (method, environment, per-run table, resource evidence, the HTTP acceptance vs. workflow duration split, the Kafka-lag/outbox-age honest gaps, the bottleneck determination).
+- [`docs/load-tests/README.md`](../load-tests/README.md) — the S14-14 boundary line ("not measured" → measured) and the "not beyond the recorded reports" honesty line.
+- [`docs/README.md`](../README.md) — load-tests tree entry + table row (the S14-14 report).
+- `CHANGELOG.md` — the Unreleased / Added entry (this task).
+- `docs/load-tests/results/s14-14-*.summary.json` — the machine-readable exports (git-ignored).
+- The stale setup-phase runs were deleted; see the report's method notes.
 
 ---
 
@@ -43,12 +74,12 @@ Two batches of the scenario (`k6 run`), each with a **fresh `tenant-a-member` to
 ### Docs
 
 - [`docs/load-tests/s14-13-baseline-environment.md`](../load-tests/s14-13-baseline-environment.md) — the frozen environment + 5-run variability + known gaps + the round-2 batch with runtime pool readings.
-- [`docs/load-tests/README.md`](../load-tests/README.md) — the "Get a token" section (the working-tree k6 script authenticates via `TOKEN`; the anonymous path rejects every request), the S14-13 boundary line (S14-13 measured, S14-14 still unmeasured) and the k6 zero-counter-omitted honesty note.
+- [`docs/load-tests/README.md`](../load-tests/README.md) — the "Get a token" section (the working-tree k6 script authenticates via `TOKEN`; the anonymous path rejects every request), the S14-13 boundary line (S14-13 measured; S14-14 now measured — see the `S14-14` entry) and the k6 zero-counter-omitted honesty note.
 - `CHANGELOG.md` — the Unreleased / Added entry (this task).
 
 ### Scope / follow-up
 
-This task ships the frozen environment, the variability and the runtime pool readings, not a performance claim. The p50/p95/p99/saturation measurement (`S14-14`) and the cache decision (`S14-18`) remain open; nothing here is a latency target.
+This task ships the frozen environment, the variability and the runtime pool readings, not a performance claim. The p50/p95/p99/saturation measurement (`S14-14`) has landed — see the `S14-14` entry; the cache decision (`S14-18`) remains open; nothing here is a latency target.
 
 ---
 
@@ -95,7 +126,7 @@ No performance number is claimed: the mock ran in milliseconds and the smoke run
 
 ### Scope / follow-up
 
-This task ships the scenario and the commands, not a measurement. The baseline environment report (`S14-13`) is recorded here with its own section; the p50/p95/p99/saturation measurement with resource usage (`S14-14`) is out of scope and is still not measured. The workerless default keeps the full workflow duration and the terminal-status distribution invisible — both are operator choices (a worker-capable deployment) and are stated as such, never as a fact about the default scenario.
+This task ships the scenario and the commands, not a measurement. The baseline environment report (`S14-13`) is recorded here with its own section; the p50/p95/p99/saturation measurement with resource usage (`S14-14`) has landed — see the `S14-14` entry below. The workerless default keeps the full workflow duration and the terminal-status distribution invisible — both are operator choices (a worker-capable deployment) and are stated as such, never as a fact about the default scenario.
 
 ---
 
