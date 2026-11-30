@@ -55,12 +55,12 @@ import org.springframework.web.server.ResponseStatusException;
  *
  * <p>The {@code DlqMessageRepository} / {@link OutboxEventRepository} / {@link
  * InboxMessageRepository} / {@link DlqRedriveAttemptRepository} beans are only registered when a
- * {@link DataSource} exists ({@code @ConditionalOnBean(DataSource.class)}); the dependency is
- * {@link Autowired optional} so the application still boots without a database (S01-02). When
- * absent the service fails loud with a {@code 503}, exactly like {@code DlqInspectionService}. The
- * transaction boundary is a manual {@link TransactionTemplate} over a {@code
- * DataSourceTransactionManager} (the same pattern the messaging module's {@code InboxDedupService}
- * uses), so the service is unit- and integration-testable without Spring.
+ * {@link DataSource} exists ({@code @ConditionalOnProperty(prefix = "spring.datasource", name =
+ * "url")}); the dependency is {@link Autowired optional} so the application still boots without a
+ * database (S01-02). When absent the service fails loud with a {@code 503}, exactly like {@code
+ * DlqInspectionService}. The transaction boundary is a manual {@link TransactionTemplate} over a
+ * {@code DataSourceTransactionManager} (the same pattern the messaging module's {@code
+ * InboxDedupService} uses), so the service is unit- and integration-testable without Spring.
  */
 @Service
 public class DlqRedriveService {

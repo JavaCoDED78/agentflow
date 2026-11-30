@@ -4,9 +4,8 @@ import com.example.agentflow.workflowexecution.application.BudgetGuard;
 import com.example.agentflow.workflowexecution.domain.BudgetCheckResult;
 import java.util.Objects;
 import java.util.UUID;
-import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 /**
@@ -15,10 +14,10 @@ import org.springframework.stereotype.Component;
  *
  * <p>It is the single compile edge {@code usage} → {@code workflowexecution} (module-map edge 9),
  * the execution-SPI pattern the {@code StepHandler} port uses: {@code usage} implements the {@code
- * workflowexecution}-owned port. The bean is {@code @ConditionalOnBean(DataSource.class)} so it is
- * absent when no database is configured (the application still boots without a database, S01-02);
- * {@code workflowexecution.RunService} then receives a {@code null} guard and the run-start budget
- * check is skipped.
+ * workflowexecution}-owned port. The bean is {@code @ConditionalOnProperty(prefix =
+ * "spring.datasource", name = "url")} so it is absent when no database is configured (the
+ * application still boots without a database, S01-02); {@code workflowexecution.RunService} then
+ * receives a {@code null} guard and the run-start budget check is skipped.
  *
  * <p>Every call is keyed by {@code tenantId}, passed explicitly (no {@code ThreadLocal}, invariant
  * 1), and delegated to the durable service that performs the tenant-scoped query, so another
@@ -28,7 +27,7 @@ import org.springframework.stereotype.Component;
  * @see BudgetService
  */
 @Component
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class UsageBudgetGuard implements BudgetGuard {
 
   private final BudgetService budgetService;

@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -22,16 +22,17 @@ import org.springframework.stereotype.Repository;
  * outbox_events} row and the audit row (invariant 3 / S12-12: the redrive, the re-publish and the
  * audit are one atomic unit), so the attempt can never be recorded without its re-publish and vice
  * versa. The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application still boots without a database
- * (S01-02); {@link com.example.agentflow.messaging.application.DlqRedriveService} fails loudly when
- * the repository is absent.
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02); {@link
+ * com.example.agentflow.messaging.application.DlqRedriveService} fails loudly when the repository
+ * is absent.
  *
  * <p>The {@code dlq_id} primary key makes the redrive idempotent: one attempt per DLQ record, so a
  * second redrive of the same record is refused (REFUSED_ALREADY_RDRIVEN) rather than re-publishing
  * a second envelope.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class DlqRedriveAttemptRepository {
 
   private static final String TABLE = "dlq_redrive_attempts";

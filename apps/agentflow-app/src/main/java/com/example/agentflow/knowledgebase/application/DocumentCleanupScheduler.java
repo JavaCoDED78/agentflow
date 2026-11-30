@@ -3,10 +3,8 @@ package com.example.agentflow.knowledgebase.application;
 import com.example.agentflow.config.AgentFlowProperties;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
-import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -25,8 +23,9 @@ import org.springframework.stereotype.Component;
  * <p>The bean is enabled explicitly by the {@code ingestion-worker} role ({@code
  * agentflow.worker.cleanup-sweep-enabled=true}); it is disabled by default (the API role and the
  * skeleton do not delete documents), matching the other per-role maintenance sweeps. With no
- * database it does not run at all ({@code @ConditionalOnBean(DataSource.class)}); with no storage
- * port wired the service fails loudly at call time — a deployment fault, never a silent skip.
+ * database it does not run at all ({@code @ConditionalOnProperty(prefix = "spring.datasource", name
+ * = "url")}); with no storage port wired the service fails loudly at call time — a deployment
+ * fault, never a silent skip.
  *
  * <p>A failing pass is logged and swallowed so one transient error does not break the schedule: the
  * next cadence retries. The sweep is idempotent, so a re-run after a crash completes nothing twice
@@ -35,7 +34,7 @@ import org.springframework.stereotype.Component;
  * @see DocumentDeleteService the idempotent deletion the sweep drives
  */
 @Component
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 @ConditionalOnProperty(
     prefix = "agentflow.worker",
     name = "cleanup-sweep-enabled",

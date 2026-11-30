@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -21,8 +21,8 @@ import org.springframework.stereotype.Repository;
  * neither the business state change nor its side effect &mdash; only the first claim proceeds.
  * {@link #markProcessed} is fenced to {@code status = 'PENDING'} so a row is completed only once.
  * The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application still boots without a database
- * (S01-02).
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02).
  *
  * <p>The inbox is keyed by {@code (consumer, event)}, not by tenant: there is no {@code tenant_id}
  * column, and tenant isolation is enforced by the consumer, which processes in its own tenant
@@ -31,7 +31,7 @@ import org.springframework.stereotype.Repository;
  * re-checks against.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class InboxMessageRepository {
 
   private static final String TABLE = "inbox_messages";

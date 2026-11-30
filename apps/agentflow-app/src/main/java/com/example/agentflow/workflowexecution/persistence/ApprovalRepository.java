@@ -9,7 +9,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -30,8 +30,8 @@ import org.springframework.stereotype.Repository;
  * missing one (invariant 1).
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application still boots without a database
- * (S01-02).
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02).
  *
  * <p>The decision path (S11-04) is the approve endpoint's half of the table: a tenant-scoped read
  * ({@link #find}), the conditional decision write guarded on {@code status = 'PENDING'} and the
@@ -45,7 +45,7 @@ import org.springframework.stereotype.Repository;
  * deadline) and the overdue scan it drives ({@link #findOverduePending}).
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class ApprovalRepository {
 
   private static final String TABLE = "approvals";

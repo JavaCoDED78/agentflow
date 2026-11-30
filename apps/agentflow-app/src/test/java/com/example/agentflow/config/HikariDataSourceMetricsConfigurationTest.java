@@ -7,7 +7,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.metrics.micrometer.MicrometerMetricsTrackerFactory;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.Test;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 
 /**
  * Wiring tests for the HikariCP metrics configuration (S13-14): the app's single {@link
@@ -16,17 +16,23 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
  * Boot 4.x registers only the generic {@code jdbc.connections.*} gauges and never wires the
  * HikariCP-specific tracker.
  *
- * <p>The class is guarded by {@code @ConditionalOnBean(HikariDataSource.class)} so the DB-less
- * skeleton (S01-02) and the test profiles never instantiate it — this test pins both halves: the
- * guard is present, and the wiring actually happens when the class is created.
+ * <p>The class is guarded by {@code @ConditionalOnProperty(prefix = "spring.datasource", name =
+ * "url")} so the DB-less skeleton (S01-02) and the test profiles never instantiate it — this test
+ * pins both halves: the guard is present, and the wiring actually happens when the class is
+ * created.
  */
 class HikariDataSourceMetricsConfigurationTest {
 
   @Test
-  void the_class_is_guarded_by_a_hikari_data_source_bean_condition() {
-    assertThat(HikariDataSourceMetricsConfiguration.class.getAnnotation(ConditionalOnBean.class))
-        .as("the wiring must be skipped without a HikariCP pool")
-        .isNotNull();
+  void the_class_is_guarded_by_a_spring_datasource_url_property_condition() {
+    ConditionalOnProperty guard =
+        HikariDataSourceMetricsConfiguration.class.getAnnotation(ConditionalOnProperty.class);
+
+    assertThat(guard).as("the wiring must be skipped without a configured datasource").isNotNull();
+    assertThat(guard.prefix())
+        .as("the guard must key off spring.datasource")
+        .isEqualTo("spring.datasource");
+    assertThat(guard.name()).as("the guard must require the datasource url").containsExactly("url");
   }
 
   @Test

@@ -5,7 +5,7 @@ import java.sql.Timestamp;
 import java.util.List;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -20,12 +20,13 @@ import org.springframework.stereotype.Repository;
  * so a cross-tenant id is indistinguishable from a missing run (invariant 1).
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application still boots without a database
- * (S01-02); {@link com.example.agentflow.messaging.application.WorkflowEventService} fails loudly
- * when the repository is absent.
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02); {@link
+ * com.example.agentflow.messaging.application.WorkflowEventService} fails loudly when the
+ * repository is absent.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class WorkflowEventRepository {
 
   private static final String TABLE = "workflow_events";

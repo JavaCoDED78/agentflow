@@ -5,7 +5,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -17,8 +17,8 @@ import org.springframework.stereotype.Repository;
  * inbox — the composite {@code UNIQUE (consumer_name, event_id)} with {@code ON CONFLICT ... DO
  * NOTHING} — so a duplicate Kafka delivery (at-least-once, ADR-003) is never dead-lettered twice.
  * The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application still boots without a database
- * (S01-02).
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02).
  *
  * <p>The DLQ is keyed by {@code (consumer, event)}, not by tenant (the inbox is not tenant scoped
  * either): tenant isolation is enforced by the consumer, which processes in its own tenant context
@@ -27,7 +27,7 @@ import org.springframework.stereotype.Repository;
  * against.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class DlqMessageRepository {
 
   private static final String TABLE = "dlq_messages";
