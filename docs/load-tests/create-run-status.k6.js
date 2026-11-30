@@ -14,6 +14,11 @@
 // Configuration (env vars, CLI `-e`/`--env`):
 //   BASE_URL          target API, default http://localhost:8080
 //   WORKFLOW_ID       REQUIRED — the active workflow owned by the local tenant
+//   TOKEN             optional bearer token (see the README, "Get a token").
+//                     Local dev is authenticated, so the scenario passes the
+//                     token through for every request; with no token the
+//                     scenario behaves exactly as before (anonymous requests,
+//                     which the security chain rejects).
 //   VUS               constant-vus count, default 5
 //   DURATION          scenario duration, default 60s
 //   POLL_INTERVAL_SEC poll tick, default 0.5
@@ -32,6 +37,7 @@ import { Trend, Counter } from 'k6/metrics';
 
 const BASE_URL = (__ENV.BASE_URL || 'http://localhost:8080').replace(/\/+$/, '');
 const WORKFLOW_ID = __ENV.WORKFLOW_ID;
+const TOKEN = __ENV.TOKEN;
 const VUS = Number(__ENV.VUS || '5');
 const DURATION = __ENV.DURATION || '60s';
 const POLL_INTERVAL_SEC = Number(__ENV.POLL_INTERVAL_SEC || '0.5');
@@ -77,15 +83,22 @@ function uuidv4() {
   });
 }
 
+function authHeaders() {
+  return TOKEN ? { Authorization: `Bearer ${TOKEN}` } : {};
+}
+
 export function createRunAndPoll() {
   const idempotencyKey = uuidv4();
   const payload = JSON.stringify({ workflowId: WORKFLOW_ID });
 
   const created = http.post(`${BASE_URL}/api/v1/runs`, payload, {
-    headers: {
-      'Content-Type': 'application/json',
-      'Idempotency-Key': idempotencyKey,
-    },
+    headers: Object.assign(
+      {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+      authHeaders(),
+    ),
     tags: { operation: 'POST_runs' },
   });
 
@@ -113,6 +126,7 @@ export function createRunAndPoll() {
   let finalStatus = null;
   for (let i = 0; i < MAX_POLLS; i++) {
     const status = http.get(`${BASE_URL}/api/v1/runs/${runId}`, {
+      headers: authHeaders(),
       tags: { operation: 'GET_runs' },
     });
     pollLatency.add(status.timings.duration);

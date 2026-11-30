@@ -4,9 +4,11 @@
 create-run + status polling path (`S14-12`, P0). It is deliberately a small,
 fixed-parameter scenario — the platform's production-readiness numbers come from
 `S14-13` (baseline environment) and `S14-14` (p50/p95/p99 and saturation), which
-will measure this scenario and record the results. This directory is the source
-of truth for **where the scenarios live and how to run them**, not for any
-performance claim.
+measure this scenario and record the results. `S14-13` (baseline environment) is
+done — see [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md);
+`S14-14` (p50/p95/p99, throughput, saturation) has **not** been measured. This
+directory is the source of truth for **where the scenarios live and how to run
+them**, not for any performance claim.
 
 ## What the scenario does
 
@@ -41,12 +43,42 @@ commands below assume the workerless API.
 |---|---|---|
 | `BASE_URL` | `http://localhost:8080` | Target API base URL |
 | `WORKFLOW_ID` | _(required)_ | UUID of the **active** workflow owned by the local tenant — the dataset |
+| `TOKEN` | _(unset)_ | Bearer token for the tenant-a local user. Local dev is authenticated: with no token the security chain rejects every request and the scenario is rejected, not a smoke run — see "Get a token" below |
 | `VUS` | `5` | Constant VU count |
 | `DURATION` | `60s` | Scenario duration |
 | `POLL_INTERVAL_SEC` | `0.5` | Poll tick (seconds) |
 | `MAX_POLLS` | `120` | Polling horizon in ticks (~60s at the default tick) |
 
 `WORKFLOW_ID` is required — the script refuses to start without it.
+
+## Get a token
+
+Local development is authenticated (`agentflow-web` public client, no password
+grant, PKCE). A scenario run needs a token for the local `tenant-a-member` user:
+
+```bash
+# the password is read from KEYCLOAK_TEST_PASSWORD (never stored in Git — take it
+# from the git-ignored local .env, e.g. `set -a; . ./.env; set +a`); the token is
+# printed on stdout — capture it in a shell variable, do not echo it or paste it
+TOKEN=$(python3 scripts/get-user-token.py tenant-a-member)
+```
+
+Then pass the token to k6 through the **environment** (k6 reads `__ENV.TOKEN`
+from its process environment) — not via argv, not via `-e`, and never by pasting
+it into a command line that could end up in a transcript:
+
+```bash
+TOKEN=$TOKEN k6 run -e BASE_URL=http://localhost:8080 \
+  -e WORKFLOW_ID=<fixed workflow UUID> \
+  --summary-export=docs/load-tests/results/run-1.summary.json \
+  docs/load-tests/create-run-status.k6.js
+```
+
+The token is short-lived (~5 minutes) and is minted from the local Keycloak
+only — never against a remote realm. Without a token the script behaves exactly
+as an anonymous run: the security chain rejects every create and every poll, so
+`agentflow_load_creates_rejected` would carry the full count and the checks
+would all fail — that is the documented failure shape, not a pass.
 
 ## Prerequisites
 
@@ -67,7 +99,8 @@ commands below assume the workerless API.
 # k6 silently skips the export otherwise
 mkdir -p docs/load-tests/results
 
-k6 run \
+TOKEN=$(python3 scripts/get-user-token.py tenant-a-member)   # fresh token per run
+TOKEN=$TOKEN k6 run \
   -e BASE_URL=http://localhost:8080 \
   -e WORKFLOW_ID=<fixed workflow UUID> \
   --summary-export=docs/load-tests/results/create-run-status.summary.json \
@@ -78,7 +111,7 @@ Overrides for a different load shape (reproducible only when recorded — the
 defaults are the fixed dataset):
 
 ```bash
-k6 run -e VUS=20 -e DURATION=2m -e MAX_POLLS=40 -e POLL_INTERVAL_SEC=0.25 \
+TOKEN=$TOKEN k6 run -e VUS=20 -e DURATION=2m -e MAX_POLLS=40 -e POLL_INTERVAL_SEC=0.25 \
   -e BASE_URL=http://localhost:8080 -e WORKFLOW_ID=<fixed UUID> \
   --summary-export=docs/load-tests/results/create-run-status.summary.json \
   docs/load-tests/create-run-status.k6.js
@@ -104,15 +137,17 @@ below, so terminal outcomes, rejected creates and the horizon are all present:
 These are **load-test** metrics, not app telemetry — they are not part of the
 `agentflow.*` catalogue (`docs/observability/metrics.md`).
 
+One honesty note: k6's `--summary-export` **omits counters that never incremented**,
+so a counter that stayed at 0 (e.g. `agentflow_load_creates_rejected` with a clean run,
+or the terminal-outcome counters in a workerless run) does not appear in the JSON.
+Absence of a counter means 0, not "unknown".
+
 The `docs/load-tests/results/` directory is git-ignored (generated output); the
 command above writes one file there.
 
 ## What this scenario does not prove
 
-- **No performance baseline** — it is not a benchmark. Latency numbers are for a
-  smoke run; the baseline environment (CPU/RAM/image versions) is `S14-13` and the
-  latency/throughput/saturation numbers are `S14-14`. Neither has been measured;
-  nothing in this directory is a performance claim.
+- **No performance claims** — the baseline environment is `S14-13`, which is measured: see [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md) for the frozen environment, the two-batch variability and the known gaps (workerless, run-1 warm-up exclusion, runtime pool readings). The p50/p95/p99/saturation numbers are `S14-14` and are **not** measured — nothing in this directory is a performance claim beyond that report's environment/variability description.
 - **No workflow duration** — without a worker attached, every run stays `QUEUED`
   and the polls end at the horizon. Full workflow duration is a different
   measurement.
