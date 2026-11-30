@@ -35,6 +35,12 @@ spring:
   redis:
     password: ${AGENTFLOW_REDIS_PASSWORD:}
 
+  # Connection pool: keep the Hikari default (10). Measured (S14-15): the create path at 40–60 VUs
+  # is not connection-bound (~4 concurrent DB transactions on average), so the default is adequate.
+  # The cold-burst slowdown (~1s) is app warmup (JIT/connection warmup), not pool wait; under load
+  # the create latency is dominated by per-request work (JWT validation + DB transaction + event
+  # insert). Size per deployment in production (S15), not by copying this number.
+
 agentflow:
   app-name: agentflow-app
   http:

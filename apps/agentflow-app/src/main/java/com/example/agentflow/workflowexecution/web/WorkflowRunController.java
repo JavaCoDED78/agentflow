@@ -2,6 +2,7 @@ package com.example.agentflow.workflowexecution.web;
 
 import com.example.agentflow.common.Fingerprint;
 import com.example.agentflow.common.ProblemDetails;
+import com.example.agentflow.common.rate_limit.VerifiedTenantScope;
 import com.example.agentflow.identity.application.TenantContext;
 import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowexecution.application.AttemptRecord;
@@ -13,12 +14,15 @@ import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
+import jakarta.servlet.http.HttpServletRequest;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -46,9 +50,11 @@ import tools.jackson.databind.ObjectMapper;
  * overwrite. The request fingerprint is the lowercase-hex SHA-256 of the request payload, stored
  * opaque alongside the run and never used as an authorization source (invariant 8).
  *
- * <p>The {@code tenantId} is resolved from the verified security context per request (the {@link
- * TenantContextResolver} — the one HTTP-boundary source of tenant, invariant 1), never from the
- * request body, headers or configuration.
+ * <p>The {@code tenantId} is resolved from the verified security context on every request
+ * (invariant 1) — per request it comes from the <b>one</b> {@code TenantContextResolver}, except on
+ * the throttled create path where the tenant the rate-limit interceptor already gated for the same
+ * request is reused (S14-15, via the request attribute). The tenant is never read from the request
+ * body, headers or configuration.
  */
 @RestController
 @RequestMapping("/api/v1/runs")
@@ -71,6 +77,35 @@ public class WorkflowRunController {
   private TenantContext tenant() {
     return tenantContextResolver.resolveFromAuthentication(
         SecurityContextHolder.getContext().getAuthentication());
+  }
+
+  /**
+   * Resolves the verified tenant for the throttled {@code POST /api/v1/runs} path. The tenant the
+   * {@code RateLimitInterceptor} already gated for this same request is reused via the request
+   * attribute (S14-15): the endpoint and the interceptor run in the same request, so the controller
+   * never needs a second, identical tenant-status read. A request the interceptor did not throttle
+   * (no verified tenant, or a non-throttled path) leaves the attribute absent and falls back to the
+   * resolver, exactly as this controller has always done — the tenant authority stays the one
+   * {@link TenantContextResolver}.
+   */
+  private TenantContext tenant(HttpServletRequest request) {
+    UUID stashed = VerifiedTenantScope.of(request);
+    if (stashed != null) {
+      return new TenantContext(stashed, actor());
+    }
+    return tenant();
+  }
+
+  /**
+   * The verified actor of the current request's security context: the {@code sub} of the verified
+   * {@link Jwt}. Never the token itself.
+   */
+  private static String actor() {
+    Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+    if (authentication != null && authentication.getPrincipal() instanceof Jwt jwt) {
+      return jwt.getSubject();
+    }
+    return null;
   }
 
   /**
@@ -137,16 +172,19 @@ public class WorkflowRunController {
                       + "(invariant 1). Omit for an untraced create.")
           @RequestHeader(value = "traceparent", required = false)
           String traceparent,
-      @RequestBody String rawBody) {
+      @RequestBody String rawBody,
+      HttpServletRequest request) {
     CreateRunRequest parsed = parse(rawBody);
     UUID effectiveKey = resolveKey(idempotencyKey, parsed);
     // Feed the resolved key back into the request so the service deduplicates on it (the body's own
     // key is already folded in when the header is absent); the fingerprint is over that request.
-    CreateRunRequest request = new CreateRunRequest(parsed.workflowId(), effectiveKey);
-    String fingerprint = effectiveKey == null ? null : Fingerprint.sha256Hex(canonical(request));
-    TenantContext tenant = tenant();
+    CreateRunRequest requestBody = new CreateRunRequest(parsed.workflowId(), effectiveKey);
+    String fingerprint =
+        effectiveKey == null ? null : Fingerprint.sha256Hex(canonical(requestBody));
+    TenantContext tenant = tenant(request);
     RunDto run =
-        runService.createRun(tenant.tenantId(), tenant.actor(), request, fingerprint, traceparent);
+        runService.createRun(
+            tenant.tenantId(), tenant.actor(), requestBody, fingerprint, traceparent);
     return ResponseEntity.status(HttpStatus.ACCEPTED).body(run);
   }
 

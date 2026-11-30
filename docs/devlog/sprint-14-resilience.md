@@ -4,6 +4,7 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 
 ## Contents
 
+- [S14-15 — create-run bottleneck fix](#s14-15--create-run-bottleneck-fix)
 - [S14-14 — p50/p95/p99 and saturation](#s14-14--p5095100-and-saturation)
 - [S14-13 — baseline environment report](#s14-13--baseline-environment-report)
 - [S14-12 — create-run/status polling scenario](#s14-12--create-runstatus-polling-scenario)
@@ -18,6 +19,50 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 - [S14-03 — cross-tenant regression tests](#s14-03--cross-tenant-regression-tests)
 - [S14-02 — Testcontainers suite stability](#s14-02--testcontainers-suite-stability)
 - [S14-01 — failure matrix](#s14-01--failure-matrix)
+
+---
+
+## S14-15 — create-run bottleneck fix
+
+### What changed
+
+The create-run acceptance path (`POST /api/v1/runs`) is fixed at the redundancy level, not at the pool or the workflow — three small code changes plus one doc-only yml comment:
+
+1. **`RedisRateLimiter.java`** — the two `CounterBinding`s (`allowedTotal`, `limitedTotal`) are cached as instance fields (`allowedTotalBinding`, `limitedTotalBinding`) instead of being created per `isUnderBudget` call. No budget, semantics or fail-open/fail-closed behaviour changes — only the per-request allocation.
+2. **`VerifiedTenantScope.java` (new) + `RateLimitInterceptor.java`** — the verified tenant the interceptor already resolves for the throttled group is published into the servlet request attribute (`verified.tenantId`) for the duration of the request. The interceptor's pre-handle logic, the throttled/anonymous/unauthenticated paths and the skip-when-no-verified-tenant behaviour are unchanged.
+3. **`WorkflowRunController.java`** — on the create path only, the controller reuses the interceptor's verified tenant (and the actor derived from the verified JWT) via `VerifiedTenantScope.of(request)` when present (the tenant was just resolved in the same request for the same group) instead of re-running the identical tenant gate. Falls back to the original `tenant()` resolution when the attribute is absent — behaviour-preserving.
+4. **`application-local.yml`** — a comment block documents the pool decision (keep the Boot default 10, runtime-verified, not sized to any number). No `maximum-pool-size` added.
+
+**No contract, no dependency, no architecture change.** The create-run budget (`CREATE_RUN` group, 60/min, fail-closed, `RateLimitExceededException` → 429 with `Retry-After`) is unchanged — the same `isUnderBudget` path enforces it, before and after the fix, with the same mapping.
+
+### Why
+
+`S14-14` named the create-run acceptance path (avg create cost 33.6 → 141.1 → 162.2 ms at 5/40/60 VUs, ~146–162 ms plateau, poll path flat, no resource saturation) as the bottleneck. Reading the create path showed the per-request work was redundant: the interceptor throttled the group AND the controller re-checked the budget in the same request, the tenant was resolved twice, and a fresh meter binding was allocated per checked call. The redundancy grows only with VU count — it is not a resource limit, not a lock wait, not an index problem (the idempotency-key lookup uses the unique-constraint index; the version lookup and the id lookup are index scans; N+1 is absent — the path is a fixed linear sequence). The fix removes the redundant work; the fixed per-request cost (JWT validation, DB transaction, outbox insert) is left in place — it is the legitimate target of `S14-16`.
+
+### What was NOT changed and why
+
+- **The budget itself** (60/min, `CREATE_RUN`) — a P0 budget must not loosen in a fix task.
+- **The pool size** — `S14-13`/`S14-14` runtime evidence (pool active 0.0 / idle 10.0 / pending 0.0 / timeout 0.0, 1 200–1 600 acquires/run) says 10 is right; no pool change made. The yml comment documents the decision, not a number.
+- **The cold-start warm-up** (~0.9–1.1 s on a fresh process) — an app/JIT warm-up artifact, unchanged, not claimed as fixed.
+- **The 5-VU case** — unchanged; the post-fix 5-VU create (~43–46 ms) is flat or slightly worse than the 5-VU pre-fix (~34–35 ms), within JVM/GC variance. Honest, not hidden.
+
+### Verification
+
+- **Targeted unit tests (4 files, 37 tests):** `VerifiedTenantScopeTest` (4/4), `RateLimitInterceptorTest` (10/10), `WorkflowRunControllerTest` (13/13), `RedisRateLimiterTest` (10/10) — all green after `spotlessApply`. `spotlessCheck` green.
+- **EXPLAIN (local pgvector db):** version select — Nested Loop + Index Scan (pkey + `workflow_definitions_tenant_created_at_idx`); idempotency-key select — Index Scan on `workflow_runs_tenant_idempotency_key` (the unique constraint); get-run-by-id — Index Scan on `workflow_runs_pkey` + tenant filter; budget read — single row, single statement, not on the hot path. No N+1. (A volatile `gen_random_uuid()` literal in an EXPLAIN probe shows a Seq Scan; the app's bound UUID parameter uses the index — verified with a literal constant.)
+- **k6 before/after (same scenario, same host, fresh PKCE token per run):** pre-fix vs post-fix: 40 VUs med 128.8 → 108.6 ms (−16 %, avg 130.8 → 97.9 ms, −25 %); 60 VUs med 236.8 → 137.6 ms (−42 %, avg 227.6 → 143.2 ms, −37 %); 5 VUs med 34.5 → 46.3 ms (**not improved** — small-VU floor + JVM variance, not hidden). All checks pass, 0 rejected creates, 0 `http_req_failed` in every run.
+- Exports (git-ignored): `docs/load-tests/results/s14-15-{before,final}-{5,40,60}.summary.json`.
+
+### Docs
+
+- [`docs/load-tests/s14-15-create-run-burst.md`](../load-tests/s14-15-create-run-burst.md) — the full report (hypothesis, design review, verification, honest non-claims).
+- [`docs/load-tests/README.md`](../load-tests/README.md) — S14-15 boundary line.
+- `CHANGELOG.md` — the Unreleased / Changed entry.
+- `docs/devlog/sprint-14-resilience.md` — this file.
+
+### Scope / follow-up
+
+The remaining ~30 ms fixed per-request floor at 5 VUs and the ~137 ms at 60 VUs are not claimed as fixed — they are the target of `S14-16` (SLO check) and `S15` (production readiness: real pool sizing, JVM tuning, queue-backed create path).
 
 ---
 

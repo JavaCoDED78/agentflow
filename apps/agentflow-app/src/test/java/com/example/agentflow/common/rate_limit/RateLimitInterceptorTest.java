@@ -18,6 +18,7 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 class RateLimitInterceptorTest {
@@ -57,6 +58,37 @@ class RateLimitInterceptorTest {
     // HandlerMapping attribute is unset in this unit test, so the resolver falls back to the URI.
     when(request.getRequestURI()).thenReturn("/api/v1/runs");
     return request;
+  }
+
+  @Test
+  void stashes_the_resolved_tenant_for_the_controller() {
+    // S14-15: the resolved tenant is handed to the controller via the request attribute, so the
+    // controller does not re-run the identical tenant gate for this same request.
+    RateLimitInterceptor interceptor = interceptor(3);
+    MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/runs");
+
+    assertThat(interceptor.preHandle(request, null, null)).isTrue();
+
+    assertThat(VerifiedTenantScope.of(request)).isEqualTo(TENANT);
+  }
+
+  @Test
+  void does_not_stash_when_the_request_carries_no_verifiable_tenant() {
+    // No verified tenant (the permitAll test-profile path): the request is not throttled and the
+    // attribute is never set — the controller must fall back to the resolver, never to a default.
+    RateLimitPolicy policy = policy(3, RateLimitGroup.CREATE_RUN);
+    RateLimitInterceptor interceptor =
+        new RateLimitInterceptor(
+            new InMemoryRateLimiter(policy, Clock.fixed(BASE, UTC), 10_000),
+            policy,
+            new EndpointGroupResolver(),
+            authentication -> null);
+    MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/runs");
+
+    assertThat(interceptor.preHandle(request, null, null)).isTrue();
+
+    assertThat(VerifiedTenantScope.of(request)).isNull();
+    assertThat(request.getAttribute(VerifiedTenantScope.ATTRIBUTE)).isNull();
   }
 
   @Test

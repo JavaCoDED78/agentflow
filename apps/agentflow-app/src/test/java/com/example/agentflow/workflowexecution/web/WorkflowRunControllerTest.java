@@ -15,6 +15,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.agentflow.common.error.GlobalExceptionHandler;
+import com.example.agentflow.common.rate_limit.VerifiedTenantScope;
 import com.example.agentflow.identity.application.TenantContext;
 import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowexecution.application.AttemptRecord;
@@ -22,6 +23,7 @@ import com.example.agentflow.workflowexecution.application.CreateRunRequest;
 import com.example.agentflow.workflowexecution.application.RunDto;
 import com.example.agentflow.workflowexecution.application.RunService;
 import com.example.agentflow.workflowexecution.domain.WorkflowRunState;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
@@ -34,6 +36,9 @@ import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
@@ -282,6 +287,61 @@ class WorkflowRunControllerTest {
         .andExpect(jsonPath("$.attempt").doesNotExist());
 
     verify(runService).requestCancellation(eq(TENANT), eq(runId), eq("test-actor"));
+  }
+
+  @Test
+  void create_reuses_the_tenant_the_interceptor_stashed_and_skips_the_resolver() throws Exception {
+    // Simulate the rate-limit interceptor having gated this same request (S14-15): the verified
+    // tenant is carried in the request attribute, so the controller must NOT re-run the identical
+    // tenant gate. The resolver is never called; the run is created under the stashed tenant.
+    UUID stashed = UUID.randomUUID();
+    RunDto run = queuedRun();
+    when(runService.createRun(any(), any(), any(), isNull(), isNull())).thenReturn(run);
+
+    mockMvc
+        .perform(
+            post("/api/v1/runs")
+                .requestAttr(VerifiedTenantScope.ATTRIBUTE, stashed)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body()))
+        .andExpect(status().isAccepted());
+
+    verify(tenantContextResolver, never()).resolveFromAuthentication(any());
+    verify(runService).createRun(eq(stashed), any(), requestCaptor.capture(), isNull(), isNull());
+  }
+
+  @Test
+  void create_on_the_stashed_path_derives_the_actor_from_the_jwt() throws Exception {
+    // The stashed path trusts the interceptor's tenant, but still derives the actor from the
+    // verified JWT alone (never the request body): same contract as the resolver, cheaper path.
+    UUID stashed = UUID.randomUUID();
+    Jwt jwt =
+        Jwt.withTokenValue("test-token")
+            .header("alg", "RS256")
+            .subject("stash-actor")
+            .issuedAt(Instant.now())
+            .expiresAt(Instant.now().plusSeconds(300))
+            .build();
+    SecurityContextHolder.getContext()
+        .setAuthentication(new UsernamePasswordAuthenticationToken(jwt, null, List.of()));
+    try {
+      RunDto run = queuedRun();
+      when(runService.createRun(any(), any(), any(), isNull(), isNull())).thenReturn(run);
+
+      mockMvc
+          .perform(
+              post("/api/v1/runs")
+                  .requestAttr(VerifiedTenantScope.ATTRIBUTE, stashed)
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .content(body()))
+          .andExpect(status().isAccepted());
+
+      verify(tenantContextResolver, never()).resolveFromAuthentication(any());
+      verify(runService)
+          .createRun(eq(stashed), eq("stash-actor"), requestCaptor.capture(), isNull(), isNull());
+    } finally {
+      SecurityContextHolder.clearContext();
+    }
   }
 
   private static RunDto queuedRun() {

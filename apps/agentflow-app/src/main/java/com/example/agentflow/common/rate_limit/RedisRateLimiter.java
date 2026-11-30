@@ -16,8 +16,10 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Clock;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -111,6 +113,20 @@ public final class RedisRateLimiter implements RateLimiter {
   private final Counter failoverMeter;
 
   /**
+   * Per-window meters, pre-registered once at construction (S14-15): the {@code succeeded} latency
+   * timer and one {@code allowed}/{@code limited} decision counter per known group.
+   * Pre-registration removes the register-and-find work from every throttled request; the meters
+   * are reused for the lifetime of the adapter and are never removed. The failure-path meters
+   * ({@code failed} latency, the error counter, the {@code fallback} decision) stay lazy — they are
+   * created only when the failure path runs, so a healthy deployment registers only what it records
+   * (S13-22).
+   */
+  private final Timer latencySucceeded;
+
+  private final Map<RateLimitGroup, Counter> decisionAllowed;
+  private final Map<RateLimitGroup, Counter> decisionLimited;
+
+  /**
    * @param policy the resolved per-group policy; the value the adapter uses to derive budgets
    * @param redis the template driving the atomic {@link #SCRIPT}
    * @param failover the in-memory limiter to fall back to on Redis unavailability; mandatory, never
@@ -142,6 +158,37 @@ public final class RedisRateLimiter implements RateLimiter {
         meterRegistry != null
             ? Counter.builder("agentflow.redis.rate_limit.fallback_open").register(meterRegistry)
             : null;
+    this.latencySucceeded =
+        meterRegistry != null
+            ? Timer.builder(COMMAND_LATENCY_METRIC)
+                .tag("operation", OPERATION)
+                .tag("result", "succeeded")
+                .description(
+                    "Redis command latency in seconds (S13-22); bounded operation/result labels")
+                .register(meterRegistry)
+            : null;
+    this.decisionAllowed = new EnumMap<>(RateLimitGroup.class);
+    this.decisionLimited = new EnumMap<>(RateLimitGroup.class);
+    if (meterRegistry != null) {
+      for (RateLimitGroup group : RateLimitGroup.values()) {
+        decisionAllowed.put(group, registerDecisionCounter(group, "allowed"));
+        decisionLimited.put(group, registerDecisionCounter(group, "limited"));
+      }
+    }
+  }
+
+  private Counter registerDecisionCounter(RateLimitGroup group, String result) {
+    try {
+      return Counter.builder(DECISION_METRIC)
+          .tag("group", group.name().toLowerCase(Locale.ROOT))
+          .tag("result", result)
+          .description(
+              "Rate-limit decisions (S13-22); bounded group/result labels, never a tenant or key")
+          .register(meterRegistry);
+    } catch (RuntimeException | Error ignored) {
+      // Metering must never fail a business call.
+      return null;
+    }
   }
 
   @Override
@@ -199,12 +246,17 @@ public final class RedisRateLimiter implements RateLimiter {
       return;
     }
     try {
+      long elapsed = Math.max(0L, System.nanoTime() - startNanos);
+      if ("succeeded".equals(result) && latencySucceeded != null) {
+        latencySucceeded.record(elapsed, TimeUnit.NANOSECONDS);
+        return;
+      }
       Timer.builder(COMMAND_LATENCY_METRIC)
           .tag("operation", OPERATION)
           .tag("result", result)
           .description("Redis command latency in seconds (S13-22); bounded operation/result labels")
           .register(meterRegistry)
-          .record(Math.max(0L, System.nanoTime() - startNanos), TimeUnit.NANOSECONDS);
+          .record(elapsed, TimeUnit.NANOSECONDS);
     } catch (RuntimeException | Error ignored) {
       // Metering must never fail a business call.
     }
@@ -236,13 +288,20 @@ public final class RedisRateLimiter implements RateLimiter {
       return;
     }
     try {
-      Counter.builder(DECISION_METRIC)
-          .tag("group", group.name().toLowerCase(Locale.ROOT))
-          .tag("result", result)
-          .description(
-              "Rate-limit decisions (S13-22); bounded group/result labels, never a tenant or key")
-          .register(meterRegistry)
-          .increment();
+      Counter counter = null;
+      if ("allowed".equals(result)) {
+        counter = decisionAllowed.get(group);
+      } else if ("limited".equals(result)) {
+        counter = decisionLimited.get(group);
+      }
+      if (counter == null) {
+        // The fallback decision (and any failure path) stays lazy-registered: a healthy
+        // deployment does not pay for meters it never records (S13-22).
+        counter = registerDecisionCounter(group, result);
+      }
+      if (counter != null) {
+        counter.increment();
+      }
     } catch (RuntimeException | Error ignored) {
       // Metering must never fail a business call.
     }
