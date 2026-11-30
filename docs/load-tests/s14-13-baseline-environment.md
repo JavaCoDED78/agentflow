@@ -140,9 +140,9 @@ Aggregates across the five r2 runs: create avg-of-avg **39.1 ms** (median 39.3, 
 ## Limits and known gaps (stated, not hidden)
 
 - **The scenario is workerless.** Every run reaches the horizon; no `SUCCEEDED`/`FAILED`/`CANCELLED` outcome is observable, no workflow duration is measured, and this is an HTTP-path measurement (create + status-read latency), not a workflow-duration or terminal-status measurement.
-- **No performance claims** — this is an environment/variability description. p50/p95/p99 latency targets, throughput and saturation are `S14-14`, which has **not** been measured.
+- **No performance claims** — this is an environment/variability description. p50/p95/p99 latency targets, throughput and saturation are `S14-14`, which is now measured — [`s14-14-saturation-report.md`](s14-14-saturation-report.md) (the same scenario, swept 5–60 VUs, with a 6 s prometheus sampler).
 - **Run-1 is excluded from steady-state variability** (stated in the table and above). The 162.6 ms create outlier is kept visible in the table for honesty.
-- **CPU/memory utilization is still not sampled during the runs** — no k6 `--no-summary` memory/CPU capture or host-side sampler was attached. The environment is described, not load-profiled.
+- **CPU/memory utilization is not sampled during the S14-13 baseline runs** — no k6 `--no-summary` memory/CPU capture or host-side sampler was attached. The environment is described, not load-profiled.
 - **No cross-instance sampling** — the r2 batch re-ran on the same host/instance class as the baseline; no independent hardware was used.
 - **The broker is empty**, so there is no Kafka lag/outbox age to report (see Kafka above).
 - **The working tree is dirty** (39 modified files, uncommitted) — the measured build includes uncommitted changes; the app is not a release artifact.
