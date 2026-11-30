@@ -371,18 +371,19 @@ The unit/integration split is explicit: `integrationTest` runs a separate source
 
 The create-run/status-polling k6 scenario (`S14-12`) measures the API path — `POST /api/v1/runs` (202) and `GET /api/v1/runs/{runId}` (200) until a run reaches a terminal state or the polling horizon elapses — with a fixed dataset (one pinned workflow id, a fixed payload, unique per-run idempotency keys) and a machine-readable `--summary-export` JSON. It calls no LLM.
 
-Prerequisite: the API running (`./gradlew :apps:agentflow-app:bootRun --args='--spring.profiles.active=local'`) with an **active workflow** in the local database (the HTTP API has no version-create endpoint — a draft is created through the service layer or an integration test).
+Prerequisite: the API running (`./gradlew :apps:agentflow-app:bootRun --args='--spring.profiles.active=local'`) with an **active workflow** in the local database (the HTTP API has no version-create endpoint — a draft is created through the service layer or an integration test) and a local `tenant-a-member` token (local dev is authenticated; the token is minted with `scripts/get-user-token.py` and passed through the environment — see [`docs/load-tests/README.md`](docs/load-tests/README.md) "Get a token").
 
 ```bash
 mkdir -p docs/load-tests/results
-k6 run \
+TOKEN=$(python3 scripts/get-user-token.py tenant-a-member)   # fresh token per run
+TOKEN=$TOKEN k6 run \
   -e BASE_URL=http://localhost:8080 \
   -e WORKFLOW_ID=<fixed workflow UUID> \
   --summary-export=docs/load-tests/results/create-run-status.summary.json \
   docs/load-tests/create-run-status.k6.js
 ```
 
-The full scenario documentation, configuration reference and output-metric catalogue live in [`docs/load-tests/README.md`](docs/load-tests/README.md). This scenario is a smoke/shape tool, **not** a performance baseline — the baseline environment is `S14-13` and the p50/p95/p99 measurement is `S14-14`.
+The full scenario documentation, configuration reference and output-metric catalogue live in [`docs/load-tests/README.md`](docs/load-tests/README.md). The baseline environment (`S14-13`) is measured — [`docs/load-tests/s14-13-baseline-environment.md`](docs/load-tests/s14-13-baseline-environment.md) freezes the environment, the 5-run variability and the known gaps; the p50/p95/p99 measurement is `S14-14` and is not measured — this scenario is a smoke/shape tool, not a performance baseline.
 
 ## Security
 

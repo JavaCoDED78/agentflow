@@ -4,6 +4,7 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 
 ## Contents
 
+- [S14-13 — baseline environment report](#s14-13--baseline-environment-report)
 - [S14-12 — create-run/status polling scenario](#s14-12--create-runstatus-polling-scenario)
 - [S14-11 — dependency/secret/container scanning](#s14-11--dependencysecretcontainer-scanning)
 - [S14-10 — upload/parser abuse regression pack](#s14-10--uploadparser-abuse-regression-pack)
@@ -16,6 +17,38 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 - [S14-03 — cross-tenant regression tests](#s14-03--cross-tenant-regression-tests)
 - [S14-02 — Testcontainers suite stability](#s14-02--testcontainers-suite-stability)
 - [S14-01 — failure matrix](#s14-01--failure-matrix)
+
+---
+
+## S14-13 — baseline environment report
+
+### What changed
+
+No code change. The baseline environment is frozen into [`docs/load-tests/s14-13-baseline-environment.md`](../load-tests/s14-13-baseline-environment.md): two batches of the `create-run/status-polling` scenario (`S14-12`) against the local workerless API — the baseline batch (5 runs) and a round-2 batch with mid-run HikariCP pool scrapes via `/actuator/prometheus` — with the host (CPU/RAM/OS), the app's role and versions (Temurin JDK 25.0.4.1+1, Spring Boot 4.1.1, Spring AI 2.0.1), the Docker images (pgvector/pgvector 0.8.6-pg18, redis 8.10.2, apache/kafka 4.3.1, keycloak 26.8.2, garage 2.4.1), the DB pool (HikariCP, **runtime-verified** — Boot default 10, never saturates; the pool instrument group is enabled and exposed via the prometheus endpoint, S13-02), the Kafka broker state (0 topics — expected in the api-only profile), the worker replicas (0) and the cache state (Redis up, 0 keys, un-cached read path), plus the per-run variability and the run-1 warm-up exclusion kept visible.
+
+### Why
+
+`S14-13` is the P0 baseline task: "зафиксировать baseline environment — CPU/RAM, OS, Docker image versions, DB pool, Kafka partitions, worker replicas, cache state; повторить эксперимент несколько раз". The scenario (`S14-12`) was deliberately a shape tool, not a baseline; without this record there is no stated, verifiable starting point for the `S14-14` p50/p95/p99/saturation measurement, and the variability of the load metrics cannot be distinguished from a single happy-path run.
+
+### Verification
+
+Two batches of the scenario (`k6 run`), each with a **fresh `tenant-a-member` token** (authorization-code + PKCE, `scripts/get-user-token.py`, token captured in the shell and passed through the environment — never echoed, never in argv, never in the repo), against the local workerless API (`local` profile, no worker, no consumers):
+
+- Baseline batch (run-1 … run-5, ~10:30–10:46, app started without pool evidence): all five runs 5 creates (every create `202 Accepted`, 5/5 checks), 600 polls (every poll `200`, 600/600 checks), 0 rejected creates (the rejected counter stays 0 and does not appear in k6's export), 0 `http_req_failed` (0/605 per run), 5 runs at the horizon every time, `iteration_duration` median 61.6–62.2 s. Raw output: `docs/load-tests/results/run-{1..5}.summary.json` (git-ignored).
+- Round-2 batch (run-1-r2 … run-5-r2, ~11:49–12:00, fresh app instance + mid-run HikariCP pool scrapes): all five runs 5 creates / 600 polls / 5 horizon / 0 failed; `iteration_duration` median 61.7–62.0 s. Raw output: `docs/load-tests/results/run-{1..5}-r2.summary.json` (git-ignored).
+- **Baseline steady-state (run-1 excluded):** create avg-of-avg **38.9 ms** (runs 2–5: 38.3, 34.7, 35.2, 47.3 → mean 38.9, median 36.7, min 34.7, max 47.3; sample CV ≈ 15 %, population CV ≈ 13 %), poll avg-of-avg **14.6 ms** (per-run means 12.5, 14.6, 14.6, 14.9, 16.2 → median 14.6; p95 14.9–21.1 ms; max 74.2 ms in run-5). **The baseline run-1 is excluded as a cold-start outlier** (162.6 ms ≈ 4.2× the steady-state mean; including it raises the average to 63.6 ms — ~1.6×, not 4–5×) and is kept visible in the report's table for honesty.
+- **Round-2:** create avg-of-avg **39.1 ms** (median 39.3, min 35.3, max 43.5), poll avg-of-avg **14.8 ms** (median 14.6, min 13.1, max 16.0), per-run poll p95 19.2–26.0 ms, max 79.3 ms in run-1-r2 — its create (39.3 ms) sits inside the steady-state range (35.3–43.5 ms), the warm-up signature the baseline run-1 showed is absent, and no warm-up exclusion is applied (the app had been up ~4 min — warm-ish, not a fresh JVM, so the claim rests on the numbers, not the clock). **Pool evidence (mid-run, ~25 s in):** cumulative acquires 1850 → 3047 → 4274 → 5491 → 7108 (Δ ~1 200–1 600 per run); `active` 0.0 at every scrape instant; `idle` 10.0; `pending` 0.0; `timeout_total` 0.0; `acquire_seconds_max` 0.0295 s; `usage_seconds_max` 0.0240 s; `creation_seconds_count` 9 (cumulative). The pool is sized at the Boot default (10) and never saturates, never waits, never times out.
+- The prometheus endpoint is reachable and re-verified (S13-02: `prometheus` is in the allow-list; it sits behind the default-deny secured chain — anonymous `401`, a Bearer token required — so a scrape must carry one).
+
+### Docs
+
+- [`docs/load-tests/s14-13-baseline-environment.md`](../load-tests/s14-13-baseline-environment.md) — the frozen environment + 5-run variability + known gaps + the round-2 batch with runtime pool readings.
+- [`docs/load-tests/README.md`](../load-tests/README.md) — the "Get a token" section (the working-tree k6 script authenticates via `TOKEN`; the anonymous path rejects every request), the S14-13 boundary line (S14-13 measured, S14-14 still unmeasured) and the k6 zero-counter-omitted honesty note.
+- `CHANGELOG.md` — the Unreleased / Added entry (this task).
+
+### Scope / follow-up
+
+This task ships the frozen environment, the variability and the runtime pool readings, not a performance claim. The p50/p95/p99/saturation measurement (`S14-14`) and the cache decision (`S14-18`) remain open; nothing here is a latency target.
 
 ---
 
@@ -62,7 +95,7 @@ No performance number is claimed: the mock ran in milliseconds and the smoke run
 
 ### Scope / follow-up
 
-This task ships the scenario and the commands, not a measurement. The baseline environment report (`S14-13`) and the p50/p95/p99/saturation measurement with resource usage (`S14-14`) are out of scope; the scenario is deliberately not presented as a baseline. The workerless default keeps the full workflow duration and the terminal-status distribution invisible — both are operator choices (a worker-capable deployment) and are stated as such, never as a fact about the default scenario.
+This task ships the scenario and the commands, not a measurement. The baseline environment report (`S14-13`) is recorded here with its own section; the p50/p95/p99/saturation measurement with resource usage (`S14-14`) is out of scope and is still not measured. The workerless default keeps the full workflow duration and the terminal-status distribution invisible — both are operator choices (a worker-capable deployment) and are stated as such, never as a fact about the default scenario.
 
 ---
 
