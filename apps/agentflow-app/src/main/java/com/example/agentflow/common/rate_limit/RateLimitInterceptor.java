@@ -72,6 +72,10 @@ public final class RateLimitInterceptor implements HandlerInterceptor {
       // never fabricated. See the class Javadoc.
       return true;
     }
+    // S14-15: hand the resolved tenant to the controller through the request attribute so the
+    // controller does not re-run the identical tenant gate for this same request. The controller
+    // still falls back to the resolver when the attribute is absent (a non-throttled path).
+    VerifiedTenantScope.stash(request, tenant);
     RateLimitKey key = new RateLimitKey(tenant, principal(authentication), group);
     Integer remaining = rateLimiter.remaining(key).orElse(null);
     // S04-16: the caller owns the reject decision and the Retry-After window. A budget of N serves

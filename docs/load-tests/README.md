@@ -4,11 +4,13 @@
 create-run + status polling path (`S14-12`, P0). It is deliberately a small,
 fixed-parameter scenario — the platform's production-readiness numbers come from
 `S14-13` (baseline environment) and `S14-14` (p50/p95/p99 and saturation), which
-measure this scenario and record the results. `S14-13` (baseline environment) is
-done — see [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md);
-`S14-14` (p50/p95/p99, throughput, saturation) is measured — see
-[`s14-14-saturation-report.md`](s14-14-saturation-report.md) — and the evidence is
-the swept export under `docs/load-tests/results/`. This
+measure this scenario and record the results. `S14-13` (baseline environment) is done — see
+[`s14-13-baseline-environment.md`](s14-13-baseline-environment.md); `S14-14`
+(p50/p95/p99, throughput, saturation) is measured — see
+[`s14-14-saturation-report.md`](s14-14-saturation-report.md); and `S14-15` (the
+create-run bottleneck — hypothesis, fix, before/after) is done — see
+[`s14-15-create-run-burst.md`](s14-15-create-run-burst.md). The evidence is the swept
+export under `docs/load-tests/results/`. This
 directory is the source of truth for **where the scenarios live and how to run
 them**, not for any performance claim beyond those reports' recorded numbers.
 
@@ -149,7 +151,7 @@ command above writes one file there.
 
 ## What this scenario does not prove
 
-- **No performance claims beyond the recorded reports** — the baseline environment is `S14-13` and the p50/p95/p99/saturation numbers are `S14-14`, both measured; see [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md) and [`s14-14-saturation-report.md`](s14-14-saturation-report.md). Read those reports as local-host `api`-only numbers, not a production claim.
+- **No performance claims beyond the recorded reports** — the baseline environment is `S14-13`, the p50/p95/p99/saturation numbers are `S14-14` and the create-run bottleneck fix is `S14-15`, all measured; see [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md), [`s14-14-saturation-report.md`](s14-14-saturation-report.md) and [`s14-15-create-run-burst.md`](s14-15-create-run-burst.md). Read those reports as local-host `api`-only numbers, not a production claim.
 - **No workflow duration** — without a worker attached, every run stays `QUEUED`
   and the polls end at the horizon. Full workflow duration is a different
   measurement.
