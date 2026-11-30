@@ -90,10 +90,10 @@ class DuplicateAndReorderedEventsIT {
   // --- duplicates ---------------------------------------------------------------------------
 
   /**
-   * S14-04 (duplicates): the same {@code event_id} delivered five times must drive the business
-   * transition exactly once — the first claim proceeds, the rest are {@link
-   * InboxConsumeResult#OTHER_CLAIMED}, and precisely one history row and one {@code PROCESSED}
-   * inbox row exist.
+   * S14-04 (duplicates) / S14-16 SLO target 5: the same {@code event_id} delivered <b>100</b> times
+   * must drive the business transition exactly once — the first claim proceeds, every redelivery is
+   * {@link InboxConsumeResult#OTHER_CLAIMED}, and precisely one history row and one {@code
+   * PROCESSED} inbox row exist.
    */
   @Test
   @Timeout(value = 120, unit = TimeUnit.SECONDS)
@@ -116,16 +116,16 @@ class DuplicateAndReorderedEventsIT {
         };
 
     List<InboxConsumeResult> results = new ArrayList<>();
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 100; i++) {
       results.add(inbox.consume(CONSUMER, InboxMessage.claiming(CONSUMER, eventId), action));
     }
 
     // first claim proceeds; every redelivery is skipped by the dedup fence
     assertThat(results.get(0)).isEqualTo(InboxConsumeResult.PROCESSED);
-    for (int i = 1; i < 5; i++) {
+    for (int i = 1; i < 100; i++) {
       assertThat(results.get(i)).isEqualTo(InboxConsumeResult.OTHER_CLAIMED);
     }
-    // the business effect ran exactly once — never five times, never four times
+    // the business effect ran exactly once — never 100 times, never 99 times
     assertThat(effects.get()).isEqualTo(1);
     // the run moved QUEUED -> RUNNING exactly once: one history row, no second transition
     assertThat(events.historyByRun(tenant, runId)).hasSize(1);
