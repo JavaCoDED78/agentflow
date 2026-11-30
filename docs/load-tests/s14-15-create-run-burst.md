@@ -129,5 +129,5 @@ Same local `api`-only environment, same `k6 v2.2.0`, fresh `tenant-a-member` PKC
 
 ## 7. Follow-up
 
-- **S14-16** (SLO check): the create-run acceptance path is measured and fixed; the SLO budget (create-run p95 ≤ 200 ms?) is a new question, not answered here.
+- **S14-16** (SLO check): the create-run acceptance path is measured and fixed; the SLO target is recorded — [`s14-16-slo-assessment.md`](s14-16-slo-assessment.md) walks the section 12.3 targets against the measured results (the `POST /runs` p95 ≤ 500 ms target passes: p95 140.1 ms at 40 VUs / 244.5 ms at 60 VUs, bracketing 50 VUs).
 - **S15 production-readiness**: real pool sizing, JVM tuning, a queue-backed create path — not in this task.

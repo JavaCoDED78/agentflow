@@ -4,6 +4,7 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 
 ## Contents
 
+- [S14-16 — SLO assessment (incl. follow-up: both initially-unproven targets closed)](#s14-16--slo-assessment)
 - [S14-15 — create-run bottleneck fix](#s14-15--create-run-bottleneck-fix)
 - [S14-14 — p50/p95/p99 and saturation](#s14-14--p5095100-and-saturation)
 - [S14-13 — baseline environment report](#s14-13--baseline-environment-report)
@@ -19,6 +20,49 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 - [S14-03 — cross-tenant regression tests](#s14-03--cross-tenant-regression-tests)
 - [S14-02 — Testcontainers suite stability](#s14-02--testcontainers-suite-stability)
 - [S14-01 — failure matrix](#s14-01--failure-matrix)
+
+---
+
+## S14-16 — SLO assessment
+
+### What changed
+
+No code change, no contract change. `S14-16` (P0) — the SLO check against the section 12.3 targets — is recorded in [`docs/load-tests/s14-16-slo-assessment.md`](../load-tests/s14-16-slo-assessment.md): every target is walked against the measured record (k6 `--summary-export` files from S14-13/S14-14/S14-15) and the real integration tests, and the outcome is recorded per target — achieved (PASS with the exact evidence and numbers), not achieved (the reason and the next hypothesis). Five targets: three PASS on recorded evidence (targets 1, 2, 4), and two PASS (test-backed) — target 3 (commit→publish latency) and target 5 (100 duplicates) were recorded as not proven in the first writing and are now closed by the same-day follow-up (new/extended integration tests). **No threshold in section 12.3 is tuned to turn a gap green.**
+
+Target by target:
+
+1. **`POST /runs` p95 ≤ 500 ms at 50 concurrent clients** — PASS. The k6 post-fix exports (`s14-15-final-*.summary.json`, same host, fresh PKCE token per run): 40 VUs p95 140.1 ms, 60 VUs p95 244.5 ms — bracketing 50 VUs, no stitched number. The 60-VU p95 is still well under the 500 ms ceiling.
+2. **`GET /runs/{id}` p95 ≤ 250 ms (warm cache, small tables)** — PASS on the numbers (poll p95 ≤ 15.7 ms at 5 VUs / ≤ 29.0 ms at 40 VUs / ≤ 39.7 ms at 60 VUs) with the honest caveat: **the cache is not live** (0 keys, no GET cache — `S14-18` owns the decision), so the target's "warm cache" condition is vacuous today and the numbers are the **uncached** read path. The target's ceiling is ~6× above the measured p95 either way.
+3. **20 events/sec: DB commit → Kafka publish p95 ≤ 2 s** — PASS (test-backed, follow-up). The local `api`-only profile wires no outbox-publisher trigger (0 topics, rows accumulate by design); the first-writing assessment recorded this as NOT MEASURED. The follow-up closed it with a new integration test: `OutboxCommitToPublishLatencyIT` drives the real `OutboxPublisherService` + production `KafkaMessageDeliverer` (acks=all) at an exact 20.0 events/sec cadence (100 events) and measures commit → broker-ack latency — fresh runs: p50 = 32 ms / p95 = 241–280 ms / p99 = 366–403 ms / max = 409 ms, ~7× under the 2 s budget. See the Follow-up section in the assessment.
+4. **Worker killed mid-step: unfinished run recovered within 60 s of lease expiry** — PASS (test-backed). `WorkflowWorkerCrashRecoveryIT` (S07-15) re-claims within the 60 s SLA after a killed worker's lease expires; the production defaults (30 s lease + 5 s recovery scan = 35 s detection horizon) are well inside the 60 s bound. The only live proof is the test — not a local-profile measurement.
+5. **100 duplicates of one event ID → 1 transition + 1 record** — PASS (test-backed, follow-up). The mechanism was proven at the 2-copy and 5-copy shapes (`ReliabilityScenarioIT`, `DuplicateAndReorderedEventsIT`) at first writing; the follow-up extended the sequential-delivery case to **100 deliveries** — 1 `PROCESSED`, 99 `OTHER_CLAIMED`, one transition + one history row + one inbox row, run `RUNNING` — 3/3 fresh on this tree, no production change.
+
+### Why
+
+`S14-15`'s follow-up (the remaining ~30 ms fixed per-request floor and the ~137 ms plateau at 60 VUs "are the target of S14-16 (SLO check) and S15 work"), plus the plan's `S14-16` — "проверить targets раздела 12.3; записать достигнутое и недостигнутое, причину и следующую гипотезу; не подгонять threshold ради зелёного отчёта". The S14-14/S14-15 reports deliberately did not state a production SLO verdict — the SLO check is this task.
+
+### Verification
+
+- Fresh on this tree (2026-11-30): `./gradlew :apps:agentflow-app:integrationTest --tests '*WorkflowWorkerCrashRecoveryIT' --rerun-tasks` — 1 test, 0 failures, XML `tests="1"`, `failures="0"`, `errors="0"`; `./gradlew :apps:agentflow-app:integrationTest --tests '*DuplicateAndReorderedEventsIT' --rerun-tasks` — 3 tests, 0 failures, XML `tests="3"` (the 100-copy case is the second test); `./gradlew :apps:agentflow-app:integrationTest --tests '*OutboxCommitToPublishLatencyIT' --rerun-tasks` — 1 test, 0 failures, XML `tests="1"`, p95 = 241–280 ms over three runs; `./gradlew check --rerun-tasks` — BUILD SUCCESSFUL, 16/16 tasks (unit + architecture + formatting + OpenAPI gate).
+- k6 exports read directly (git-ignored, recorded as S14-15's exports measured on this tree, not re-run here): `s14-15-final-{5,40,60}.summary.json` — create p95 46.3 / 140.1 / 244.5 ms, poll p95 15.7 / 29.0 / 39.7 ms, 0 failed checks, 0 rejected creates.
+- The `s14-15` follow-up sentence ("S14-16 … a new question, not answered here") is updated — the SLO check has landed.
+- `git diff --check`.
+
+### Docs
+
+- [`docs/load-tests/s14-16-slo-assessment.md`](../load-tests/s14-16-slo-assessment.md) — this assessment (target-by-target table, evidence, non-claims, verification + the follow-up section closing the two initially-unproven targets).
+- [`docs/load-tests/README.md`](../load-tests/README.md) — S14-16 boundary line + honesty line.
+- [`docs/load-tests/s14-15-create-run-burst.md`](../load-tests/s14-15-create-run-burst.md) — follow-up sentence updated (pending → recorded).
+- [`docs/README.md`](../README.md) — load-tests tree + table row; observability row (SLO assessment landed, formal SLO definitions remain `S16-14`).
+- [`docs/observability/README.md`](../observability/README.md) — the "SLO status — honestly" paragraph.
+- [`docs/observability/metrics.md`](../observability/metrics.md) — the SLO-definitions line.
+- [`README.md`](../../README.md) — the Load-testing section.
+- `CHANGELOG.md` — the Unreleased / Added entry.
+- `docs/devlog/sprint-14-resilience.md` — this file.
+
+### Scope / follow-up
+
+The two initially-unproven targets are **closed by the same-day follow-up** (`OutboxCommitToPublishLatencyIT` — new, and the `DuplicateAndReorderedEventsIT` extension to 100 deliveries) — test-scoped, no production change; see the Follow-up section in the assessment. One bounded remainder remains and is recorded as such, not claimed as fixed: the **live-broker proof of the 2 s target** through the full `messaging` profile (the production `agentflow.kafka.producer.enabled=true` wiring and `OutboxPublisherService`'s own scheduled trigger are unchanged) — the current evidence is the integration-test shape. `S14-17` (test strategy + benchmark methodology) and `S14-18` (GET cache decision) remain open.
 
 ---
 
@@ -62,7 +106,7 @@ The create-run acceptance path (`POST /api/v1/runs`) is fixed at the redundancy 
 
 ### Scope / follow-up
 
-The remaining ~30 ms fixed per-request floor at 5 VUs and the ~137 ms at 60 VUs are not claimed as fixed — they are the target of `S14-16` (SLO check) and `S15` (production readiness: real pool sizing, JVM tuning, queue-backed create path).
+The remaining ~30 ms fixed per-request floor at 5 VUs and the ~137 ms at 60 VUs are not claimed as fixed — they sit inside the `POST /runs` p95 ≤ 500 ms target the `S14-16` SLO assessment records as PASS (140.1 ms at 40 VUs / 244.5 ms at 60 VUs, bracketing 50 VUs) and are the target of `S15` (production readiness: real pool sizing, JVM tuning, queue-backed create path).
 
 ---
 

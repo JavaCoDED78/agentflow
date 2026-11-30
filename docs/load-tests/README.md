@@ -7,9 +7,11 @@ fixed-parameter scenario — the platform's production-readiness numbers come fr
 measure this scenario and record the results. `S14-13` (baseline environment) is done — see
 [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md); `S14-14`
 (p50/p95/p99, throughput, saturation) is measured — see
-[`s14-14-saturation-report.md`](s14-14-saturation-report.md); and `S14-15` (the
+[`s14-14-saturation-report.md`](s14-14-saturation-report.md); `S14-15` (the
 create-run bottleneck — hypothesis, fix, before/after) is done — see
-[`s14-15-create-run-burst.md`](s14-15-create-run-burst.md). The evidence is the swept
+[`s14-15-create-run-burst.md`](s14-15-create-run-burst.md); and `S14-16` (the SLO
+assessment — the section 12.3 targets walked against the measured results) is
+recorded — all five targets PASS — see [`s14-16-slo-assessment.md`](s14-16-slo-assessment.md). The evidence is the swept
 export under `docs/load-tests/results/`. This
 directory is the source of truth for **where the scenarios live and how to run
 them**, not for any performance claim beyond those reports' recorded numbers.
@@ -151,7 +153,7 @@ command above writes one file there.
 
 ## What this scenario does not prove
 
-- **No performance claims beyond the recorded reports** — the baseline environment is `S14-13`, the p50/p95/p99/saturation numbers are `S14-14` and the create-run bottleneck fix is `S14-15`, all measured; see [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md), [`s14-14-saturation-report.md`](s14-14-saturation-report.md) and [`s14-15-create-run-burst.md`](s14-15-create-run-burst.md). Read those reports as local-host `api`-only numbers, not a production claim.
+- **No performance claims beyond the recorded reports** — the baseline environment is `S14-13`, the p50/p95/p99/saturation numbers are `S14-14`, the create-run bottleneck fix is `S14-15` and the SLO check is `S14-16`, all measured/test-backed; see [`s14-13-baseline-environment.md`](s14-13-baseline-environment.md), [`s14-14-saturation-report.md`](s14-14-saturation-report.md), [`s14-15-create-run-burst.md`](s14-15-create-run-burst.md) and [`s14-16-slo-assessment.md`](s14-16-slo-assessment.md). Read those reports as local-host `api`-only numbers, not a production claim; the SLO assessment records all five targets as PASS (three on recorded evidence, one test-backed, two test-backed via the follow-up), with the honest scoping of what is not claimed.
 - **No workflow duration** — without a worker attached, every run stays `QUEUED`
   and the polls end at the horizon. Full workflow duration is a different
   measurement.
