@@ -22,10 +22,10 @@ Every number traces to one of:
 | # | Target (section 12.3) | Verdict | Evidence |
 |---|---|---|---|
 | 1 | `POST /runs` p95 ≤ 500 ms at 50 concurrent clients, local fixed profile (request only saves the run + outbox) | **PASS** | k6 post-fix exports (40 VUs p95 140.1 ms; 60 VUs p95 244.5 ms; 50 VUs interpolated) — [§3](#3-post-runs-p95--500-ms-at-50-concurrent-clients) |
-| 2 | `GET /runs/{id}` p95 ≤ 250 ms on the same profile, warm cache, small tables | **PASS (numbers), caveat** | k6 post-fix exports: poll p95 ≤ 15.7 ms (5 VUs) / 28.98 ms (40 VUs) / 39.7 ms (60 VUs) — [§4](#4-get-runs-id-p95--250-ms-same-profile) |
-| 3 | 20 events/sec: p95 from DB commit to Kafka publish ≤ 2 s | **PASS (test-backed)** — 241–280 ms p95 over three fresh runs | `OutboxCommitToPublishLatencyIT` (new) — 20.0 events/sec, 100 events, real Kafka — [§5](#5-20-eventssec-p95-commit--kafka-publish--2-s) + [Follow-up](#follow-up--the-two-initially-unproven-targets-are-now-closed) |
-| 4 | Worker killed mid-step: unfinished run recovered ≤ 60 s after lease expiry | **PASS (test-backed)** | `WorkflowWorkerCrashRecoveryIT` (1/1, fresh on this tree) — [§6](#6-worker-kill--run-recovered-within-60-s-of-lease-expiry) |
-| 5 | 100 duplicates of one event ID → 1 domain transition + 1 business record | **PASS (test-backed)** | `DuplicateAndReorderedEventsIT` extended to 100 deliveries — 3/3, XML-verified — [§7](#7-100-duplicates-of-one-event-id--one-transition--one-record) + [Follow-up](#follow-up--the-two-initially-unproven-targets-are-now-closed) |
+| 2 | `GET /runs/{id}` p95 ≤ 250 ms on the same profile, small tables | **PASS** (numbers) | k6 post-fix exports: poll p95 ≤ 15.7 ms (5 VUs) / 28.98 ms (40 VUs) / 39.7 ms (60 VUs) — the target's "warm cache" caveat was removed by S14-18 (the cache is not needed) — [§4](#4-get-runsid-p95--250-ms-on-the-same-profile) |
+| 3 | 20 events/sec: p95 from DB commit to Kafka publish ≤ 2 s | **PASS (test-backed)** — 241–280 ms p95 over three fresh runs | `OutboxCommitToPublishLatencyIT` (new) — 20.0 events/sec, 100 events, real Kafka — [§5](#5-20-eventssec-p95-from-db-commit-to-kafka-publish--2-s) + [Follow-up](#follow-up--the-two-initially-unproven-targets-are-now-closed) |
+| 4 | Worker killed mid-step: unfinished run recovered ≤ 60 s after lease expiry | **PASS (test-backed)** | `WorkflowWorkerCrashRecoveryIT` (1/1, fresh on this tree) — [§6](#6-worker-killed-mid-step--run-recovered-within-60-s-of-lease-expiry) |
+| 5 | 100 duplicates of one event ID → 1 domain transition + 1 business record | **PASS (test-backed)** | `DuplicateAndReorderedEventsIT` extended to 100 deliveries — 3/3, XML-verified — [§7](#7-100-duplicates-of-one-event-id--1-transition--1-record) + [Follow-up](#follow-up--the-two-initially-unproven-targets-are-now-closed) |
 
 **Not claimed anywhere in this document:** production performance, a terminal-state duration (`api`-only fixture — runs stay `QUEUED`), a Kafka lag figure.
 
@@ -51,7 +51,7 @@ Every number traces to one of:
 
 ## 4. `GET /runs/{id}` p95 ≤ 250 ms on the same profile
 
-**Target.** `GET /runs/{id}` p95 ≤ 250 ms at the same profile, **warm cache**, small tables.
+**Target.** `GET /runs/{id}` p95 ≤ 250 ms at the same profile, small tables (the section 12.3 wording dropped the "warm cache" caveat in S14-18).
 
 **Measured.** Same exports (poll side):
 
@@ -61,9 +61,9 @@ Every number traces to one of:
 | 40 VUs | 10.3 ms | 12.7 ms | 28.98 ms | 96.1 ms |
 | 60 VUs | 11.1 ms | 14.0 ms | 39.7 ms | 158.6 ms |
 
-**Verdict: PASS on the numbers, with the honest caveat about the "warm cache" condition.** The poll path is measured far under the 250 ms ceiling (max 39.7 ms p95 at 60 VUs — more than 6× under the target). But the "warm cache" condition is **not measurable**: the cache is not live. `docs/load-tests/s14-13-baseline-environment.md` records the cache state as Redis up, cache group UP, **0 keys, no GET /runs/{id} cache** — the endpoint is uncached and the decision to add one is `S14-18` (P2), open. This is stated, not hidden: the numbers prove the **uncached** read path. If `S14-18` adds a cache, the re-measurement is a fresh task, not a retro-active edit to this verdict.
+**Verdict: PASS on the numbers.** The poll path is measured far under the 250 ms ceiling (max 39.7 ms p95 at 60 VUs — more than 6× under the target). The "warm cache" condition is no longer in the target: the cache is not live, and `S14-18` decided (against the raw output) that it is not needed — the uncached read path meets the target with ~6.3× headroom, so the caveat was removed from section 12.3 rather than justified. This is stated, not hidden: **the numbers are the uncached read path** — the only path that exists. The recorded decision is [`s14-18-cache-decision.md`](s14-18-cache-decision.md).
 
-**Honest note on the target's wording:** the target says "при тёплом cache" — no cache exists, so the only honest reading is that the target's condition is vacuous today and the uncached numbers are the only evidence. The planned removal of the "warm cache" caveat lives with `S14-18`, which is its owner — not this task.
+**Honest note on the target's wording:** the target originally read "при тёплом cache" — no cache exists, so the condition was vacuous. In S14-18 the caveat is removed (the target now reads plainly), the decision is recorded in [`s14-18-cache-decision.md`](s14-18-cache-decision.md), and the uncached numbers remain the only evidence — unchanged, not retro-re-measured.
 
 ## 5. 20 events/sec: p95 from DB commit to Kafka publish ≤ 2 s
 
@@ -125,7 +125,7 @@ New integration test: `apps/agentflow-app/src/integrationTest/java/com/example/a
 - Real Kafka testcontainers container (broker), real Flyway DDL.
 - Every assertion is on the measured nanosecond values: every commit is before its publish; p95 ≤ 2 s (asserted in `assertThat` — the test fails hard on a breach); 100/100 events were published; the measured load is asserted at ≥ 18.0 events/sec (the target shape, with ~10% jitter slack).
 - Fresh runs on this tree: 1/1, **p50 = 32 ms, p95 = 241–280 ms, p99 = 366–403 ms, max = 409 ms** (three runs: 29/241/366/370, 31/243/374/374, 32/280/403/409). That is **7–8× under the 2 s budget** at the fixed load.
-- Honesty scoping: the measurement is the integration-test shape — `OutboxPublisherService.pollOnce()` driven by a dedicated poll thread (a stand-in for the operator's poll loop), not a live production broker through the full `messaging` profile. The production wiring (`agentflow.kafka.producer.enabled=true` / the worker trigger) is unchanged. See [§5](#5-20-eventssec-p95-commit--kafka-publish--2-s).
+- Honesty scoping: the measurement is the integration-test shape — `OutboxPublisherService.pollOnce()` driven by a dedicated poll thread (a stand-in for the operator's poll loop), not a live production broker through the full `messaging` profile. The production wiring (`agentflow.kafka.producer.enabled=true` / the worker trigger) is unchanged. See [§5](#5-20-eventssec-p95-from-db-commit-to-kafka-publish--2-s).
 
 ### Target 5 — 100 duplicates of one event ID → 1 transition + 1 record (PASS, test-backed)
 

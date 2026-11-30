@@ -51,7 +51,7 @@ A measurement is meaningless without its environment. The baseline that every re
 | Spring Boot | `4.1.1` · Spring AI `2.0.1` (BOM-managed) |
 | Working tree | `HEAD` at measurement time + uncommitted files (the report records the exact commit and the dirty count — a measured build is not a release artifact) |
 | PostgreSQL + pgvector | `pgvector/pgvector:0.8.6-pg18` |
-| Redis | `redis:8.10.2` (up, healthy, **0 keys**, cache group UP — `GET /runs/{id}` is **uncached**; the cache decision is `S14-18`, open) |
+| Redis | `redis:8.10.2` (up, healthy, **0 keys**, cache group UP — `GET /runs/{id}` is **uncached**; the cache decision is `S14-18`, decided: not needed — see [`../load-tests/s14-18-cache-decision.md`](../load-tests/s14-18-cache-decision.md)) |
 | Kafka | `apache/kafka:4.3.1` — up, healthy, **0 topics** (expected: the `api` role wires no outbox-publisher trigger) |
 | Keycloak | `quay.io/keycloak/keycloak:26.8.2` (up, healthy) |
 | Garage | `dxflrs/garage:v2.4.1` (up, healthy) |
@@ -113,7 +113,7 @@ A measurement is meaningless without its environment. The baseline that every re
 - **Not a workflow-duration measurement.** The scenario's `api`-only profile never runs an outbox publisher and never executes a worker; every run stays `QUEUED` and ends at the horizon. Full duration requires the operator path (attach the `workflow-worker` role, `agentflow.worker.loop-enabled=true`, a worker-capable workflow, a provider) — one extra measurement, not a gap in the report.
 - **Not a terminal-status distribution.** `SUCCEEDED`/`FAILED`/`CANCELLED` counters exist in the export and stay absent (zero counters are omitted) in the workerless run — the horizon counter is the one that carries the count.
 - **Not a Kafka lag or outbox-drain measurement.** The `api` profile wires no publisher (0 topics on the broker) — both are documented as absent, not faked. Outbox pending/oldest-age is reported as a structural gauge (rows accumulate by design), never as a per-request latency.
-- **Not a warm-cache claim.** The cache is not live (`GET /runs/{id}` is uncached, 0 keys; decision is `S14-18`, open) — a target wording of "warm cache" is vacuous today and the uncached numbers are the only evidence.
+- **Not a warm-cache claim.** The cache is not live (`GET /runs/{id}` is uncached, 0 keys; decision is `S14-18`: **not needed** — the uncached path meets the §12.3 target with ~6.3× headroom; see [`../load-tests/s14-18-cache-decision.md`](../load-tests/s14-18-cache-decision.md)) — the uncached numbers are the only evidence, and the section 12.3 target now reads without a "warm cache" condition.
 - **Not a performance baseline for production.** Every number is a local-host `api`-only measurement on a dev machine, not a production claim.
 
 ---
@@ -122,7 +122,7 @@ A measurement is meaningless without its environment. The baseline that every re
 
 - **Exports** (git-ignored, by tag): `docs/load-tests/results/*.summary.json` — S14-13 baseline (`run-{1..5}.summary.json`, `run-{1..5}-r2.summary.json`), S14-14 sweep (`s14-14-{baseline-3,baseline-4,sweep-10,sweep-20,sweep-40,sweep-40-2,sweep-60,sweep-60-2}.summary.json`), S14-15 before/after (`s14-15-before-{5,5b,40,60}.summary.json`, `s14-15-final-{5,40,60}.summary.json`). Read them directly, not the console line.
 - **Sampler logs** (scratch, not committed): `pool-<tag>.log` — 6-second prometheus scrapes.
-- **Reports** (committed): `s14-13-baseline-environment.md`, `s14-14-saturation-report.md`, `s14-15-create-run-burst.md`, `s14-16-slo-assessment.md`.
+- **Reports** (committed): `s14-13-baseline-environment.md`, `s14-14-saturation-report.md`, `s14-15-create-run-burst.md`, `s14-16-slo-assessment.md`, `s14-18-cache-decision.md`.
 - **The scenario and config reference:** [`../load-tests/README.md`](../load-tests/README.md) (fixed dataset, env vars, metric catalogue, honest limits).
 
 ## The method in one paragraph

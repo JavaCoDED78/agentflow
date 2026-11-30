@@ -87,7 +87,7 @@ Verified at measurement time: `kafka-topics.sh --list` and `--describe` both ret
 
 - Redis is **enabled** (`local` profile: `agentflow.redis.enabled=true`, Redis connection creator wired from `spring.redis.password` / `AGENTFLOW_REDIS_PASSWORD`, never in Git).
 - Health: `cache` group → **UP** (the Redis indicator is grouped outside liveness/readiness so a down Redis can never drop the app).
-- Keyspace at measurement time: **0 keys** (`redis-cli` scan empty). The `GET /api/v1/runs/{id}` path is **not cached** — the cache decision for that endpoint is `S14-18` (P2), not made here and not claimed.
+- Keyspace at measurement time: **0 keys** (`redis-cli` scan empty). The `GET /api/v1/runs/{id}` path is **not cached** — the cache decision for that endpoint is `S14-18`: **not needed** (measured: uncached read path, 6.3× headroom under the target) — recorded in [`s14-18-cache-decision.md`](s14-18-cache-decision.md).
 - Cache state is therefore: reachable, healthy, **empty**, and irrelevant to the measured path.
 
 ### Test users

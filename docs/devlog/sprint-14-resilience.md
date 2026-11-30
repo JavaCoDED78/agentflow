@@ -4,6 +4,7 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 
 ## Contents
 
+- [S14-18 — GET /runs cache decision](#s14-18--get-runs-cache-decision)
 - [S14-17 — test strategy and benchmarking methodology](#s14-17--test-strategy-and-benchmarking-methodology)
 - [S14-16 — SLO assessment (incl. follow-up: both initially-unproven targets closed)](#s14-16--slo-assessment)
 - [S14-15 — create-run bottleneck fix](#s14-15--create-run-bottleneck-fix)
@@ -21,6 +22,48 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 - [S14-03 — cross-tenant regression tests](#s14-03--cross-tenant-regression-tests)
 - [S14-02 — Testcontainers suite stability](#s14-02--testcontainers-suite-stability)
 - [S14-01 — failure matrix](#s14-01--failure-matrix)
+
+---
+
+## S14-18 — GET /runs cache decision
+
+### What changed
+
+No code change, no contract change, no ADR — documentation only. `S14-18` (P2) — the decision on the `GET /runs/{id}` cache — is recorded in [`docs/load-tests/s14-18-cache-decision.md`](../load-tests/s14-18-cache-decision.md): **the cache is not needed**.
+
+- **The decision.** The section 12.3 target (`GET /runs/{id}` p95 ≤ 250 ms) is met without a cache — the uncached read path: poll p95 15.7 ms (5 VUs) / 29.0 ms (40 VUs) / 39.7 ms (60 VUs) in the post-fix exports (`s14-15-final-{5,40,60}.summary.json`), poll p99 44.5–67.9 ms across the pre-fix sweep (`s14-14-sweep-*.summary.json`). ~6.3× headroom on p95, ~3.7× on p99. No cache is introduced; the "with cache" side of the comparison is not measurable — no cache exists in the tree, and the task's own rule introduces one only when the target is not reached without it.
+- **The section 12.3 caveat is removed.** The target read "при тёплом cache" — a condition written against a cache that does not exist, hence vacuous. It now reads plainly ("на том же профиле и небольших таблицах"). No threshold is moved.
+- **The "pending" references are closed in the same change:** `redis-usage.md` §1 (the rebuildable-cache row), `failure-matrix.md` (the cache row), `s14-13-baseline-environment.md` (the cache-state line), `s14-16-slo-assessment.md` (§2 table row + §4), `benchmarking.md` (the environment-table row, the "not a warm-cache claim" bullet, the artifacts list), `load-tests/README.md` (the report list + the honesty line), `docs/README.md` (tree + table row), the S14-08/S14-17 scope paragraphs (the stale "pending" sentences), `docs/README.md` and `CHANGELOG.md` (this entry).
+
+### Why
+
+The task asks to compare p95/p99 with and without a cache, introducing one only if the target is not reached without it. The measured uncached numbers prove the target is reached with headroom on both ends of the tail, so the honest answer is: **no cache**, and the vacuous "warm cache" condition is removed rather than left standing as a measurement-independent requirement. The "with cache" side is deliberately not faked — the record says the cached side is not measurable and should not be built speculatively; building it with no measured need would add key-building, TTL, invalidation and fail-open-bypass surface for nothing.
+
+### Verification
+
+- The raw exports were read directly (numbers above): `s14-15-final-{5,40,60}.summary.json` — poll p95 15.7 / 29.0 / 39.7 ms (p99 absent — noted honestly), `s14-14-sweep-*.summary.json` — poll p95 18.1–38.7 ms / p99 44.5–67.9 ms; every export used carries 0 rejected creates, 0 `http_req_failed` and all checks passing.
+- `git diff --check` — clean.
+- Link resolver over the touched docs — 0 broken.
+- `./gradlew check` — the fast gate in the final state.
+- **Not re-run (honest):** the k6 scenario itself (needs a running API + an active workflow + a fresh token; the exports under `docs/load-tests/results/` are the record) — no fresh measurement was taken. The exports carry this tree's code — no production change landed between the S14-15 measurements and `HEAD` (S14-16 / S14-17 are docs and tests only), so the record stands.
+
+### Docs
+
+- `docs/load-tests/s14-18-cache-decision.md` (new — the decision record with the full evidence tables).
+- `AGENTFLOW_ARCHITECTURE_AND_PLAN.md` — §12.3 (the "warm cache" caveat removed).
+- `docs/load-tests/README.md` — the report list + the honesty line.
+- `docs/README.md` — the load-tests tree row + the table row.
+- `docs/architecture/redis-usage.md` — the rebuildable-cache row (decision recorded).
+- `docs/testing/failure-matrix.md` — the rebuildable-cache row (decision recorded).
+- `docs/performance/benchmarking.md` — the environment-table row + the "not a warm-cache claim" bullet + the artifacts list.
+- `docs/load-tests/s14-13-baseline-environment.md` — the cache-state line.
+- `docs/load-tests/s14-16-slo-assessment.md` — the §2 table row + §4 (target, verdict, honest note).
+- `docs/devlog/sprint-14-resilience.md` — this entry + the contents line + the S14-08/S14-17 scope sweeps.
+- `CHANGELOG.md` — the Unreleased / Added entry.
+
+### Scope / follow-up
+
+`S16-14` (formal SLO definitions) remains open. The live-broker proof of the 2 s commit→publish target and the full workflow-duration measurement remain with the operator path (recorded honestly in the reports). The rebuildable-cache row stays **not live** in `redis-usage.md` — by decision, not by test: no code is written for it and no row will be marked live without a re-measurement. If a future measurement changes the target (a much larger table, a much slower read path), the row revisits against the same ADR-021 rules (tenant-scoped keys, short TTL, invalidation on state transition, fail-open bypass, cross-tenant test, S14-08 re-run).
 
 ---
 
@@ -58,7 +101,7 @@ The sprint family (`S14-12` … `S14-16`) produced the measurements but no entry
 
 ### Scope / follow-up
 
-`S14-18` (GET cache decision — the uncached read path is the only evidence; the decision stays open, and the "warm cache" vacuous condition lives there, not here) and `S16-14` (formal SLO definitions) remain open. The test strategy consolidates what the sprint family proved; the live-broker proof of the 2 s commit→publish target (through the `messaging` profile) and the full workflow-duration measurement remain with the operator path, recorded honestly in both documents.
+`S14-18` (GET cache decision — now recorded: the cache is **not needed**, the "warm cache" vacuous condition is removed from section 12.3 — see [`docs/load-tests/s14-18-cache-decision.md`](../load-tests/s14-18-cache-decision.md)) is closed; `S16-14` (formal SLO definitions) remains open. The test strategy consolidates what the sprint family proved; the live-broker proof of the 2 s commit→publish target (through the `messaging` profile) and the full workflow-duration measurement remain with the operator path, recorded honestly in both documents.
 
 ---
 
@@ -71,7 +114,7 @@ No code change, no contract change. `S14-16` (P0) — the SLO check against the 
 Target by target:
 
 1. **`POST /runs` p95 ≤ 500 ms at 50 concurrent clients** — PASS. The k6 post-fix exports (`s14-15-final-*.summary.json`, same host, fresh PKCE token per run): 40 VUs p95 140.1 ms, 60 VUs p95 244.5 ms — bracketing 50 VUs, no stitched number. The 60-VU p95 is still well under the 500 ms ceiling.
-2. **`GET /runs/{id}` p95 ≤ 250 ms (warm cache, small tables)** — PASS on the numbers (poll p95 ≤ 15.7 ms at 5 VUs / ≤ 29.0 ms at 40 VUs / ≤ 39.7 ms at 60 VUs) with the honest caveat: **the cache is not live** (0 keys, no GET cache — `S14-18` owns the decision), so the target's "warm cache" condition is vacuous today and the numbers are the **uncached** read path. The target's ceiling is ~6× above the measured p95 either way.
+2. **`GET /runs/{id}` p95 ≤ 250 ms (small tables)** — PASS on the numbers (poll p95 ≤ 15.7 ms at 5 VUs / ≤ 29.0 ms at 40 VUs / ≤ 39.7 ms at 60 VUs) — the "warm cache" condition was removed by `S14-18` (the cache is not needed; the numbers are the uncached read path — the only path that exists). The target's ceiling is ~6× above the measured p95 either way.
 3. **20 events/sec: DB commit → Kafka publish p95 ≤ 2 s** — PASS (test-backed, follow-up). The local `api`-only profile wires no outbox-publisher trigger (0 topics, rows accumulate by design); the first-writing assessment recorded this as NOT MEASURED. The follow-up closed it with a new integration test: `OutboxCommitToPublishLatencyIT` drives the real `OutboxPublisherService` + production `KafkaMessageDeliverer` (acks=all) at an exact 20.0 events/sec cadence (100 events) and measures commit → broker-ack latency — fresh runs: p50 = 32 ms / p95 = 241–280 ms / p99 = 366–403 ms / max = 409 ms, ~7× under the 2 s budget. See the Follow-up section in the assessment.
 4. **Worker killed mid-step: unfinished run recovered within 60 s of lease expiry** — PASS (test-backed). `WorkflowWorkerCrashRecoveryIT` (S07-15) re-claims within the 60 s SLA after a killed worker's lease expires; the production defaults (30 s lease + 5 s recovery scan = 35 s detection horizon) are well inside the 60 s bound. The only live proof is the test — not a local-profile measurement.
 5. **100 duplicates of one event ID → 1 transition + 1 record** — PASS (test-backed, follow-up). The mechanism was proven at the 2-copy and 5-copy shapes (`ReliabilityScenarioIT`, `DuplicateAndReorderedEventsIT`) at first writing; the follow-up extended the sequential-delivery case to **100 deliveries** — 1 `PROCESSED`, 99 `OTHER_CLAIMED`, one transition + one history row + one inbox row, run `RUNNING` — 3/3 fresh on this tree, no production change.
@@ -101,7 +144,7 @@ Target by target:
 
 ### Scope / follow-up
 
-The two initially-unproven targets are **closed by the same-day follow-up** (`OutboxCommitToPublishLatencyIT` — new, and the `DuplicateAndReorderedEventsIT` extension to 100 deliveries) — test-scoped, no production change; see the Follow-up section in the assessment. One bounded remainder remains and is recorded as such, not claimed as fixed: the **live-broker proof of the 2 s target** through the full `messaging` profile (the production `agentflow.kafka.producer.enabled=true` wiring and `OutboxPublisherService`'s own scheduled trigger are unchanged) — the current evidence is the integration-test shape. `S14-18` (GET cache decision) remains open.
+The two initially-unproven targets are **closed by the same-day follow-up** (`OutboxCommitToPublishLatencyIT` — new, and the `DuplicateAndReorderedEventsIT` extension to 100 deliveries) — test-scoped, no production change; see the Follow-up section in the assessment. One bounded remainder remains and is recorded as such, not claimed as fixed: the **live-broker proof of the 2 s target** through the full `messaging` profile (the production `agentflow.kafka.producer.enabled=true` wiring and `OutboxPublisherService`'s own scheduled trigger are unchanged) — the current evidence is the integration-test shape. `S14-18` (GET cache decision) is closed — the cache is not needed; the vacuous "warm cache" condition is removed from section 12.3 (see the S14-18 entry).
 
 ---
 
@@ -207,7 +250,7 @@ Two batches of the scenario (`k6 run`), each with a **fresh `tenant-a-member` to
 
 ### Scope / follow-up
 
-This task ships the frozen environment, the variability and the runtime pool readings, not a performance claim. The p50/p95/p99/saturation measurement (`S14-14`) has landed — see the `S14-14` entry; the cache decision (`S14-18`) remains open; nothing here is a latency target.
+This task ships the frozen environment, the variability and the runtime pool readings, not a performance claim. The p50/p95/p99/saturation measurement (`S14-14`) has landed — see the `S14-14` entry; the cache decision (`S14-18`) is closed — the cache is not needed (see the S14-18 entry); nothing here is a latency target.
 
 ---
 
@@ -366,7 +409,7 @@ The embedding side stays in `ResilientEmbeddingModelTest` (S09-09/S09-11); the m
 
 One new test in [`RedisRateLimiterIT`](../../apps/agentflow-app/src/integrationTest/java/com/example/agentflow/common/rate_limit/RedisRateLimiterIT.java) (1 test, Testcontainers — real `redis:8.10.2` on the shared suite + a never-responding local TCP server, direct construction): the **slow-response / hanging-Redis** case that the existing unreachable-port test does not cover — a reachable Redis that accepts the connection but never replies is served by the in-memory failover within the configured command timeout (1 s in the test; 5 s in production config), never an unbounded pin, with `fallback_open` incremented exactly once. The test scaffolding adds a slow-socket factory (`slowFactory(int commandTimeoutSeconds)` — a daemon accept-and-hold thread over `ServerSocket(0)`, guarded in `@AfterEach`).
 
-No production change — the fail-open contract was already in place (S12-19 / S13-22); the new evidence proves the one acceptance criterion that no existing test covered: a slow Redis is bounded by the command timeout. The cache purpose (`cache`) is documented as **not live** — it is planned for S14-18 and has no code to exercise, so its per-function row says so instead of showing an evidence cell.
+No production change — the fail-open contract was already in place (S12-19 / S13-22); the new evidence proves the one acceptance criterion that no existing test covered: a slow Redis is bounded by the command timeout. The cache purpose (`cache`) is documented as **not live** — `S14-18` decided that it is not needed (no cache, no code, no evidence cell — see the S14-18 entry), so its per-function row says so instead of showing an evidence cell.
 
 Docs: `docs/testing/failure-matrix.md` (Redis section: per-function outage contract table + the overview/evidence rows updated + the "Redis outage full table" gap closed); `docs/architecture/redis-usage.md` §7 (the slow-response bound); `docs/runbooks/redis-outage.md` (the slow-response evidence bullet); this devlog.
 
@@ -382,7 +425,7 @@ Docs: `docs/testing/failure-matrix.md` (Redis section: per-function outage contr
 
 ### Scope / follow-up
 
-The rebuildable cache row is honestly **not live** (planned for S14-18) — the per-function table records the contract without evidence. The live-boot health-group transitions (`redis-usage.md` §7) remain manual evidence — no automated stopped-container test exists (the operational injection stays `docker stop agentflow-redis`). S14-18 must close the cache row with real tests before it can be marked live.
+The rebuildable cache row is honestly **not live** — and `S14-18` has decided that it never needs to be: the uncached read path meets the §12.3 target with ~6.3× headroom (see [`docs/load-tests/s14-18-cache-decision.md`](../load-tests/s14-18-cache-decision.md)), so no tests are written for it and no row will be marked live without a re-measurement. The live-boot health-group transitions (`redis-usage.md` §7) remain manual evidence — no automated stopped-container test exists (the operational injection stays `docker stop agentflow-redis`).
 
 ---
 

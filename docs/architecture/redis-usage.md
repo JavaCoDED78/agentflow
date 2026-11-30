@@ -25,7 +25,7 @@ recomputable or non-correctness-bearing value:
 | Use | Today | Key purpose (closed enum) | Fail-open behaviour |
 |---|---|---|---|
 | Rate-limit state (distributed limiter) | **Live — S12-19** | `ratelimit` | Fail open: fall back to the in-memory limiter + metric + log |
-| Rebuildable cache | **Planned — S14-18** | `cache` | Fail open: miss falls through to PostgreSQL |
+| Rebuildable cache | **Not live — S14-18 decided: not needed** (the uncached read path meets the target with 6.3× headroom) | `cache` | Fail open: miss falls through to PostgreSQL |
 | Short-lived coordination | None today | (none — the enum is closed to `ratelimit` / `cache`) | Fail closed unless a safe in-memory fallback exists |
 
 **Prohibited uses — never.** Workflow state, the run lease / fencing (`ADR-011`), idempotency keys,
