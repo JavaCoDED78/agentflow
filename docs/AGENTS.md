@@ -17,6 +17,8 @@ Documentation as code: current, verifiable, one owner per topic. General rules a
 | `storage/` | Garage adapter developer guide (`garage-s3.md`, S07-06J + S10-02H) |
 | `runbooks/` | operator actions for alerts and failures |
 | `load-tests/` | k6 scenarios, reports and environment description |
+| `testing/` | test strategy (`README.md`) + the failure matrix (outage scenarios) |
+| `performance/` | benchmark methodology (`benchmarking.md`) |
 | `devlog/` | per-sprint engineering logs (`sprint-XX-*.md`) — what changed, why, and how it was verified |
 | `usage-and-costs.md` | tokens, prices, budgets (the audit action catalogue → `docs/security/audit-contract.md`, `S12-07`) |
 

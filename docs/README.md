@@ -94,7 +94,8 @@ docs/
 │   └── garage-s3.md                   ← Garage adapter developer guide: local run, configuration, the contract in practice, stream ownership, error/retry mapping, integration tests, troubleshooting (S07-06J) + the document-lifecycle section: upload → commit → index → download → delete → reconcile, diagnostics and the reproducible scenario (S10-02H)
 ├── runbooks/                          ← operational runbooks: workflow-recovery.md (S07-17); local-auth.md (S04-14); dlq-redrive.md (S12-12); redis-outage.md (S12-21)
 ├── observability/                     README.md (S13-21) ← the observability handbook; standards.md (S13-01) ← telemetry conventions; metrics.md (S13-11) ← metric catalogue (machine-checked, S13-19); SLO assessment (S14-16, s14-16-slo-assessment.md); formal SLO definitions ⚠ planned (S16-14)
-├── testing/                           README.md (⚠ planned — Sprint 14 test strategy, S14-17); failure-matrix.md (S14-01) ← outage scenarios for every critical dependency
+├── testing/                           README.md (S14-17) ← test strategy: levels, gates, fixtures, fake provider; failure-matrix.md (S14-01) ← outage scenarios for every critical dependency
+├── performance/                       benchmarking.md (S14-17) ← k6 profile, environment, warm-up, duration, metrics, comparison method
 └── load-tests/                        ├── create-run-status.k6.js (S14-12) ← create-run/status-polling scenario
                                        ├── README.md ← scenario docs, commands, output catalogue
                                        ├── s14-13-baseline-environment.md (S14-13) ← frozen baseline environment + 5-run variability
@@ -137,7 +138,8 @@ documentation, `contracts/` holds machine-readable integration contracts.
 | Observability (metrics, dashboards, alerts, SLOs) | `docs/observability/` | `README.md` (S13-21) ← the observability handbook; `standards.md` (S13-01) ← telemetry conventions; `metrics.md` (S13-11) ← metric catalogue (machine-checked, S13-19); SLO assessment (S14-16, `s14-16-slo-assessment.md`); formal SLO definitions ⚠ planned (`S16-14`) |
 | Load tests | `docs/load-tests/` | `create-run-status.k6.js` (S14-12) + `README.md` (scenario docs, commands, output catalogue) + `s14-13-baseline-environment.md` (S14-13 baseline environment report) + `s14-14-saturation-report.md` (S14-14 p50/p95/p99/saturation report) + `s14-15-create-run-burst.md` (S14-15 create-run bottleneck fix: hypothesis, before/after, EXPLAIN, honest non-claims) + `s14-16-slo-assessment.md` (S14-16 SLO check: section 12.3 targets vs the measured results — all five PASS; three on recorded evidence, one test-backed, two test-backed via the follow-up) |
 | Failure matrix (outage scenarios for critical dependencies) | `docs/testing/failure-matrix.md` | S14-01 |
-| Test strategy (unit/module/contract/Testcontainers/E2E/failure/security/load) | `docs/testing/README.md` | ⚠ planned (`S14-17`) |
+| Test strategy (unit/module/contract/Testcontainers/E2E/failure/security/load) | `docs/testing/README.md` | S14-17 |
+| Benchmarking methodology (k6 profile, environment, warm-up, duration, metrics, comparison method) | `docs/performance/benchmarking.md` | S14-17 |
 | Usage, costs, budgets | `docs/usage-and-costs.md` | S12-15 |
 | Redis helper reference (applications, key format + TTL, failure policy, config, metrics) | `docs/architecture/redis-usage.md` | S12-21 |
 | Object storage contract & policy (operations, `ObjectReference`, stream ownership, idempotency, error policy — S02-19; PostgreSQL-metadata/Garage-bytes, tenant-scoped keys, checksum, streaming, no logging of credentials/content — ADR-024, S02-20; planned Sprint 7/10/15 integration scenarios — S02-21) | `docs/architecture/object-storage.md` | S02-19 / S02-20 / S02-21 |
