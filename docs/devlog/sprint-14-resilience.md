@@ -4,6 +4,7 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 
 ## Contents
 
+- [S14-17 — test strategy and benchmarking methodology](#s14-17--test-strategy-and-benchmarking-methodology)
 - [S14-16 — SLO assessment (incl. follow-up: both initially-unproven targets closed)](#s14-16--slo-assessment)
 - [S14-15 — create-run bottleneck fix](#s14-15--create-run-bottleneck-fix)
 - [S14-14 — p50/p95/p99 and saturation](#s14-14--p5095100-and-saturation)
@@ -20,6 +21,44 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 - [S14-03 — cross-tenant regression tests](#s14-03--cross-tenant-regression-tests)
 - [S14-02 — Testcontainers suite stability](#s14-02--testcontainers-suite-stability)
 - [S14-01 — failure matrix](#s14-01--failure-matrix)
+
+---
+
+## S14-17 — test strategy and benchmarking methodology
+
+### What changed
+
+No code change, no contract change, no ADR — documentation only. `S14-17` (P0) — the test strategy and measurement methodology — is delivered as two documents that consolidate what the Sprint 14 family already measured, anchored to the commands and fixtures that exist on disk today:
+
+- **New [`docs/testing/README.md`](../testing/README.md)** — the single entry point for *what gate runs, what it proves, how it is invoked, and what it does not prove*. The levels (unit / module-architecture / contract / Testcontainers integration / E2E / failure-recovery / security / load) mapped to the exact commands that exist (`./gradlew check` — fast, no Docker; `./gradlew integrationTest` — the full `*IT` Docker-backed tier; `./gradlew :apps:agentflow-app:test --tests '...'` — targeted; `./gradlew flywayMigrate`; `./gradlew :apps:agentflow-app:generateOpenApiContract`; `./gradlew realProviderContractTest` — opt-in, `OPENAI_API_KEY`); the smoke test `bash scripts/smoke-local.sh`; the security scan CI job (`.github/workflows/security.yml`, gitleaks + Trivy + waiver gate, S14-11); and the k6 scenario. The fixture rules as actually enforced: per-test random UUIDs, per-class containers, fresh Kafka topics per test, no flat sleeps (bounded poll with a deadline), `failOnNoDiscoveredTests = true`, `real-provider` tag excluded from `check`/`integrationTest`. The fake provider in full: `FakeModelProvider` (VALID_PLAN / INVALID_PLAN / MALFORMED_RESPONSE / TIMEOUT / RATE_LIMIT / SERVER_ERROR / REFUSAL) and `FakeEmbeddingProvider` (DETERMINISTIC / RATE_LIMIT / TIMEOUT) — test source set only, never in production/local/kubernetes profiles, fault fixtures reusing production fault types so the real classifier maps them identically. The mandatory negative scenarios mapped to their evidence. An explicit *What is NOT claimed* section (no live-provider coverage on PRs, no full workflow duration, no coverage percentage gate, no load test as a PR gate).
+- **New [`docs/performance/benchmarking.md`](../performance/benchmarking.md)** — the reproducible measurement methodology: the k6 profile (`constant-vus`, 5–60 VUs, 60 s per run, `POLL_INTERVAL_SEC=0.5`, `MAX_POLLS=120`, fixed dataset, unique idempotency key, no LLM), the frozen environment (host, app, JVM, Spring Boot/AI, images, pool, Kafka, cache, workers, actor — the S14-13 freeze), the warm-up rules (cold-start outlier kept visible but excluded from steady-state variability; fresh-instance round 2 not a cold run), the duration and sweep shape (8-run sweep + two 5-run baseline batches, 6 s prometheus sampler), the metrics catalogue (k6 trends/counters + built-ins + prometheus scrapes), the comparison method (same frozen shape, before/after as delta, steady-state variability as CV, bracketing the target band never stitching, honest non-claims), and the artifacts (git-ignored exports by tag, sampler logs, committed reports).
+- **Indexes updated in the same change:** `docs/README.md` (tree + table rows — the `testing/` row lost its `⚠ planned` badge, `performance/` added), `docs/AGENTS.md` (Where-things-live rows for `testing/` and `performance/`), root `README.md` (a pointer in the Tests section to the strategy doc, a pointer in the Load-testing section to the benchmarking doc), the sprint-14 devlog (this section + the contents line + the S14-16 scope sweep), `CHANGELOG.md` (Unreleased / Added entry).
+
+### Why
+
+The sprint family (`S14-12` … `S14-16`) produced the measurements but no entry point: each report is deliberately isolated, and the plan's §13 test-strategy table named no single document. `S14-17` closes that gap — one map from "what gate runs" to "where the evidence lives", so a developer, reviewer or operator never has to reassemble the story from four reports. The docs transcribe the repo's actual commands and fixtures (grep-verified), never invented ones; where a level has no measurement, the gap is named.
+
+### Verification
+
+- Every relative link in the two new documents + the touched indexes resolves against the touching file's directory — the link resolver was run over all four files touched (`docs/testing/README.md`, `docs/performance/benchmarking.md`, `docs/README.md`, `docs/AGENTS.md`, `README.md`): **0 broken links**.
+- `git diff --check` — clean (CRLF warnings only, not failures; no whitespace errors).
+- `docker compose --file infra/compose/docker-compose.yml --profile core config --quiet` — the compose file syntax validates (the smoke test's prerequisite).
+- `./gradlew check` — the fast gate, run in the final state with the docs in place (see the honest results in the report: no code changed, so the gate re-states the last known green — the unit/architecture/formatting/OpenAPI results are not re-derived here).
+- **Not re-run in this task** (honest — their own tasks ran them on this tree, recorded in the reports): `./gradlew integrationTest` (the full Docker-backed tier, fresh runs per S14-13/14/15/16), `bash scripts/smoke-local.sh` (it brings the compose stack up and tears it down — not needed for a docs-only change), the k6 scenario (needs a running API + active workflow + token; the exports under `docs/load-tests/results/` are the record).
+
+### Docs
+
+- `docs/testing/README.md` (new) — test strategy.
+- `docs/performance/benchmarking.md` (new) — benchmark methodology.
+- `docs/README.md` — testing tree row (badge removed) + new performance row + table rows.
+- `docs/AGENTS.md` — testing/performance Where-things-live rows.
+- `README.md` — Tests + Load-testing pointers.
+- `docs/devlog/sprint-14-resilience.md` — this file (contents line + section + the S14-16 scope sweep).
+- `CHANGELOG.md` — the Unreleased / Added entry.
+
+### Scope / follow-up
+
+`S14-18` (GET cache decision — the uncached read path is the only evidence; the decision stays open, and the "warm cache" vacuous condition lives there, not here) and `S16-14` (formal SLO definitions) remain open. The test strategy consolidates what the sprint family proved; the live-broker proof of the 2 s commit→publish target (through the `messaging` profile) and the full workflow-duration measurement remain with the operator path, recorded honestly in both documents.
 
 ---
 
@@ -62,7 +101,7 @@ Target by target:
 
 ### Scope / follow-up
 
-The two initially-unproven targets are **closed by the same-day follow-up** (`OutboxCommitToPublishLatencyIT` — new, and the `DuplicateAndReorderedEventsIT` extension to 100 deliveries) — test-scoped, no production change; see the Follow-up section in the assessment. One bounded remainder remains and is recorded as such, not claimed as fixed: the **live-broker proof of the 2 s target** through the full `messaging` profile (the production `agentflow.kafka.producer.enabled=true` wiring and `OutboxPublisherService`'s own scheduled trigger are unchanged) — the current evidence is the integration-test shape. `S14-17` (test strategy + benchmark methodology) and `S14-18` (GET cache decision) remain open.
+The two initially-unproven targets are **closed by the same-day follow-up** (`OutboxCommitToPublishLatencyIT` — new, and the `DuplicateAndReorderedEventsIT` extension to 100 deliveries) — test-scoped, no production change; see the Follow-up section in the assessment. One bounded remainder remains and is recorded as such, not claimed as fixed: the **live-broker proof of the 2 s target** through the full `messaging` profile (the production `agentflow.kafka.producer.enabled=true` wiring and `OutboxPublisherService`'s own scheduled trigger are unchanged) — the current evidence is the integration-test shape. `S14-18` (GET cache decision) remains open.
 
 ---
 
@@ -582,4 +621,4 @@ Every cited evidence test was inspected in the tree before being cited (name and
 
 ### Scope / follow-up
 
-The matrix is deliberately not a test suite: each row is an honest "proven / unproven" statement, and each `S14-*` task (`S14-02` … `S14-08`) closes its own row — `S14-07` for the PostgreSQL outage scenario, the Sprint 10 object-storage client work for the Garage outage scenario, `S14-03` for cross-tenant regression and `S14-08` for the Redis per-function outage table. The `S14-17` test strategy document (`docs/testing/README.md`) will be the entry point that consolidates this matrix with the rest of the testing strategy.
+The matrix is deliberately not a test suite: each row is an honest "proven / unproven" statement, and each `S14-*` task (`S14-02` … `S14-08`) closes its own row — `S14-07` for the PostgreSQL outage scenario, the Sprint 10 object-storage client work for the Garage outage scenario, `S14-03` for cross-tenant regression and `S14-08` for the Redis per-function outage table. The `S14-17` test strategy document (`docs/testing/README.md`) is the entry point that consolidates this matrix with the rest of the testing strategy.
