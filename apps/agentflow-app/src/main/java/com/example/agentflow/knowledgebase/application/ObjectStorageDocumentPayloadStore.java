@@ -16,7 +16,7 @@ import java.util.HexFormat;
 import java.util.UUID;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 
 /**
@@ -63,7 +63,7 @@ import org.springframework.stereotype.Service;
  * TIMEOUT}, which are transient) propagates unmodified to the caller's error policy.
  */
 @Service
-@ConditionalOnBean(ObjectStoragePort.class)
+@ConditionalOnProperty(prefix = "agentflow.storage", name = "enabled", havingValue = "true")
 public class ObjectStorageDocumentPayloadStore implements DocumentPayloadStore {
 
   /**

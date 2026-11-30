@@ -5,10 +5,8 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
-import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -32,15 +30,15 @@ import org.springframework.stereotype.Component;
  *
  * <p>The pass is <b>dry-run by default</b> ({@code agentflow.worker.orphan-sweep-dry-run}, default
  * {@code true}): a fresh deployment reports and deletes nothing until the operator explicitly
- * enables the live path. The sweep never runs with no database ({@code @ConditionalOnBean}) and is
- * disabled by default ({@code orphan-sweep-enabled=false}), matching the other per-role maintenance
- * sweeps. A failing pass is logged and swallowed so one transient error does not break the
- * schedule; the next cadence re-scans the bounded window (at-least-once, ADR-003).
+ * enables the live path. The sweep never runs with no database ({@code @ConditionalOnProperty}) and
+ * is disabled by default ({@code orphan-sweep-enabled=false}), matching the other per-role
+ * maintenance sweeps. A failing pass is logged and swallowed so one transient error does not break
+ * the schedule; the next cadence re-scans the bounded window (at-least-once, ADR-003).
  *
  * @see DocumentOrphanReconciliationService the reconciliation pass the scheduler drives
  */
 @Component
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 @ConditionalOnProperty(
     prefix = "agentflow.worker",
     name = "orphan-sweep-enabled",

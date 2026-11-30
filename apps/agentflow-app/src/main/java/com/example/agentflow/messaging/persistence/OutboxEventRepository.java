@@ -7,7 +7,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -21,12 +22,13 @@ import org.springframework.stereotype.Repository;
  * and vice versa.
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application still boots without a database
- * (S01-02); {@link com.example.agentflow.messaging.application.OutboxService} fails loudly when the
- * repository is absent.
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02); {@link
+ * com.example.agentflow.messaging.application.OutboxService} fails loudly when the repository is
+ * absent.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class OutboxEventRepository {
 
   private static final String TABLE = "outbox_events";
@@ -34,6 +36,7 @@ public class OutboxEventRepository {
   private final JdbcTemplate jdbc;
   private final long claimTimeoutSeconds;
 
+  @Autowired
   public OutboxEventRepository(JdbcTemplate jdbc) {
     this(jdbc, 300L);
   }

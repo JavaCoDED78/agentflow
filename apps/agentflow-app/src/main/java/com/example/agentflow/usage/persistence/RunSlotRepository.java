@@ -2,7 +2,7 @@ package com.example.agentflow.usage.persistence;
 
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -11,8 +11,9 @@ import org.springframework.stereotype.Repository;
  * owns (S12-05 / {@code V3_3_27}): {@code tenant_run_slots}, one row per non-terminal run a tenant
  * holds.
  *
- * <p>The bean is only registered when a {@link DataSource} exists ({@code @ConditionalOnBean(
- * DataSource.class)}), so the application still boots without a database (S01-02); the {@link
+ * <p>The bean is only registered when a {@link DataSource} exists
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02); the {@link
  * com.example.agentflow.usage.application.QuotaService} fails loudly when the repository is absent.
  * {@code tenant_id} / {@code run_id} are plain, tenant-scoped values, not foreign keys - {@code
  * tenants} / {@code workflow_runs} are owned by other modules, and a cross-module FK would couple
@@ -29,7 +30,7 @@ import org.springframework.stereotype.Repository;
  * quota state (invariant 2).
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class RunSlotRepository {
 
   private static final String TABLE = "tenant_run_slots";

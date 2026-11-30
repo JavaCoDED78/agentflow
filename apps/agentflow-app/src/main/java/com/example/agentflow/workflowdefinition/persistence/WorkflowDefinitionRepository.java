@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -20,11 +20,11 @@ import org.springframework.stereotype.Repository;
  * conflict (invariant 4 / ADR-009 mapping table).
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application still boots without a database
- * in the profiles that have no datasource configured (S01-02).
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database in the profiles that have no datasource configured (S01-02).
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class WorkflowDefinitionRepository {
 
   private static final String TABLE = "workflow_definitions";

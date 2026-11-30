@@ -40,7 +40,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.stereotype.Component;
@@ -93,7 +92,7 @@ import org.springframework.transaction.support.TransactionTemplate;
     prefix = "agentflow.worker",
     name = "ingestion-loop-enabled",
     havingValue = "true")
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class DocumentIndexingWorker {
 
   private static final Logger log = LoggerFactory.getLogger(DocumentIndexingWorker.class);

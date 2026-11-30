@@ -4,7 +4,7 @@ import com.example.agentflow.usage.domain.UsageRecordDto;
 import java.util.List;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -13,8 +13,9 @@ import org.springframework.stereotype.Repository;
  * Write path (and tenant-scoped investigation read) for the {@code usage_records} table the {@code
  * usage} module owns (S12-01 / {@code V3_3_24}).
  *
- * <p>The bean is only registered when a {@link DataSource} exists ({@code @ConditionalOnBean(
- * DataSource.class)}), so the application still boots without a database (S01-02); the {@link
+ * <p>The bean is only registered when a {@link DataSource} exists
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02); the {@link
  * com.example.agentflow.usage.application.UsageMeteringService} fails loudly when the repository is
  * absent, and the caller treats a metadata write as non-fatal observability. The {@code run_id} /
  * {@code tenant_id} columns are plain values, not foreign keys — {@code workflow_runs} is owned by
@@ -29,7 +30,7 @@ import org.springframework.stereotype.Repository;
  * stored as unknown, never coerced to {@code 0} (S12-02).
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class UsageRepository {
 
   private static final String TABLE = "usage_records";

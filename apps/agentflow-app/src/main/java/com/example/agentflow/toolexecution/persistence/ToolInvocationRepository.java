@@ -4,7 +4,7 @@ import com.example.agentflow.toolexecution.domain.ToolInvocationRecord;
 import java.util.List;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -14,10 +14,10 @@ import org.springframework.stereotype.Repository;
  *
  * <p>Each {@link #insert} appends exactly one invocation-history row — the table is append-only
  * like the audit trail it complements. The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application still boots without a database
- * (S01-02); the {@code ToolInvocationHistoryService} fails loudly when the repository is absent,
- * and the bounded executor degrades that into a logged warning so a metadata write can never change
- * a call's outcome.
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02); the {@code ToolInvocationHistoryService} fails loudly
+ * when the repository is absent, and the bounded executor degrades that into a logged warning so a
+ * metadata write can never change a call's outcome.
  *
  * <p>The {@code run_id} column is a plain value, not a foreign key: {@code workflow_runs} is owned
  * by {@code workflowexecution}, and a cross-module FK would couple the schemas. Tenant isolation
@@ -26,7 +26,7 @@ import org.springframework.stereotype.Repository;
  * indistinguishable from a missing one.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class ToolInvocationRepository {
 
   private static final String TABLE = "tool_invocations";

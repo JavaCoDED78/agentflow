@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -34,12 +34,12 @@ import org.springframework.stereotype.Repository;
  * step write already uses (`WorkflowStepRunRepository`), now applied to the run write (ADR-011).
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application still boots without a database
- * (S01-02); the transition service fails loudly (reports {@code 503}) when the repository is
- * absent.
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02); the transition service fails loudly (reports {@code
+ * 503}) when the repository is absent.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class WorkflowRunRepository {
 
   private static final String TABLE = "workflow_runs";

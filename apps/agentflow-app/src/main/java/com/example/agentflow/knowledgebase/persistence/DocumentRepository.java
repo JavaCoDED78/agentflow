@@ -12,7 +12,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -24,7 +24,8 @@ import org.springframework.stereotype.Repository;
  * <p>Backed by a plain {@link JdbcTemplate} (Spring Data JDBC is the single persistence approach,
  * <code>ADR-009</code>; the row is a small, tenant-scoped insert, not an aggregate with a rich read
  * model). The bean is registered only when a {@link DataSource} exists (<code>
- * @ConditionalOnBean(DataSource.class)</code>), so the application boots without a database (<code>
+ * @ConditionalOnProperty(prefix = "spring.datasource", name = "url")</code>), so the application
+ * boots without a database (<code>
  * S01-02</code>) and the transition service fails loudly (reports <code>503</code>) when the
  * repository is absent — exactly as {@code workflowexecution} does for its repositories.
  *
@@ -37,7 +38,7 @@ import org.springframework.stereotype.Repository;
  * is enforced by PostgreSQL, not by a pre-check that would need a second read.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class DocumentRepository {
 
   private static final String TABLE = "documents";

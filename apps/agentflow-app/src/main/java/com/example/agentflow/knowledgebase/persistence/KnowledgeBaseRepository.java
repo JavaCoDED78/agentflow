@@ -4,7 +4,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -14,9 +14,10 @@ import org.springframework.stereotype.Repository;
  * <p>The {@code knowledge_bases} table is owned by this module (S10-05); until the knowledge-base
  * management API lands, the retrieval service is its first read-only consumer. Backed by a plain
  * {@link JdbcTemplate} (Spring Data JDBC is the single persistence approach, {@code ADR-009}); the
- * bean is registered only when a {@link DataSource} exists ({@code @ConditionalOnBean(DataSource
- * .class)}), so the application boots without a database ({@code S01-02}) and the caller fails
- * loudly when the repository is absent — the sibling-repository idiom.
+ * bean is registered only when a {@link DataSource} exists ({@code @ConditionalOnProperty(prefix =
+ * "spring.datasource", name = "url")}), so the application boots without a database ({@code
+ * S01-02}) and the caller fails loudly when the repository is absent — the sibling-repository
+ * idiom.
  *
  * <p>Every read is scoped by the {@code (tenant_id, id)} pair (invariant 1): another tenant's
  * knowledge base is indistinguishable from a missing one, so a cross-tenant id yields {@link
@@ -24,7 +25,7 @@ import org.springframework.stereotype.Repository;
  * lookup of any other resource.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class KnowledgeBaseRepository {
 
   private static final String TABLE = "knowledge_bases";

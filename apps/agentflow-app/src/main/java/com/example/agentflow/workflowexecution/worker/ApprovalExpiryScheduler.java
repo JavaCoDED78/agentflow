@@ -16,7 +16,6 @@ import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -62,7 +61,7 @@ import org.springframework.stereotype.Component;
     prefix = "agentflow.worker",
     name = "approval-expiry-enabled",
     havingValue = "true")
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class ApprovalExpiryScheduler {
 
   /** The expiry metric name (invariant 9: the counter carries no tenant / run / approval label). */

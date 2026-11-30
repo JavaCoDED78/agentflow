@@ -7,11 +7,9 @@ import com.example.agentflow.workflowexecution.persistence.WorkflowRunRepository
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
-import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -53,10 +51,10 @@ import org.springframework.stereotype.Component;
  * skeleton do not reclaim runs), so lease recovery lives only where a live worker can drive a
  * re-claimed run. Like {@link com.example.agentflow.workflowexecution.application.RunLeaseService}
  * and {@link com.example.agentflow.workflowexecution.application.RunHeartbeatService}, it needs a
- * {@link WorkflowRunRepository}, which is {@code @ConditionalOnBean(DataSource.class)}; when no
- * database is configured the repository dependency is {@link
- * org.springframework.beans.factory.annotation.Autowired optional} and {@link #recoverPass} fails
- * loudly rather than doing nothing silently (S01-02).
+ * {@link WorkflowRunRepository}, which is {@code @ConditionalOnProperty(prefix =
+ * "spring.datasource", name = "url")}; when no database is configured the repository dependency is
+ * {@link org.springframework.beans.factory.annotation.Autowired optional} and {@link #recoverPass}
+ * fails loudly rather than doing nothing silently (S01-02).
  *
  * @see RunLeaseService the atomic claim the recovery re-uses
  * @see WorkflowRunRepository#findExpiredLeaseRuns the expired-lease scan
@@ -64,7 +62,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @ConditionalOnProperty(prefix = "agentflow.worker", name = "recovery-enabled", havingValue = "true")
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class WorkflowRecoveryScheduler {
 
   /** The recovery metric name (invariant 9: the counter carries no tenant / run label). */

@@ -11,7 +11,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -21,8 +21,9 @@ import org.springframework.stereotype.Repository;
  * {@code V3_3_26}): {@code tenant_budgets} (the limits) and {@code budget_reservations} (the
  * reservations an operation makes against them).
  *
- * <p>The bean is only registered when a {@link DataSource} exists ({@code @ConditionalOnBean(
- * DataSource.class)}), so the application still boots without a database (S01-02); the {@link
+ * <p>The bean is only registered when a {@link DataSource} exists
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02); the {@link
  * com.example.agentflow.usage.application.BudgetService} fails loudly when the repository is
  * absent. {@code tenant_id} / {@code run_id} are plain, tenant-scoped values, not foreign keys -
  * {@code tenants} / {@code workflow_runs} are owned by other modules, and a cross-module FK would
@@ -36,7 +37,7 @@ import org.springframework.stereotype.Repository;
  * the {@code reservation_id} primary key makes a duplicate reservation a no-op too (invariant 3).
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class BudgetRepository {
 
   private static final String BUDGET_TABLE = "tenant_budgets";

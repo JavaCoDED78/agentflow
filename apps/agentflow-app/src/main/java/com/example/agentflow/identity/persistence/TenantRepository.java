@@ -3,8 +3,7 @@ package com.example.agentflow.identity.persistence;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
-import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -18,15 +17,16 @@ import org.springframework.stereotype.Repository;
  * exists so the tenant resolver can answer, in one round trip and with the SQL predicate in the
  * query itself: <i>does this tenant exist, and with what status?</i>
  *
- * <p>The bean is only registered when a {@link DataSource} exists ({@code @ConditionalOnBean(
- * DataSource.class)}), mirroring the other owning-module repositories, so the application still
- * boots without a database (S01-02); the resolver fails closed when this repository is absent.
+ * <p>The bean is only registered when a datasource is configured
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), mirroring the other
+ * owning-module repositories, so the application still boots without a database (S01-02); the
+ * resolver fails closed when this repository is absent.
  *
  * <p>{@code identity} is the only module that reads or writes the {@code tenants} table ({@code
  * docs/architecture/module-map.md}); no other module imports this class.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class TenantRepository {
 
   private static final String TABLE = "tenants";

@@ -25,9 +25,9 @@ import org.springframework.stereotype.Service;
  * never blank on the recovery scan.
  *
  * <p>The bean is only wired when a {@link WorkflowRunRepository} is available (the repository is
- * {@code @ConditionalOnBean(DataSource.class)}); when no database is configured the dependency is
- * {@link Autowired optional} and the caller reports {@code 503} rather than the service doing
- * nothing silently (S01-02), matching the transition service.
+ * {@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}); when no database is
+ * configured the dependency is {@link Autowired optional} and the caller reports {@code 503} rather
+ * than the service doing nothing silently (S01-02), matching the transition service.
  */
 @Service
 public class RunLeaseService {

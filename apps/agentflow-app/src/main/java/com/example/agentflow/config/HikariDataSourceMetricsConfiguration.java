@@ -3,7 +3,7 @@ package com.example.agentflow.config;
 import com.zaxxer.hikari.HikariDataSource;
 import com.zaxxer.hikari.metrics.micrometer.MicrometerMetricsTrackerFactory;
 import io.micrometer.core.instrument.MeterRegistry;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Configuration;
 
 /**
@@ -17,8 +17,8 @@ import org.springframework.context.annotation.Configuration;
  * dashboard (active/max, pending, timeouts, and the acquire/usage timers) is a real, scraped meter
  * instead of an aspiration.
  *
- * <p>The wiring is guarded by {@link ConditionalOnBean} so it only activates when a HikariCP pool
- * exists — the DB-less skeleton (S01-02) and the test profiles exclude the DataSource
+ * <p>The wiring is guarded by {@link ConditionalOnProperty} so it only activates when a datasource
+ * is configured — the DB-less skeleton (S01-02) and the test profiles exclude the DataSource
  * auto-configuration, so no pool, no tracker, no failure.
  *
  * <p>The meters carry one bounded tag — the pool name (a single static value per pool) — and no
@@ -26,7 +26,7 @@ import org.springframework.context.annotation.Configuration;
  * The pool name never carries tenant/run/user data.
  */
 @Configuration
-@ConditionalOnBean(HikariDataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class HikariDataSourceMetricsConfiguration {
 
   /**

@@ -6,7 +6,7 @@ import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,13 +30,13 @@ import org.springframework.transaction.annotation.Transactional;
  *       activated version can never be changed again (the immutability guarantee).
  * </ul>
  *
- * <p>The bean is only registered when a {@link DataSource} exists (see {@link ConditionalOnBean}),
- * so the application still boots without a database in the profiles that have no datasource
- * configured (S01-02). The {@code workflowdefinition} application layer treats a {@code null} bean
- * as "no database" and answers {@code 503}.
+ * <p>The bean is only registered when a {@link DataSource} exists (see {@link
+ * ConditionalOnProperty}), so the application still boots without a database in the profiles that
+ * have no datasource configured (S01-02). The {@code workflowdefinition} application layer treats a
+ * {@code null} bean as "no database" and answers {@code 503}.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class WorkflowVersionRepository {
 
   private static final String COLUMN_LIST =

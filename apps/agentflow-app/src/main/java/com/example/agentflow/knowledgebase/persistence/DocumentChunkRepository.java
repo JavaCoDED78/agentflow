@@ -8,7 +8,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
@@ -25,9 +25,10 @@ import org.springframework.stereotype.Repository;
  * {@link JdbcTemplate} calls on Spring Data JDBC (the single persistence approach, {@code
  * ADR-009}); the row is a small, tenant-scoped write/read, not an aggregate with a rich read model.
  * The bean is registered only when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application boots without a database
- * ({@code S01-02}) and the caller fails loud (reports {@code 503}) when the repository is absent —
- * exactly as the sibling {@code workflowexecution} / {@code knowledgebase} repositories do.
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * boots without a database ({@code S01-02}) and the caller fails loud (reports {@code 503}) when
+ * the repository is absent — exactly as the sibling {@code workflowexecution} / {@code
+ * knowledgebase} repositories do.
  *
  * <h2>Binding a {@code vector} without pgvector-jdbc</h2>
  *
@@ -59,7 +60,7 @@ import org.springframework.stereotype.Repository;
  * only persists and reads what it is handed.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class DocumentChunkRepository {
 
   private static final String TABLE = "document_chunks";

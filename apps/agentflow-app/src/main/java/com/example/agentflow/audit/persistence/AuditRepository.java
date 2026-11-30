@@ -4,7 +4,7 @@ import com.example.agentflow.audit.domain.AuditEvent;
 import java.sql.Timestamp;
 import java.util.UUID;
 import javax.sql.DataSource;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -13,12 +13,12 @@ import org.springframework.stereotype.Repository;
  *
  * <p>This is the single inserter for the append-only audit trail: each {@link #insert} adds exactly
  * one row. The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnBean(DataSource.class)}), so the application still boots without a database
- * (S01-02); the {@link com.example.agentflow.audit.application.AuditService} fails loudly when the
- * repository is absent.
+ * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
+ * still boots without a database (S01-02); the {@link
+ * com.example.agentflow.audit.application.AuditService} fails loudly when the repository is absent.
  */
 @Repository
-@ConditionalOnBean(DataSource.class)
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class AuditRepository {
 
   private static final String TABLE = "audit_events";
