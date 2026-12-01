@@ -24,31 +24,61 @@ templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, _hel
 
 The chart is **rendered, not deployed**, by the acceptance gate — `helm lint` and
 `helm template` against the local overlay, no cluster required. It is intentionally narrower
-than the full deployment: resource requests/limits are `S15-07`, probe tuning is `S15-08`,
-the migration Job is `S15-10`, external exposure is `S15-11` (ingress), per-role
-least-privilege tightening is `S15-12`, and GitOps in `infra/argocd/` comes after the
-deployment lands. Do not describe this chart as "the deployment" — it is the base the
+than the full deployment: probe tuning is `S15-08`, the migration Job is `S15-10`,
+external exposure is `S15-11` (ingress), per-role least-privilege tightening is `S15-12`,
+and GitOps in `infra/argocd/` comes after the deployment lands. Resource requests/limits are
+**S15-07** — they are filled in and enforced by the schema and the render gate. Do not describe this chart as "the deployment" — it is the base the
 deployment is built on.
 
 ### The three roles
 
-| Role | Enabling flags (container env) | Consumes | Exposed | Replicas |
-|---|---|---|---|---|
-| `api` | (none) | nothing — no worker topics | ClusterIP Service (`:8080`) | `roles.api.replicaCount` (default 1) |
-| `workflow-worker` | `AGENTFLOW_WORKER_LOOP_ENABLED=true` + `AGENTFLOW_WORKER_RECOVERY_ENABLED=true` | `agentflow.orchestration.workflow.requested.v1`, `agentflow.orchestration.step.requested.v1` | no Service (kubelet probes) | `roles.workflow-worker.replicaCount` (default 1) |
-| `ingestion-worker` | `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED=true` | `agentflow.document.ingestion-requested.v1` | no Service (kubelet probes) | `roles.ingestion-worker.replicaCount` (default 1) |
+| Role | Enabling flags (container env) | Consumes | Exposed | Replicas | Resources (request / limit) |
+|---|---|---|---|---|---|
+| `api` | (none) | nothing — no worker topics | ClusterIP Service (`:8080`) | `roles.api.replicaCount` (default 1) | `250m / 512Mi` / `1000m / 1Gi` |
+| `workflow-worker` | `AGENTFLOW_WORKER_LOOP_ENABLED=true` + `AGENTFLOW_WORKER_RECOVERY_ENABLED=true` | `agentflow.orchestration.workflow.requested.v1`, `agentflow.orchestration.step.requested.v1` | no Service (kubelet probes) | `roles.workflow-worker.replicaCount` (default 1) | `250m / 512Mi` / `1000m / 1Gi` |
+| `ingestion-worker` | `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED=true` | `agentflow.document.ingestion-requested.v1` | no Service (kubelet probes) | `roles.ingestion-worker.replicaCount` (default 1) | `250m / 768Mi` / `1000m / 1.5Gi` |
 
 One image, one shared ConfigMap, one shared least-privilege ServiceAccount. Workers are
 never exposed — no Service, no ingress (S15-11). Scaling one role independently is a
-per-role `roles.<role>.replicaCount` override (`--set roles.workflow-worker.replicaCount=3`);
-resources per role are deliberately absent until S15-07 fills them. The chart renders each
-role at the default scale today (scale-out and autoscaling are later tasks, S15-16).
+per-role `roles.<role>.replicaCount` override (`--set roles.workflow-worker.replicaCount=3`).
+The chart renders each role at the default scale today (scale-out and autoscaling are
+later tasks, S15-16).
+
+### Resource budgets (S15-07)
+
+Every role declares `resources` (request/limit) in `values.yaml`; the schema makes
+`resources` required and validates the shape, so a role that forgets its budget fails
+`helm lint` and `helm template`. The `api` and `workflow-worker` roles run the same
+binary and the same measured envelope (S14-14: heap ≤ 80 MB used, ~200 MB committed, process
+CPU ≤ 8 %, threads peak ~936), so they share a budget: `250m / 512Mi` request, `1000m / 1Gi`
+limit — the `MaxRAMPercentage=50.0` pin (below) leaves the heap at 50 % of the 1 Gi limit.
+The `ingestion-worker` role carries headroom rather than an invented-small number: Tika/PDFBox
+and the embedding path are not measured yet, so it declares `250m / 768Mi` request and
+`1000m / 1.5Gi` limit until the first build against this chart is measured. These are
+starting envelopes, not SLOs — S15-16/S15-17 will re-tune them from real measurements.
+
+Heap sizing is the image's contract, not the chart's: `infra/docker/Dockerfile` pins
+`-XX:MaxRAMPercentage=50.0`, so the JVM sizes its heap from the container's memory limit
+(the 1 Gi limit ⇒ 512 MiB heap max), never the host's. The remaining ~50 % of the limit is
+reserved for the JDK, Tomcat, off-heap buffers, threads and the `/app/tmp` tmpfs.
+
+The container-level proof is `scripts/smoke-resources.sh` (below): it renders the chart
+(the budget is read from the rendered manifest, never restated), boots the API and
+workflow-worker roles under their declared limits with the limits enforced by Docker,
+samples `docker stats` during a hold, and asserts no OOM, no restart loop and bounded
+memory (≤ 90 % of the limit) plus a bounded clean exit. The ingestion-worker is verified
+at the render level only — it needs the messaging profile to exercise.
 
 ### Verify
 
 ```bash
 helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
 helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
+
+# The container-level resource-budget probe (S15-07):
+# builds the image, boots api + workflow-worker under the declared limits,
+# and asserts bounded memory, no OOM and a clean exit.
+bash scripts/smoke-resources.sh
 ```
 
 `helm lint` enforces `values.schema.json`; `helm template` renders the manifests

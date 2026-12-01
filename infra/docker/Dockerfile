@@ -69,4 +69,14 @@ USER agentflow
 
 EXPOSE 8080
 
-ENTRYPOINT ["java", "-Djava.io.tmpdir=/app/tmp", "-jar", "/app/agentflow-app.jar"]
+# S15-07 — container-aware heap sizing. The JVM must size its heap from the
+# container's memory limit, never the host's. Java 25 is container-aware by
+# default, but the default MaxRAMPercentage (25.0) leaves the heap at only a
+# quarter of the limit — tight for the measured footprint (S14-14: ~200 MB
+# committed, threads peak ~936) — so the fraction is pinned explicitly: 50.0
+# of the container memory limit. The remainder of the limit is reserved for
+# the JDK, Tomcat, off-heap buffers, threads and the /app/tmp tmpfs — the
+# split is deliberate, not arbitrary: a 1 GiB limit gives a 512 MiB heap max,
+# leaving ~50 % headroom. Re-tune the fraction (or the chart's requests/limits)
+# from a measured build — never from a guessed number.
+ENTRYPOINT ["java", "-Djava.io.tmpdir=/app/tmp", "-XX:MaxRAMPercentage=50.0", "-jar", "/app/agentflow-app.jar"]

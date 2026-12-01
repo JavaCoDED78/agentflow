@@ -133,7 +133,7 @@ bash scripts/kind-cluster.sh down     # delete the cluster (idempotent)
 
 `up` is idempotent: an existing cluster is left untouched and the command exits 0 (recreate it by running `down` first, then `up`). `down` is idempotent: a missing cluster exits 0. Either way the script does not delete anything it did not create.
 
-**Minimal resources.** The kind node is a plain Docker container with no hard resource cap — it takes host resources; the application pod budgets are `S15-07`. The local cluster is a demo environment, not HA. A single-node demo cluster needs at least **≥ 2 vCPU**, **≥ 4 GiB of free RAM** and **≥ 10 GiB of disk** on the host (the node image pull plus the demo workload); running the core Compose stack alongside it (PostgreSQL + Redis + Garage, ~1.5 GiB RAM, ~0.5 vCPU) wants **≥ 4 vCPU** and **≥ 8 GiB of free RAM**.
+**Minimal resources.** The kind node is a plain Docker container with no hard resource cap — it takes host resources; the application pod budgets are per-role in `infra/helm/agentflow/values.yaml` (`S15-07`, see the Helm chart paragraph below). The local cluster is a demo environment, not HA. A single-node demo cluster needs at least **≥ 2 vCPU**, **≥ 4 GiB of free RAM** and **≥ 10 GiB of disk** on the host (the node image pull plus the demo workload); running the core Compose stack alongside it (PostgreSQL + Redis + Garage, ~1.5 GiB RAM, ~0.5 vCPU) wants **≥ 4 vCPU** and **≥ 8 GiB of free RAM**.
 
 **⚠️ Host prerequisite — cgroup v2.** kind's node image requires cgroup v2. If Docker Desktop reports `Cgroup Version: 1` (check `docker info | grep -i cgroup`), the kubelet refuses to start and cluster creation fails with an unhealthy-kubelet error. The documented remedy is a cgroup v2 WSL2 kernel command line — create `~/.wslconfig` (Windows: `%USERPROFILE%\.wslconfig`) with:
 
@@ -157,12 +157,19 @@ On macOS/Linux: `curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-<platf
 
 **Helm chart — `infra/helm/agentflow/` (S15-05 + S15-06).** The chart renders the three role workloads — `api`, `workflow-worker` and `ingestion-worker` — from ONE image (non-root image, `readOnlyRootFilesystem` + emptyDir `/app/tmp`, startup/readiness/liveness probes on the actuator health groups), one ClusterIP Service for the API only, one ConfigMap (non-secret config only) and one ServiceAccount with the token not auto-mounted. The roles carry the app's `@ConditionalOnProperty` flags as container env; the API role carries none (it never consumes worker topics), `workflow-worker` sets the `AGENTFLOW_WORKER_LOOP_ENABLED` + `AGENTFLOW_WORKER_RECOVERY_ENABLED` flags, and `ingestion-worker` sets the `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED` flag. Roles scale independently (`--set roles.<role>.replicaCount=N`). Secrets never live in the chart — only `envFrom` `secretRef` entries by **name**, pointing at a pre-created Secret. Values are validated by `values.schema.json` (`helm lint` fails on a missing/extra/mistyped key); the local overlay (`values-local.yaml`) renders the same chart with a `local` image tag and one name-only secretRef.
 
+Every role carries a **resource budget** (`resources.{requests,limits}`, `S15-07`) — the api and workflow-worker roles share one measured envelope (`250m / 512Mi` request, `1000m / 1Gi` limit; S14-14: heap ≤ 80 MB used, ~200 MB committed, CPU ≤ 8 %), while the ingestion-worker carries deliberate headroom (`250m / 768Mi` request, `1000m / 1.5Gi` limit) until Tika/PDFBox is measured. The schema makes `resources` required and validates the shape. The heap sizing is the image's contract, not the chart's: `infra/docker/Dockerfile` pins `-XX:MaxRAMPercentage=50.0`, so the JVM sizes its heap from the container's memory limit (never the host's) — a 1 Gi limit yields a 512 MiB heap max, the remaining headroom covering the JDK, Tomcat, off-heap buffers, threads and `/app/tmp`. These are starting envelopes, not SLOs — re-tune from a measured build (S15-16/S15-17).
+
 ```bash
 helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
 helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
+
+# The container-level resource-budget probe (S15-07):
+# builds the image, boots the api + workflow-worker roles under their declared
+# limits and asserts bounded memory, no OOM and a clean exit.
+bash scripts/smoke-resources.sh
 ```
 
-The chart now renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) — resource budgets (S15-07), probe tuning (S15-08), the migration Job (S15-10), ingress (S15-11) and least-privilege tightening (S15-12) are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table and the render gate.
+The chart renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) — probe tuning (S15-08), the migration Job (S15-10), ingress (S15-11), least-privilege tightening (S15-12), scale-out/autoscaling (S15-16) and GitOps are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table, the resource budgets and the render gate.
 
 ### Ports
 

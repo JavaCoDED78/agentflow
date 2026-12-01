@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-07 — Per-role resource budgets](#s15-07--per-role-resource-budgets)
 - [S15-06 — Split API, workflow and ingestion Deployments](#s15-06--split-api-workflow-and-ingestion-deployments)
 - [S15-05 — Helm chart for the API](#s15-05--helm-chart-for-the-api)
 - [S15-04 — kind local cluster setup](#s15-04--kind-local-cluster-setup)
@@ -11,6 +12,102 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 - [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-07 — Per-role resource budgets
+
+### What changed
+
+Every role now declares a `resources` budget — the chart's `values.yaml` fills the three
+`resources` blocks, the JSON schema makes `resources` required and pattern-validates the
+shape, and the image pins a container-aware heap fraction. A container-level smoke test
+proves the budgets hold under Docker's own enforcement.
+
+- **`infra/helm/agentflow/values.yaml`** — the three `resources` blocks (unset before):
+  - `api` and `workflow-worker`: `250m / 512Mi` request, `1000m / 1Gi` limit — the same binary
+    and the same measured envelope (S14-14: heap ≤ 80 MB used, ~200 MB committed, process CPU
+    ≤ 8 %, threads peak ~936 on the host), so they share one budget.
+  - `ingestion-worker`: `250m / 768Mi` request, `1000m / 1.5Gi` limit — Tika/PDFBox and the
+    embedding path are not measured yet, so the role carries headroom rather than an
+    invented-small number (never an "extremely small" limit before the measurement exists).
+- **`infra/helm/agentflow/values.schema.json`** — `resources` is `required` on every role
+  object; both `requests` and `limits` are required with `additionalProperties: false` and
+  `required: ["cpu", "memory"]`; the `cpu` pattern is `^[0-9]+(\.[0-9]+)?(m|n|u)?$` and the
+  `memory` pattern covers the Kubernetes quantity shapes (decimal and binary units). A role
+  that forgets its budget (or mistypes the unit) fails `helm lint` and `helm template`.
+- **`infra/docker/Dockerfile`** — the runtime stage pins
+  `-XX:MaxRAMPercentage=50.0` (Java 25 is already container-aware, but the 25.0 default leaves
+  the heap at a quarter of the limit — tight for the measured envelope). The pin makes the
+  heap track the container's memory limit, never the host's: a 1 Gi limit yields a 512 MiB
+  heap max, leaving ~50 % headroom for the JDK, Tomcat, off-heap buffers, threads and the
+  `/app/tmp` tmpfs. The split is deliberate, not arbitrary — re-tune from a measured build,
+  never from a guessed number.
+- **`infra/helm/agentflow/Chart.yaml`** — version `0.2.0` → `0.3.0` (the values surface changed).
+- **`scripts/smoke-resources.sh`** (new) — the per-role budget gate:
+  - reads the budgets from the **rendered chart** (`helm template`) — never restated in the
+    script, so a values.yaml change cannot drift the probe away from the deployment;
+  - boots the **API role** (default DB-less profile) and the **workflow-worker role** (local
+    profile, compose `core` stack — PostgreSQL + Redis, brought up only if not already running
+    and torn down only if the script started it) under their declared limits (`--cpus` /
+    `--memory`, converted from Kubernetes units to bytes);
+  - holds each container 20 s, samples `docker stats` every 4 s, and asserts: the container is
+    still running and was never OOM-killed; peak usage stays **below 90 % of the limit**; the
+    bounded clean exit (SIGTERM → exit 0 or 143 within the grace period, the graceful-shutdown
+    log path present);
+  - asserts the image's heap pin (`-XX:MaxRAMPercentage=50.0`) through the ENTRYPOINT — the
+    heap sizing is part of the contract, not just the budgets;
+  - the **ingestion-worker is verified at the render level only** — it needs the messaging
+    profile to exercise.
+- **`infra/helm/README.md`** — three-role table gains the per-role budgets; the S15-07
+  non-goal is resolved (a new "Resource budgets (S15-07)" subsection documents the envelopes,
+  the heap split and the smoke test); verify section gains the smoke command.
+- **`README.md`** (§4) — the Helm paragraph gains the per-role budgets, the heap contract and
+  the smoke command.
+- **`scripts/README.md`** — `smoke-resources.sh` section (gates, the honest non-goals).
+- **`CHANGELOG.md`** — Unreleased/Added entry.
+
+### Why
+
+`S15-07` (P0): "определить resource requests/limits для каждого role. Результат:
+values/schema/chart описывают лимиты и запускаемость. Приёмка: chart renders с реальными
+values; в kind-smoke role работает в заданных пределах." The budgets exist so the deployment
+has a defensible resource envelope per role — not a guessed one, and not a shared default —
+while the chart stays the single source of truth for what the deployment requests and
+limits. The smoke test proves the budgets hold under the same enforcement the deployment
+runs under (Docker's own `--cpus`/`--memory` cgroup enforcement in the container-level
+probe), so an operator's `kubectl` experience is anchored, not fabricated.
+
+### Verification
+
+- `helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0).
+- `helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` — **PASS**
+  (exit 0): 3 Deployments, each with one `resources` block (api `250m/512Mi` → `1000m/1Gi`;
+  workflow-worker identical; ingestion-worker `250m/768Mi` → `1000m/1.5Gi`).
+- Schema gate — negative cases fail `helm lint`/`helm template`: `roles.api.resources: null`
+  ("roles.api: resources is required"), `requests.memory: null` ("memory is required"), bad cpu
+  (`1.5q` — "Does not match pattern"), bad memory (`10GB` — "Does not match pattern"),
+  `replicaCount: 0` ("Must be greater than or equal to 1"), unknown role key ("Additional
+  property bogus is not allowed").
+- `bash scripts/smoke-resources.sh --image agentflow:s15-07` (the image was built by the same
+  script earlier — same artifact, no rebuild) — **PASS**:
+  - api — healthy (GET /actuator/health → 200), peak 244 MiB of 1024 MiB (limit), stopped after 1 s (exit 143, Graceful shutdown complete);
+  - workflow-worker — healthy, worker poll loop started (tenant count logged), peak 291 MiB of 1024 MiB (limit), stopped after 1 s (exit 143, graceful-shutdown path); compose `core` stack torn down afterwards; no orphan containers.
+- `git diff --check` — clean.
+
+**Not run (honest).** The smoke proves the budgets hold under Docker's own enforcement for
+the api/worker roles — a deliberate, bounded single-sample bound, not an SLO; the
+environment is one held container, not a production workload. The ingestion-worker is **not**
+smoke-run — it renders with its budgets (proven at the render level) but needs the messaging
+profile to exercise. `helm install` against the kind cluster is still staged (the live deploy
+and smoke run remain S15-16+). The budgets are starting envelopes — re-tune from real
+measurements in S15-16/S15-17.
+
+### Docs
+
+- `infra/helm/README.md` (per-role budgets in the role table, the S15-07 subsection, the smoke
+  command), `README.md` (§4 — budgets + heap contract + smoke command), `scripts/README.md`
+  (`smoke-resources.sh` section), `CHANGELOG.md` (this entry), this devlog section.
 
 ---
 

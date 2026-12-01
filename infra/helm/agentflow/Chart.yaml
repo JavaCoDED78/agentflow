@@ -1,13 +1,14 @@
-# AgentFlow Helm chart — three runtime roles from one image (S15-06).
+# AgentFlow Helm chart — three runtime roles from one image (S15-06, S15-07).
 #
 # One chart, one image (infra/docker/Dockerfile), three workloads: the API (Deployment +
 # ClusterIP Service), the workflow-worker and the ingestion-worker (Deployments, no Service).
 # The roles are enabled through the env flags in values (roles.<role>.env); the app's
-# @ConditionalOnProperty gates are the contract. Secrets are never in this chart — only
-# references to pre-created Secrets.
+# @ConditionalOnProperty gates are the contract. Every role carries a resource budget
+# (requests/limits — S15-07). Secrets are never in this chart — only references to
+# pre-created Secrets.
 apiVersion: v2
 name: agentflow
-version: 0.2.0
+version: 0.3.0
 # Application version the chart targets; bump with the app, never floats on `latest`.
 appVersion: "0.1.0"
 description: AgentFlow — one image, three role Deployments (api / workflow-worker / ingestion-worker).
