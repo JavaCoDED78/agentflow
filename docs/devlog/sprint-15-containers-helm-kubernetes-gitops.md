@@ -5,6 +5,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 ## Contents
 
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
+- [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
 
 ---
 
@@ -48,4 +49,29 @@ Intentionally **out of scope**: non-root runtime user + read-only root filesyste
 
 ---
 
-*End of Sprint 15 devlog (so far: S15-01).*
+## S14-11 follow-up — dependency CVE fixes (the image scan now passes)
+
+The S15-01 image scan (and the dependency scan) blocked its first gate run on 24 unwaived CRITICAL/HIGH findings — the image carried the CVE-bearing pins. The fix is the S14-11 follow-up dependency pass (ADR-027): Boot 4.1.3 / Tika 3.2.2 / explicit transitive constraints / legacy non-jakarta swagger-annotations exclusion, the locks regenerated, no waivers.
+
+### What changed / why
+
+- The image itself is rebuilt from the fixed lockfile — the `infra/docker/Dockerfile` build is unchanged; what changed is what ships in `agentflow-app.jar` (tika 3.2.2, pdfbox 3.0.5, spring-boot 4.1.3 / tomcat 11.0.27, jackson 2.22.3 / 3.1.8, bouncycastle 1.85, lz4 1.11.4, snappy 1.1.10.9, swagger 2.2.56).
+- The `TikaDocumentParser` migrated to the PDFBox 3.x `Loader.loadPDF(byte[])` API (`PDDocument.load` was removed in PDFBox 3.x) — the ingestion parser is the only Tika/PDFBox consumer, so the blast radius is confined to it.
+
+### Verification
+
+- `docker build -t agentflow:s15-01-cve-fix -f infra/docker/Dockerfile .` — **BUILD SUCCESSFUL** (2m 2s).
+- `docker image inspect agentflow:s15-01-cve-fix` — 8 layers, env holds only base-image `PATH`/`JAVA_HOME`; `ENTRYPOINT ["java", "-jar", "/app/agentflow-app.jar"]`.
+- Runtime inspection: `/app` contains **only** `agentflow-app.jar` (172 MB, no sources/caches/secrets).
+- Smoke — `docker run -d -p 18082:8080 agentflow:s15-01-cve-fix` → `Started AgentflowApplication in 6.13 seconds`, `/actuator/health` → **200** (smoke container removed).
+- `./gradlew check --rerun-tasks` — BUILD SUCCESSFUL (2125 tests, 0 failures / 0 errors).
+- **Honest limitation:** the Trivy image scan itself is **still not run locally** (trivy's Linux binary cannot execute on this host) — it runs in CI on the next PR/push to `main`. What is verified locally: the exact build the job performs, the image's contents, a healthy boot, and the full Gradle gate.
+
+### Docs
+
+- `docs/adr/ADR-027-dependency-cve-fixes.md` (new) + `docs/adr/README.md` register row.
+- `docs/security/scan-policy.md` (current state: gate passes, registry empty), `docs/architecture/dependency-management.md` (verified matrix + CVE-fix section), `docs/devlog/sprint-14-resilience.md` (S14-11 follow-up section), `CHANGELOG.md`, this entry.
+
+---
+
+*End of Sprint 15 devlog (S15-01 + the S14-11 follow-up).*

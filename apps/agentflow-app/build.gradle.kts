@@ -13,7 +13,7 @@
 // imported so its managed transitive versions win and nothing is re-pinned.
 
 plugins {
-    id("org.springframework.boot") version "4.1.1"
+    id("org.springframework.boot") version "4.1.3"
     application
 }
 
@@ -23,8 +23,9 @@ dependencies {
     // Spring AI BOM (S01-08): consume the BOM-managed, Boot-compatible
     // transitive versions. Importing a BOM only manages versions, so it does
     // not add runtime artifacts here and no AI code is wired yet (S08+).
-    // Boot 4.1.1 + Spring AI 2.0.1 verified together in S01-08 (uniform
-    // Spring Framework 7.0.9, Jackson 3.1.5) — see dependency-management.md.
+    // Boot 4.1.3 + Spring AI 2.0.1 verified together in S01-08 (uniform
+    // Spring Framework 7.0.11, Jackson 3.1.8; 4.1.1 -> 4.1.3 in the S14-11
+    // dependency-fix pass) — see dependency-management.md.
     implementation(platform(libs.spring.ai.bom))
     // Concrete AI provider adapter (S09-02): the ONLY code that imports a provider SDK. It lives
     // behind the neutral ChatModelPort (S09-01), so the domain never depends on a provider DTO.
@@ -33,7 +34,15 @@ dependencies {
     // so the core app boots without a provider profile and without any AI key. The API key and
     // base URL come from the environment / secrets (application.yml, docs/ai/provider-configuration.md), never
     // hardcoded. See ADR-014.
-    implementation(libs.spring.ai.openai)
+    implementation(libs.spring.ai.openai) {
+      // openai-java-core pulls the legacy non-jakarta swagger-annotations (2.2.31), which ships
+      // the same io.swagger.v3.oas.annotations classes as swagger-annotations-jakarta but without
+      // the generated $dynamic*() accessors. Left in place it silently shadows the jakarta jar at
+      // runtime (split-package — the exact failure the S14-11 swagger-core 2.2.56 bump surfaces as
+      // a NoSuchMethodError on Schema.$dynamicRef()). Exclude it — the app uses the jakarta line
+      // exclusively; the SDK's doc annotations are compile-time metadata and never read at runtime.
+      exclude(group = "io.swagger.core.v3", module = "swagger-annotations")
+    }
     implementation("org.springframework.boot:spring-boot-starter-web")
     // Bean Validation (hibernate-validator) so @Validated on @ConfigurationProperties
     // actually fails startup on a missing required value (S01-17). Without it the
@@ -95,7 +104,7 @@ dependencies {
     // gradle/libs.versions.toml (logstash-logback-encoder = 9.0).
     implementation(libs.logstash.logback.encoder)
     // OpenAPI contract generation (S03-12): springdoc-openapi v3 is compatible with the
-    // Boot 4.1.1 / Spring Framework 7 / Jackson 3 stack. Provides the OpenAPI description
+    // Boot 4.1.3 / Spring Framework 7 / Jackson 3 stack. Provides the OpenAPI description
     // (JSON/YAML) and Swagger UI for local exploration; the generated spec is checked in under
     // contracts/openapi/. Version comes from the catalog; nothing pinned inline.
     implementation(libs.springdoc.openapi.starter.webmvc.ui)
@@ -168,6 +177,30 @@ dependencies {
     testImplementation(libs.json.schema.validator) {
       exclude(group = "com.fasterxml.jackson")
     }
+    // CVE fixes for the Kafka codec dependencies (S14-11 follow-up, ADR-027): kafka-clients
+    // (even at its latest release, 4.4.0) still pins at.yawk.lz4:lz4-java 1.11.2 and
+    // org.xerial.snappy:snappy-java 1.1.10.7, which carry HIGH findings (CVE-2026-106451 /
+    // CVE-2026-108106 / CVE-2026-93451). Constrain both to the fixed releases so the fix is
+    // explicit and reviewable instead of silently inherited from kafka-clients.
+    constraints {
+      implementation("at.yawk.lz4:lz4-java:1.11.4")
+      implementation("org.xerial.snappy:snappy-java:1.1.10.9")
+      // CVE fixes for the Jackson 2 line (S14-11 follow-up, ADR-027): springdoc 3.1.1 pins
+      // swagger-core-jakarta 2.2.55, whose parent manages jackson-core/databind/dataformat-yaml/
+      // jsr310 at 2.22.1 — below the 2.22.3/2.22.2 fixed versions (CVE-2026-106451, CVE-2026-89407,
+      // CVE-2026-89425, CVE-2026-68497, CVE-2026-91776, CVE-2026-91777). Constrain the transitive
+      // to the 2.2.56 release, whose parent manages jackson at 2.22.3.
+      implementation("io.swagger.core.v3:swagger-core-jakarta:2.2.56")
+      // CVE fixes for the BouncyCastle line (S14-11 follow-up, ADR-027): tika-parser-pdf-module
+      // 3.2.2 pulls bcjmail 1.81 → bcpkix [1.81,1.82) → bcprov 1.81.1, which carries CRITICAL
+      // findings (CVE-2026-8763) and HIGH findings (CVE-2025-14813 / CVE-2026-13506 / CVE-2026-5598)
+      // whose fixed versions are 1.85 / 1.84 / 1.80.2 / 1.85. Constrain all four artifacts to the
+      // 1.85 release so the whole line is at the same fixed release.
+      implementation("org.bouncycastle:bcprov-jdk18on:1.85")
+      implementation("org.bouncycastle:bcjmail-jdk18on:1.85")
+      implementation("org.bouncycastle:bcpkix-jdk18on:1.85")
+      implementation("org.bouncycastle:bcutil-jdk18on:1.85")
+    }
 }
 
 // The application plugin provides `run` / `bootRun`; the Boot plugin makes
@@ -229,7 +262,7 @@ tasks.register<JavaExec>("generateOpenApiContract") {
 // defaults, so framework selection is self-documenting and robust across
 // Gradle / Spring Boot versions.
 //
-// JUnit version: the Boot 4.1.1 BOM manages JUnit to the 6.0.x line, and
+// JUnit version: the Boot 4.1.3 BOM manages JUnit to the 6.0.x line, and
 // spring-boot-test (compiled against the JUnit Platform 6.0 Store API) is only
 // compatible with it — forcing the JUnit 5 line causes NoSuchMethodError at
 // Spring context startup. We keep the BOM-managed JUnit; see CHANGELOG.md.

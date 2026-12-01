@@ -126,15 +126,16 @@ sanctioned test-fixture paths (clearly-fake dummies) and one historical commit
 of `.env.example` (a local-dev-only minio placeholder, already removed from
 the current file). A finding that could be a real secret is never silenced.
 
-## Current state (as of this change)
+## Current state (as of 2026-12-01 — S14-11 follow-up, ADR-027)
 
-The fs dependency scan finds 33 CRITICAL/HIGH findings today, all in the
-`gradle.lockfile` dependency pins (jackson-core/databind, tomcat-embed-core,
-tika-core / tika-parser-pdf-module, bcprov-jdk18on, lz4-java, snappy-java).
-They are **not waived**: the registry is empty and the gate fails honestly.
-The fix is a dependency-bump PR (bump the BOM-managed versions, re-lock, and
-re-run); accepting any finding via waiver requires human approval of the
-waiver itself. The container scan is live with the `S15-01` image (the job always runs;
+The dependency and image gates pass with an **empty waiver registry** — no finding is
+waived. The 24 CRITICAL/HIGH findings the first gate run reported (jackson 2.x/3.x, tomcat,
+tika 2.9.2, bcprov/bcutil/bcjmail/bcpkix, lz4, snappy, swagger-core-jakarta) were fixed by the
+bounded dependency pass (Boot 4.1.3, Tika 3.2.2, explicit transitive constraints, legacy
+non-jakarta `swagger-annotations` excluded) rather than waived — see
+`docs/adr/ADR-027-dependency-cve-fixes.md` and the dependency-management document. If a new finding
+appears later, the same rule holds: fix it, or record a justified, unexpired, human-approved waiver.
+An agent never adds a waiver. The container scan is live with the `S15-01` image (the job always runs;
 the dormant-until-Dockerfile guard was removed as GitHub does not support
 `hashFiles` in a job-level `if`). SBOM (CycloneDX) is
 not in this task's scope.

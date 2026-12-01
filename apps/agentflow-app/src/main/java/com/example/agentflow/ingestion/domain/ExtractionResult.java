@@ -155,7 +155,7 @@ public final class ExtractionResult {
 
   /**
    * The extraction engine version that produced this result (for example the Tika library version
-   * {@code "tika:2.9.2"}). Persisted as a diagnostic (S10-08) so a failed or partial extraction can
+   * {@code "tika:3.2.2"}). Persisted as a diagnostic (S10-08) so a failed or partial extraction can
    * be correlated with the parser that generated it; the parser version is a stable, machine-safe
    * label &mdash; never a document fragment, a stack trace or a secret.
    *
