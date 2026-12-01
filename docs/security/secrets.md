@@ -98,6 +98,36 @@ nothing else. Secret findings are never waived and always fail the job; the
 canary fixture itself is a test fixture and is not matched. `CanaryLeakScanTest`
 remains the repo-side guard so the failure also shows up in `./gradlew check`.
 
+## Deployment config surface (S15-09)
+
+The Helm chart is where deployment credentials would leak into the render path. `S15-09`
+closes it end to end:
+
+- **Per-role refs, never chart-wide.** The chart renders `envFrom: secretRef` entries
+  *per role* (`roles.<role>.secretRefs[]`), each `{name, optional}` — a role sees only the
+  Secrets it names. A chart-wide `envFrom: secretRef` would let every role see every Secret,
+  so it is not supported. A role with no refs renders no `secretRef` at all.
+- **Local overlay as a fixture.** `values-local.yaml` renders the same one ref
+  (`agentflow-local-secrets`) into every role — that is the local kind-cluster fixture, not a
+  production topology. A production profile gives each role its own Secret via its own ref.
+- **Gate — `scripts/check-helm-secrets.sh`** (local + `.github/workflows/security.yml`,
+  `helm-secret-gate` job): `helm lint` on default + overlay; values files carry only
+  name-only refs (structured check — no credential-shaped key or env value anywhere); the
+  rendered defaults carry no credential material; the packaged release artifact
+  (`helm package`, which excludes the overlay via `.helmignore`) is clean; `.env.example`
+  is placeholders-only (`CHANGEME` / `<...>` / `${...}` shapes, the pinned `sha256` digest
+  and the documented key names excepted); tracked `.env` files carry nothing (plain text is
+  forbidden — the template uses key-names-only placeholders). No secret-shaped string,
+  credential-like key, or credential-shaped value anywhere — the values files, the rendered
+  manifests, the packaged artifact, `.env.example`, tracked `.env` files.
+- **External secret manager (future).** The chart is deliberately Secret-agnostic — it
+  renders only `envFrom: secretRef` pointers by name, so the Secret becomes the product of
+  an external manager without any chart change. External Secrets Operator or Sealed Secrets
+  in the GitOps layer (S15-19), Vault Agent / Kubernetes External Secrets for materialization,
+  or the local hand-created `kubectl create secret generic` (never committed, never rendered,
+  never logged). No credential may ride in values, ConfigMap, the repository, CI artifacts
+  or logs.
+
 ## Redact the whole value of prompt / document fields (S09-13)
 
 The provider key is one secret surface; the prompt and the document body are another — and they are

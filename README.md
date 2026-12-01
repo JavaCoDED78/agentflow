@@ -155,7 +155,7 @@ Move-Item .\kind.exe $env:USERPROFILE\bin\kind.exe
 
 On macOS/Linux: `curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-<platform>-<arch>` (`chmod +x`, move into `$PATH`).
 
-**Helm chart — `infra/helm/agentflow/` (S15-05 + S15-06).** The chart renders the three role workloads — `api`, `workflow-worker` and `ingestion-worker` — from ONE image (non-root image, `readOnlyRootFilesystem` + emptyDir `/app/tmp`, startup/readiness/liveness probes on the actuator health groups), one ClusterIP Service for the API only, one ConfigMap (non-secret config only) and one ServiceAccount with the token not auto-mounted. The roles carry the app's `@ConditionalOnProperty` flags as container env; the API role carries none (it never consumes worker topics), `workflow-worker` sets the `AGENTFLOW_WORKER_LOOP_ENABLED` + `AGENTFLOW_WORKER_RECOVERY_ENABLED` flags, and `ingestion-worker` sets the `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED` flag. Roles scale independently (`--set roles.<role>.replicaCount=N`). Secrets never live in the chart — only `envFrom` `secretRef` entries by **name**, pointing at a pre-created Secret. Values are validated by `values.schema.json` (`helm lint` fails on a missing/extra/mistyped key); the local overlay (`values-local.yaml`) renders the same chart with a `local` image tag and one name-only secretRef.
+**Helm chart — `infra/helm/agentflow/` (S15-05 + S15-06 + S15-09).** The chart renders the three role workloads — `api`, `workflow-worker` and `ingestion-worker` — from ONE image (non-root image, `readOnlyRootFilesystem` + emptyDir `/app/tmp`, startup/readiness/liveness probes on the actuator health groups), one ClusterIP Service for the API only, one ConfigMap (non-secret config only) and one ServiceAccount with the token not auto-mounted. The roles carry the app's `@ConditionalOnProperty` flags as container env; the API role carries none (it never consumes worker topics), `workflow-worker` sets the `AGENTFLOW_WORKER_LOOP_ENABLED` + `AGENTFLOW_WORKER_RECOVERY_ENABLED` flags, and `ingestion-worker` sets the `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED` flag. Roles scale independently (`--set roles.<role>.replicaCount=N`). Secrets never live in the chart — only per-role `envFrom` `secretRef` entries by **name**, pointing at a pre-created Secret; the values files, the rendered manifests, the packaged release artifact and `.env.example` carry no credential material (the S15-09 gate — `bash scripts/check-helm-secrets.sh` — enforces this, including the artifact and the placeholders convention). Values are validated by `values.schema.json` (`helm lint` fails on a missing/extra/mistyped key); the local overlay (`values-local.yaml`) renders the same chart with a `local` image tag and one name-only secretRef per role.
 
 Every role carries a **resource budget** (`resources.{requests,limits}`, `S15-07`) — the api and workflow-worker roles share one measured envelope (`250m / 512Mi` request, `1000m / 1Gi` limit; S14-14: heap ≤ 80 MB used, ~200 MB committed, CPU ≤ 8 %), while the ingestion-worker carries deliberate headroom (`250m / 768Mi` request, `1000m / 1.5Gi` limit) until Tika/PDFBox is measured. The schema makes `resources` required and validates the shape. The heap sizing is the image's contract, not the chart's: `infra/docker/Dockerfile` pins `-XX:MaxRAMPercentage=50.0`, so the JVM sizes its heap from the container's memory limit (never the host's) — a 1 Gi limit yields a 512 MiB heap max, the remaining headroom covering the JDK, Tomcat, off-heap buffers, threads and `/app/tmp`. These are starting envelopes, not SLOs — re-tune from a measured build (S15-16/S15-17).
 
@@ -164,6 +164,11 @@ Every role carries a **resource budget** (`resources.{requests,limits}`, `S15-07
 ```bash
 helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
 helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
+
+# The secret-safe gate (S15-09): values files, rendered manifests, the packaged
+# release artifact, .env.example and the tracked .env files carry no credential
+# material (placeholders and the pinned sha256 digest only).
+bash scripts/check-helm-secrets.sh
 
 # The container-level resource-budget probe (S15-07):
 # builds the image, boots the api + workflow-worker roles under their declared
@@ -177,7 +182,7 @@ bash scripts/smoke-resources.sh
 bash scripts/smoke-probes.sh
 ```
 
-The chart renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) — the migration Job (S15-10), ingress (S15-11), least-privilege tightening (S15-12), scale-out/autoscaling (S15-16) and GitOps are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table, the resource budgets, the probe contract and the render gate.
+The chart renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) — the migration Job (S15-10), ingress (S15-11), least-privilege tightening (S15-12), scale-out/autoscaling (S15-16) and GitOps are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table, the resource budgets, the probe contract, the render gate and the secret gate.
 
 ### Ports
 

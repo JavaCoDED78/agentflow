@@ -1,0 +1,7 @@
+# Files excluded from the packaged chart (helm package).
+#
+# values-local.yaml is a local-dev overlay (see the chart README) — it must not
+# ship in the release artifact. Keeping it out means the artifact never carries
+# a local-only overlay; a release can only be deployed with an explicit
+# `-f` override, which is the intended GitOps pattern.
+values-local.yaml

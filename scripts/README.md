@@ -187,6 +187,28 @@ The aggregate's `503` is a bounded single-sample bound, not an SLO; the outage w
 unless `--image` is passed. Redis is stopped and restarted in place — the script never deletes the
 compose volume or data, and always restarts Redis + tears down whatever it started on exit.
 
+## `check-helm-secrets.sh` (S15-09)
+
+The secret-safe deployment gate — it proves no credential material reaches the chart's
+render path. It is read-only over the repository except for its own temp directory
+(deleted on exit).
+
+```bash
+bash scripts/check-helm-secrets.sh
+```
+
+Walks the acceptance criterion end to end:
+
+1. `helm lint` (default + local overlay) — the schema rejects missing/extra/mistyped values keys;
+2. Values files carry only name-only `secretRef` entries — no credential-shaped key or env value anywhere in `roles.*.secretRefs`;
+3. The default rendered manifests carry name-only `envFrom` entries;
+4. The packaged release artifact (`helm package` — which excludes the local overlay via `.helmignore`) is free of credential-shaped values;
+5. `.env.example` is placeholders-only (`CHANGEME` / `<...>` / `${...}` shapes, the pinned `sha256` digest and the documented key names excepted);
+6. Any tracked `.env` carries nothing (plain-text values are forbidden — the template uses key-names-only placeholders).
+
+Fails at the first gate with a diagnostic, and the artifact + temp dir are deleted on exit.
+The same gate runs in the CI `helm-secret-gate` job (`.github/workflows/security.yml`).
+
 ## `kind-cluster.sh` (S15-04)
 
 The local kind cluster setup/teardown gate. Creates (or reuses) the single-node,

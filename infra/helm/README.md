@@ -11,13 +11,13 @@ Renders **three role workloads** from one image — one Deployment per enabled r
 one ConfigMap (non-secret config), one ServiceAccount (least-privilege, token not
 auto-mounted). The three roles carry the app's `@ConditionalOnProperty` flags as container
 env; the API role carries **no** consumer flag, so it never starts a worker. Secrets are
-**never** in values, ConfigMap, Git or rendered artifacts: the chart renders `envFrom:
-secretRef` entries by **name only**, pointing at a pre-created Secret.
+**never** in values, ConfigMap, Git or rendered artifacts: the chart renders per-role
+`envFrom: secretRef` entries by **name only**, pointing at a pre-created Secret (S15-09).
 
 ```text
 Chart.yaml          chart metadata (apiVersion v2)
-values.yaml         defaults — per-role flags/replicas/resources, no secrets
-values-local.yaml   local kind-cluster overlay (image tag local, one name-only secretRef)
+values.yaml         defaults — per-role flags/replicas/resources/secretRefs, no secrets
+values-local.yaml   local kind-cluster overlay (image tag local, one name-only secretRef per role)
 values.schema.json  JSON schema for the values — helm lint fails on any missing/extra/mistyped key
 templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, _helpers.tpl
 ```
@@ -97,11 +97,22 @@ the startup/readiness/liveness paths stay 200 while the aggregate reports the ou
 (`503`), the container stays up (no exit, no restart), and that the aggregate returns
 `200` again once Redis is back.
 
+### Secrets (S15-09)
+
+Secrets live **outside** the chart, the values files, the ConfigMap and the repository — the chart carries only **per-role** `envFrom: secretRef` entries by name, and each role sees only the Secrets it names. A role with no refs renders no `secretRef` at all (never a phantom pointer at a shared Secret). The ref lives at `roles.<role>.secretRefs[]` in the values (`{name, optional}`), not at the top level — a compromised or mis-scoped role can never see another role's credentials through a chart-wide ref.
+
+The values files and the whole rendered manifest set are gated by `scripts/check-helm-secrets.sh`: no credential-like key, no credential-shaped value, no secret material in the default overlay, the local overlay, the packaged release artifact, `.env.example` or any tracked `.env` — only placeholders (`CHANGEME`, `<...>`, `${...}`) and the pinned `sha256` digest. The local fixture (`values-local.yaml`) renders the same one ref into every role — that is the point of the local overlay, not a production topology; a production profile would give each role its own Secret via its own ref.
+
 ### Verify
 
 ```bash
 helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
 helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
+
+# The secret-safe gate (S15-09): values files, rendered manifests, the packaged
+# release artifact, .env.example and the tracked .env files carry no credential
+# material (placeholders and the pinned sha256 digest only).
+bash scripts/check-helm-secrets.sh
 
 # The container-level resource-budget probe (S15-07):
 # builds the image, boots api + workflow-worker under the declared limits,
@@ -127,7 +138,8 @@ the api role). `--set roles.<role>.replicaCount=N` scales that role independentl
 
 The chart carries **non-secret** config in the ConfigMap (`SPRING_PROFILES_ACTIVE=kubernetes`,
 `AGENTFLOW_DEPLOYMENT_ENVIRONMENT=kubernetes`, and `AGENTFLOW_KEYCLOAK_ISSUER_URI` from the
-local overlay). Credentials flow only through `secretRef` entries. The kubernetes profile
+local overlay). Credentials flow only through the per-role `secretRef` entries — each role sees
+exactly the Secrets listed in `roles.<role>.secretRefs` (S15-09). The kubernetes profile
 then needs, in the Secret (`agentflow-local-secrets` in the local overlay):
 
 | Key | Required | Notes |

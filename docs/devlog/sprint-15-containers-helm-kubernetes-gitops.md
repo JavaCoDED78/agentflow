@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-09 — Per-role secret refs and the deployment-config secret gate](#s15-09--per-role-secret-refs-and-the-deployment-config-secret-gate)
 - [S15-08 — Process-level startup, readiness and liveness probes](#s15-08--process-level-startup-readiness-and-liveness-probes)
 - [S15-07 — Per-role resource budgets](#s15-07--per-role-resource-budgets)
 - [S15-06 — Split API, workflow and ingestion Deployments](#s15-06--split-api-workflow-and-ingestion-deployments)
@@ -13,6 +14,54 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 - [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-09 — Per-role secret refs and the deployment-config secret gate
+
+### What changed
+
+The chart now carries **per-role** `secretRef` entries and the whole deployment-config surface is gated by a new acceptance script. The chart-wide `secretRefs` (the S15-05 contract) is replaced by a per-role `secretRefs[]`, because a chart-wide ref would let every role see every Secret.
+
+- **`infra/helm/agentflow/values.yaml`** — `secretRefs: []` (chart-wide) removed; each role declares `secretRefs: []` (empty by default) with a comment stating the per-role contract.
+- **`infra/helm/agentflow/values-local.yaml`** — the local overlay renders the same single name-only ref (`agentflow-local-secrets`) into every role — `secretRefs: [{ name: agentflow-local-secrets, optional: false }]` on each role. That is the local kind-cluster fixture, not a production topology: a production profile would give each role its own Secret via its own ref.
+- **`infra/helm/agentflow/values.schema.json`** — the top-level `secretRefs` replaced by the per-role shape: `roles.<role>.secretRefs[]`, each `{name (required, pattern-validated DNS-1123), optional (boolean, optional)}`.
+- **`infra/helm/agentflow/templates/deployment.yaml`** — `{{- range $cfg.secretRefs }}` replaces the chart-wide `{{- range $.Values.secretRefs }}`; a role with no refs renders no `secretRef` at all (never a phantom pointer at a shared Secret).
+- **`infra/helm/agentflow/Chart.yaml`** — version `0.4.0` → `0.5.0`; header comment records the S15-09 contract.
+- **`infra/helm/agentflow/.helmignore`** (new) — excludes the local overlay from the packaged release artifact (the artifact carries the safe defaults only — the overlay is a local fixture, not a release candidate).
+- **`scripts/check-helm-secrets.sh`** (new) — the acceptance gate, six gates, dependency-free (python3 + `helm`):
+  1. `helm lint` (default + overlay) — the schema validates the values;
+  2. values files carry only name-only `secretRef` entries — the structured scan rejects any credential-like key or shaped value anywhere in the file (name-only refs exempt);
+  3. the default-rendered manifests carry name-only `envFrom` entries (rendered via `helm template`);
+  4. the packaged release artifact (`helm package`) is free of credential-shaped values;
+  5. `.env.example` is placeholders-only — `CHANGEME` / `<...>` / `${...}` shapes, the pinned `sha256` digest and the documented key names excepted;
+  6. any tracked `.env` carries nothing (plain text is forbidden — the template or a secret-shaped value is a failure).
+  Prints a diagnostic per gate; the artifact + temp dir are deleted on exit.
+- **`.github/workflows/security.yml`** — new `helm-secret-gate` job (pinned helm 3.12.3) running the same gate; no `${{ github.event.* }}` input anywhere (nothing untrusted reaches a run).
+- **`infra/helm/README.md`** — chart intro + new "Secrets (S15-09)" subsection (per-role refs, the local fixture, the gate) + the verify section gains the gate command + the runtime notes carry the per-role ref contract.
+- **`README.md`** — the §4 Helm paragraph (S15-09) + the verify commands + the §4 pointer line.
+- **`scripts/README.md`** — `check-helm-secrets.sh` section.
+- **`docs/security/secrets.md`** — new "Deployment config surface (S15-09)" section: per-role refs, the local fixture, the CI gate, the external secret manager future (ESO/Sealed Secrets/Vault), the honest local fallback.
+- **`CHANGELOG.md`** — Unreleased/Added entry.
+
+### Why
+
+`S15-09` (P1): "secret references и проверка deployment config. Действия: values содержат только secretRefs, не values; local credentials держать вне Git; проверить rendered manifests и release artifact; задокументировать future external secret manager. Приёмка: Git и rendered manifests не содержат реальных credentials." The chart's render path is where deployment credentials would leak into the default values, the rendered manifests and the packaged release artifact — a chart-wide `secretRefs` would let every role see every Secret, and the previous verification did not cover the artifact or `.env.example`. The per-role contract and the gate close the three surfaces (defaults, local overlay, artifact) and pin the placeholders convention.
+
+### Verification
+
+- `bash scripts/check-helm-secrets.sh` — **PASS** (exit 0, all 6 gates): lint (default + overlay) clean; values-file scan (default + overlay) clean; rendered defaults clean; packaged release artifact clean; `.env.example` placeholders-only; no tracked `.env`.
+- Same gate with a planted credential (`AGENTFLOW_REDIS_PASSWORD: hunter2` in `values-local.yaml`) — **FAILS** (exit 1, gate 2 names the planted key; restored after the negative test) — the gate is real, not decorative.
+- `helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0).
+- `helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0): 3 Deployments, each with its own `secretRef` (role-scoped).
+- `.github/workflows/security.yml` — parses (4 jobs: `secret-scan`, `helm-secret-gate`, `dependency-scan`, `container-scan`; the new job is 3 steps, no `${{ github.event.* }}` input).
+- `git diff --check` — clean.
+
+**Not run (honest).** No live `kubectl` install — the local kind cluster is S15-16; this task proves the render path and the artifact, not a live rollout. No app code changed — `./gradlew check` was not re-run (the gate and `helm lint`/`helm template` are the relevant checks for a values/chart/script/docs change). The gate is dependency-free (python3 + helm) — deliberately, so the CI job needs no additional toolchain.
+
+### Docs
+
+- `infra/helm/README.md` (intro, "Secrets (S15-09)" section, verify command, runtime notes), `README.md` (§4 Helm paragraph, verify commands, §4 pointer), `scripts/README.md` (`check-helm-secrets.sh` section), `docs/security/secrets.md` (deployment-config surface section), `.github/workflows/security.yml` (`helm-secret-gate` job), `CHANGELOG.md` (this entry), this devlog section.
 
 ---
 
@@ -614,7 +663,7 @@ The application now has a real OCI image, built from the repository as a reprodu
 
 ### Scope / follow-up
 
-Intentionally **out of scope** at the time: non-root runtime user + read-only root filesystem (S15-02, landed); SIGTERM/graceful shutdown (S15-03, landed — see the section above); the Helm chart and the Kubernetes work (S15-05 … S15-25 — the cluster setup itself landed in S15-04, see the section above), including the per-role Deployments (S15-06), probes (S15-08), Secret references (S15-09) and the migration Job (S15-10). The container-scan job's Trivy image scan activates in CI (not installed locally); CycloneDX SBOM remains out of scope. The first build's empty-layer catch is worth noting — the glob-vs-exact-path fix is the pattern to copy if the jar naming ever changes.
+Intentionally **out of scope** at the time: non-root runtime user + read-only root filesystem (S15-02, landed); SIGTERM/graceful shutdown (S15-03, landed — see the section above); the Helm chart and the Kubernetes work (S15-05 … S15-25 — the cluster setup itself landed in S15-04, see the section above), including the per-role Deployments (S15-06), probes (S15-08), Secret references (S15-09, landed — see the section above) and the migration Job (S15-10). The container-scan job's Trivy image scan activates in CI (not installed locally); CycloneDX SBOM remains out of scope. The first build's empty-layer catch is worth noting — the glob-vs-exact-path fix is the pattern to copy if the jar naming ever changes.
 
 ---
 

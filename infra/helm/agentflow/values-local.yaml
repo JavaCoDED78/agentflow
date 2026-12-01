@@ -10,7 +10,9 @@
 # per-role `roles.<role>.replicaCount` override, e.g.
 #   --set roles.workflow-worker.replicaCount=3
 #
-# Create the referenced Secret out of band before applying:
+# Create the referenced Secret out of band (one shared local Secret — the per-role shape
+# is about where the ref lives, not about forcing one Secret per role; a production profile
+# would give each role its own Secret — see the Secrets (S15-09) section in the README):
 #
 #   kubectl --namespace agentflow-local create secret generic agentflow-local-secrets \
 #     --from-literal=AGENTFLOW_REDIS_PASSWORD=<local-redis-password>
@@ -26,6 +28,19 @@ configMap:
     # kubernetes profile has NO default issuer (missing key fails boot loudly, S01-17).
     AGENTFLOW_KEYCLOAK_ISSUER_URI: "http://localhost:8083/realms/agentflow"
 
-secretRefs:
-  - name: agentflow-local-secrets
-    optional: false
+# Per-role secretRefs (S15-09) — the local fixture renders the same one ref into every role.
+# The default `values.yaml` leaves all three roles with no refs; the local overlay is what
+# actually points at the pre-created Secret. Each role sees only the Secrets it names here.
+roles:
+  api:
+    secretRefs:
+      - name: agentflow-local-secrets
+        optional: false
+  workflow-worker:
+    secretRefs:
+      - name: agentflow-local-secrets
+        optional: false
+  ingestion-worker:
+    secretRefs:
+      - name: agentflow-local-secrets
+        optional: false
