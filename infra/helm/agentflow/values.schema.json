@@ -173,7 +173,7 @@
     "role": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["enabled", "replicaCount"],
+      "required": ["enabled", "replicaCount", "resources"],
       "properties": {
         "enabled": { "type": "boolean" },
         "replicaCount": {
@@ -188,14 +188,25 @@
         "resources": {
           "type": "object",
           "additionalProperties": false,
+          "required": ["requests", "limits"],
           "properties": {
             "requests": {
               "type": "object",
-              "additionalProperties": { "type": "string" }
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(m|n|u)?$" },
+                "memory": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(n|u|m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei|ki|mi|gi|ti|pi|ei)$" }
+              }
             },
             "limits": {
               "type": "object",
-              "additionalProperties": { "type": "string" }
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(m|n|u)?$" },
+                "memory": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(n|u|m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei|ki|mi|gi|ti|pi|ei)$" }
+              }
             }
           }
         }

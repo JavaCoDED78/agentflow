@@ -121,6 +121,42 @@ by the `WorkflowWorkerCrashRecoveryIT` suite and the shutdown unit tests, not by
 this smoke test. Exits non-zero on any failure and removes every container it
 created either way.
 
+## `smoke-resources.sh` (S15-07)
+
+The container resource-budget test for the hardened runtime image — the
+per-role budget gate for the `agentflow` image (`api` and `workflow-worker`
+roles). It proves the chart's declared budgets hold under Docker's own enforcement,
+not just that they render.
+
+```bash
+bash scripts/smoke-resources.sh                        # build + test both roles
+bash scripts/smoke-resources.sh --image agentflow:s15-07   # reuse an image
+bash scripts/smoke-resources.sh --help
+```
+
+**What it proves.** The budgets are read from the **rendered chart** (`helm template`),
+never restated in the script, so a values.yaml change cannot drift the probe away from
+the deployment. It boots the **API role** (default DB-less profile) and the
+**workflow-worker role** (local profile, compose `core` stack — PostgreSQL + Redis,
+brought up only if not already running and torn down only if the script started it)
+under their declared limits (`--cpus` / `--memory`), holds each container 20 s, samples
+`docker stats` every 4 s, and asserts:
+
+- the container is still running and was **never OOM-killed** during the hold (a restart
+  loop or an OOM means the limit is too small),
+- peak usage stays **below 90 % of the limit** (bounded heap + headroom),
+- the bounded clean exit (SIGTERM → exit 0 or 143 within the grace period, the
+  graceful-shutdown log path present).
+
+It also asserts the image's container-aware heap pin (`-XX:MaxRAMPercentage=50.0`), so the
+JVM sizes its heap from the container limit — not the host's — at runtime.
+
+**Not run (honest).** The ingestion-worker role is verified at the render level only — it
+needs the messaging profile to exercise; it is not smoke-run here. The held memory caps
+are a single-sample bound, not an SLO — the per-role budgets are starting envelopes
+(S15-07), re-tuned from real measurements in S15-16/S15-17. The image is built in the
+normal way (`docker build -f infra/docker/Dockerfile .`) unless `--image` is passed.
+
 ## `kind-cluster.sh` (S15-04)
 
 The local kind cluster setup/teardown gate. Creates (or reuses) the single-node,

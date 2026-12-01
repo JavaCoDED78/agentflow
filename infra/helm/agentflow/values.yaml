@@ -11,11 +11,11 @@
 # app's @ConditionalOnProperty gates are the contract, so the API renders with NO worker flags
 # and never starts a consumer. The worker roles are separated from the API by the chart itself:
 # independent replicas (scaled independently, S15-16), per-role resources (S15-07 fills the shape
-# below — deliberately absent in the defaults).
+# below).
 #
-# There is NO Ingress (S15-11) and no migration Job (S15-10) here on purpose — and no resource
-# budgets (requests/limits are S15-07). The least-privilege SA is shared (S15-12 splits it per
-# role). Secrets never live in this file: only *references* to a pre-created Secret by name.
+# There is NO Ingress (S15-11) and no migration Job (S15-10) here on purpose. The least-privilege
+# SA is shared (S15-12 splits it per role). Secrets never live in this file: only *references*
+# to a pre-created Secret by name.
 # Create the real Secrets out of band (kubectl create secret generic agentflow-local-secrets \
 # --from-literal=AGENTFLOW_REDIS_PASSWORD=...). The keys are documented in
 # infra/helm/README.md; the render gate (helm lint + helm template) never requires them.
@@ -32,17 +32,31 @@ image:
 # Per-role workload definitions (S15-06). `env` carries the role-enabling flags — the app's
 # @ConditionalOnProperty gates are the contract and the flags are the only role signal the
 # chart owns. The API role carries NO worker flags: the render gate proves the API Deployment
-# renders with zero consumer-enabling env. `resources` (requests/limits) is S15-07's
-# deliverable — deliberately absent here; the schema declares the shape so the fill-in needs
-# no chart change.
+# renders with zero consumer-enabling env.
+#
+# `resources` (requests/limits) — S15-07 fills them in (the schema declares the shape).
+# The api and workflow-worker roles run the same binary and the same measured envelope
+# (S14-14: heap ≤ 80 MB used, ~200 MB committed, process CPU ≤ 8 %, threads peak 936 —
+# host ergonomics), so they share one budget. The ingestion-worker role is deliberately
+# oversized rather than invented-small: Tika/PDFBox and the embedding path are NOT
+# measured yet, so it carries headroom (768 Mi request / 1.5 Gi limit) until the first
+# build against this chart is measured — never an "extremely small" limit before the
+# measurement exists. Heap sizing is the image's contract (infra/docker/Dockerfile —
+# -XX:MaxRAMPercentage=50.0, so the heap max tracks the container memory limit, never the
+# host); the 50 % heap budget leaves ~50 % for the JDK, Tomcat, off-heap buffers, threads
+# and the /app/tmp tmpfs. These are starting envelopes, not SLOs: S15-16/S15-17 will
+# re-tune them from real measurements.
+#
+# NOTE (S15-07, 2026-12): the three `resources` blocks below are filled and enforced by
+# the schema — the "deliberately absent" line is historical (S15-06) and resolved here.
 roles:
   api:
     enabled: true
     replicaCount: 1
     env: {}
-    # resources:
-    #   requests: { cpu: "100m", memory: "256Mi" }
-    #   limits: { cpu: "500m", memory: "512Mi" }
+    resources:
+      requests: { cpu: "250m", memory: "512Mi" }
+      limits: { cpu: "1000m", memory: "1Gi" }
   workflow-worker:
     enabled: true
     replicaCount: 1
@@ -51,6 +65,9 @@ roles:
     env:
       AGENTFLOW_WORKER_LOOP_ENABLED: "true"
       AGENTFLOW_WORKER_RECOVERY_ENABLED: "true"
+    resources:
+      requests: { cpu: "250m", memory: "512Mi" }
+      limits: { cpu: "1000m", memory: "1Gi" }
   ingestion-worker:
     enabled: true
     replicaCount: 1
@@ -58,6 +75,9 @@ roles:
     # ingestion-worker role.
     env:
       AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED: "true"
+    resources:
+      requests: { cpu: "250m", memory: "768Mi" }
+      limits: { cpu: "1000m", memory: "1.5Gi" }
 
 # Override the generated name suffix. Empty string = deterministic `fullname`.
 nameOverride: ""
