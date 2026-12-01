@@ -4,12 +4,12 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 
 ## Contents
 
-- [S14-19 — Keycloak/JWKS outage and key rotation](#s14-19--keycloak-jwks-outage-and-key-rotation)
+- [S14-19 — Keycloak/JWKS outage and key rotation](#s14-19--keycloakjwks-outage-and-key-rotation)
 - [S14-18 — GET /runs cache decision](#s14-18--get-runs-cache-decision)
 - [S14-17 — test strategy and benchmarking methodology](#s14-17--test-strategy-and-benchmarking-methodology)
 - [S14-16 — SLO assessment (incl. follow-up: both initially-unproven targets closed)](#s14-16--slo-assessment)
 - [S14-15 — create-run bottleneck fix](#s14-15--create-run-bottleneck-fix)
-- [S14-14 — p50/p95/p99 and saturation](#s14-14--p5095100-and-saturation)
+- [S14-14 — p50/p95/p99 and saturation](#s14-14--p50p95p99-and-saturation)
 - [S14-13 — baseline environment report](#s14-13--baseline-environment-report)
 - [S14-12 — create-run/status polling scenario](#s14-12--create-runstatus-polling-scenario)
 - [S14-11 — dependency/secret/container scanning](#s14-11--dependencysecretcontainer-scanning)
