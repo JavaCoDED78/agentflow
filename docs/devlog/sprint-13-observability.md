@@ -4,27 +4,27 @@ Detailed per-task changelog records for the observability thread. Slim one-line 
 
 ## Contents
 
-- [S13-01 — telemetry conventions](#s13-01-telemetry-conventions)
+- [S13-01 — telemetry conventions](#s13-01--telemetry-conventions)
 - [S13-02 — Micrometer/Actuator metrics](#s13-02--micrometeractuator-metrics)
-- [S13-03 — OTLP tracing exporter](#s13-03-otlp-tracing-exporter)
-- [S13-04 — OTel Collector config as code](#s13-04-otel-collector-config-as-code)
-- [S13-05 — Prometheus as code](#s13-05-prometheus-as-code)
-- [S13-06 — Grafana provisioning as code](#s13-06-grafana-provisioning-as-code)
-- [S13-07 — Loki as code](#s13-07-loki-as-code)
-- [S13-08 — Tempo as code](#s13-08-tempo-as-code)
-- [S13-09 — standardized JSON logs](#s13-09-standardized-json-logs)
-- [S13-10 — trace context over Kafka](#s13-10-trace-context-over-kafka)
-- [S13-11 — workflow metrics instrumentation](#s13-11-workflow-metrics-instrumentation)
-- [S13-12 — messaging metrics instrumentation](#s13-12-messaging-metrics-instrumentation)
-- [S13-13 — AI/RAG metrics instrumentation](#s13-13-airag-metrics-instrumentation)
-- [S13-14 — API/JVM/DB dashboard](#s13-14-apijvmdb-dashboard)
-- [S13-15 — Workflow/Kafka dashboard](#s13-15-workflowkafka-dashboard)
-- [S13-16 — AI/RAG/cost dashboard](#s13-16-airagcost-dashboard)
-- [S13-17 — alert rules as code](#s13-17-alert-rules-as-code)
-- [S13-18 — runbooks for alerts](#s13-18-runbooks-for-alerts)
-- [S13-19 — cardinality / privacy telemetry check](#s13-19-cardinality--privacy-telemetry-check)
-- [S13-20 — dashboards restore from empty state (clean-start test)](#s13-20-dashboards-restore-from-empty-state-clean-start-test)
-- [S13-21 — observability handbook](#s13-21-observability-handbook)
+- [S13-03 — OTLP tracing exporter](#s13-03--otlp-tracing-exporter)
+- [S13-04 — OTel Collector config as code](#s13-04--otel-collector-config-as-code)
+- [S13-05 — Prometheus as code](#s13-05--prometheus-as-code)
+- [S13-06 — Grafana provisioning as code](#s13-06--grafana-provisioning-as-code)
+- [S13-07 — Loki as code](#s13-07--loki-as-code)
+- [S13-08 — Tempo as code](#s13-08--tempo-as-code)
+- [S13-09 — standardized JSON logs](#s13-09--standardized-json-logs)
+- [S13-10 — trace context over Kafka](#s13-10--trace-context-over-kafka)
+- [S13-11 — workflow metrics instrumentation](#s13-11--workflow-metrics-instrumentation)
+- [S13-12 — messaging metrics instrumentation](#s13-12--messaging-metrics-instrumentation)
+- [S13-13 — AI/RAG metrics instrumentation](#s13-13--airag-metrics-instrumentation)
+- [S13-14 — API/JVM/DB dashboard](#s13-14--apijvmdb-dashboard)
+- [S13-15 — Workflow/Kafka dashboard](#s13-15--workflowkafka-dashboard)
+- [S13-16 — AI/RAG/cost dashboard](#s13-16--airagcost-dashboard)
+- [S13-17 — alert rules as code](#s13-17--alert-rules-as-code)
+- [S13-18 — runbooks for alerts](#s13-18--runbooks-for-alerts)
+- [S13-19 — cardinality / privacy telemetry check](#s13-19--cardinality--privacy-telemetry-check)
+- [S13-20 — dashboards restore from empty state (clean-start test)](#s13-20--dashboards-restore-from-empty-state-clean-start-test)
+- [S13-21 — observability handbook](#s13-21--observability-handbook)
 - [S13-22 — Redis and rate limiter instrumentation](#s13-22--redis-and-rate-limiter-instrumentation)
 
 ---
@@ -261,7 +261,7 @@ Live, this session, against the local stack (observability profile up; the app i
 
 ### Scope / follow-up
 
-- A stuck-worker drill (inject a worker that stops claiming runs, watch outbox age / lag / runs-by-state move on the dashboard) is the S15 deployment-sprint follow-up. The alert rules that consume these metrics now live in [S13-17](#s13-17-alert-rules-as-code) (`agentflow-outbox-age`, `agentflow-kafka-lag`, `agentflow-expired-leases`).
+- A stuck-worker drill (inject a worker that stops claiming runs, watch outbox age / lag / runs-by-state move on the dashboard) is the S15 deployment-sprint follow-up. The alert rules that consume these metrics now live in [S13-17](#s13-17--alert-rules-as-code) (`agentflow-outbox-age`, `agentflow-kafka-lag`, `agentflow-expired-leases`).
 - The dashboard does not add new meters, alerts or runbooks — S13-17 owns alerts; the dashboard is the operator surface.
 - The `agentflow-overview.json` smoke dashboard and `agentflow-api-jvm-db.json` are unchanged.
 
@@ -304,7 +304,7 @@ Live, this session, against the local stack (observability profile up; the app i
 
 ### Scope / follow-up
 
-- A fake-provider drill (inject a provider latency/error spike, watch the error/latency panels move) is the S15 deployment-sprint follow-up. The alert rules that consume these metrics now live in [S13-17](#s13-17-alert-rules-as-code) (`agentflow-provider-failures`, `agentflow-ingestion-failures`).
+- A fake-provider drill (inject a provider latency/error spike, watch the error/latency panels move) is the S15 deployment-sprint follow-up. The alert rules that consume these metrics now live in [S13-17](#s13-17--alert-rules-as-code) (`agentflow-provider-failures`, `agentflow-ingestion-failures`).
 - The dashboard does not add new meters, alerts or runbooks — S13-17 owns alerts; the dashboard is the operator surface.
 - The `agentflow-overview.json`, `agentflow-api-jvm-db.json` and `agentflow-workflow-kafka.json` dashboards are unchanged.
 

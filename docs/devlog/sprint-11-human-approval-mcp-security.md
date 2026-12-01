@@ -2,10 +2,10 @@
 
 ## Contents
 
-- [S11-01](#s11-01-tool-risk-classification-a-closed-deny-by-default-vocabulary-owned-by-the-catalogue) — tool risk classification policy (S11-01)
-- [S11-02](#s11-02-durable-approvals-schema) — durable approvals schema (S11-02)
-- [S11-03](#s11-03-durable-approval-pause) — the durable approval pause (WAITING_FOR_APPROVAL): the worker parks a run at a HUMAN_APPROVAL boundary and releases the worker lease (S11-03)
-- [S11-04](#s11-04-the-approve-endpoint) — the approve endpoint: the human decision on a HUMAN_APPROVAL pause, recorded atomically with its audit row (S11-04)
+- [S11-01](#s11-01--tool-risk-classification-a-closed-deny-by-default-vocabulary-owned-by-the-catalogue) — tool risk classification policy (S11-01)
+- [S11-02](#s11-02--durable-approvals-schema) — durable approvals schema (S11-02)
+- [S11-03](#s11-03--durable-approval-pause-waiting_for_approval) — the durable approval pause (WAITING_FOR_APPROVAL): the worker parks a run at a HUMAN_APPROVAL boundary and releases the worker lease (S11-03)
+- [S11-04](#s11-04--the-approve-endpoint) — the approve endpoint: the human decision on a HUMAN_APPROVAL pause, recorded atomically with its audit row (S11-04)
 - [S11-05](#s11-05--reject-and-the-expiry-lifecycle-the-full-approval-lifecycle) — reject and the expiry lifecycle: the resume/refusal completion, the two outbox events, and the poll that never steals a paused run (S11-05)
 - [S11-06](#s11-06--the-payload-bound-approval-the-fingerprint-re-validated-at-the-decision) — the payload-bound approval: the canonical fingerprint of the exact arguments re-validated at the decision (S11-06)
 - [S11-07](#s11-07--mcp-transport-streamable-http-verified-against-the-stable-spring-ai-20x-line) — MCP transport: Streamable-HTTP on the stable Spring AI 2.0.x line, with the client/server compatibility matrix (S11-07)
@@ -14,8 +14,52 @@
 - [S11-10](#s11-10--the-mcp-outbound-destination-policy-the-ssrf-guard) — the MCP outbound destination policy: the SSRF guard that refuses loopback/private/metadata destinations before a socket opens (S11-10)
 - [S11-11](#s11-11--the-prompt-injection-red-team-harness) — the prompt-injection red-team harness: fixtures that try to override system rules, disclose the canary, escalate privilege or escape the JSON schema — driven through the production planner, and held (S11-11)
 - [S11-12](#s11-12--the-double-policy-gate-policy-checked-before-and-after-planning) — the double policy gate: policy checked before planning (the minimal catalogue) and re-checked after it answers (scopes / approval) — a malicious plan never bypasses tool permissions (S11-12)
-- [S11-13](#s11-13--the-per-run-execution-limits) — the per-run execution limits: a hard, configurable cap across steps, tool calls, retries, wall-clock, output size and concurrent calls that stops a run in a controlled state instead of consuming unbounded cost (S11-13)
-- [S11-14](#s11-14--the-agent-execution-threat-model) — the agent execution threat model: assets, trust boundaries, six high-risk threats, each with its control + the test that pins it + an explicitly recorded residual risk (S11-14)
+- [S11-13](#s11-13--the-per-run-execution-limits-a-hard-cap-that-stops-a-run-instead-of-consuming-unbounded-cost) — the per-run execution limits: a hard, configurable cap across steps, tool calls, retries, wall-clock, output size and concurrent calls that stops a run in a controlled state instead of consuming unbounded cost (S11-13)
+- [S11-14](#s11-14--the-agent-execution-threat-model-the-trust-boundary-model-that-ties-the-controls-in-s11-01s11-13-to-the-tests-that-pin-them) — the agent execution threat model: assets, trust boundaries, six high-risk threats, each with its control + the test that pins it + an explicitly recorded residual risk (S11-14)
+- [S11-15](#s11-15--the-agent-execution-security-guide) — the agent execution security guide: the operational view of how the same controls the threat model enumerates are wired to code, traversed in the order an action crosses them, from the trusted request path to the audit (S11-15)
+
+---
+
+## S11-15 — the agent execution security guide
+
+**Task (P0):** document the operational view of the agent execution path — how the same controls the
+threat model (S11-14) enumerates are wired to code, traversed in the order an action crosses them,
+from the trusted request path to the audit.
+
+**Implementation.** One new document, [`docs/security/agent-actions.md`](../security/agent-actions.md),
+built from the same posture as `docs/threat-model/agent-execution.md` (the threat model is the
+threats; this guide is the mechanisms). It records, each anchored to the code that implements it:
+
+- the five trust boundaries an agent action crosses — an untrusted caller proposes intent, the backend
+  decides what may run, a side-effect boundary pauses for a human decision, tools run under policy, and
+  documents feed the model as untrusted content (the C4 context at
+  [`docs/architecture/system-context.md`](../architecture/system-context.md));
+- the tool allowlist and the closed, deny-by-default risk vocabulary (`ToolRiskClass` / `ToolDescriptor`,
+  pinned by `ToolRiskClassificationAvailabilityTest`);
+- the policy checks before and after planning (the `ValidationGate` structural stage, the S11-12
+  double-policy gate, the `ToolInvocationPolicy` S08-09 backstop);
+- the human-approval pause bound to an immutable payload fingerprint, with its expiry and rejection
+  completion (`ApprovalService`, `ApprovalPayloadFingerprint`);
+- the MCP server allowlist and the SSRF guard (`McpAllowlist` / `McpClientAdapter` /
+  `McpClientConfiguration` / `McpServerPolicy` / `OutboundDestinationPolicy`, pinned by
+  `McpClientOutboundPolicyTest`);
+- the prompt-injection mitigations (the fixed `SYSTEM` + single untrusted `USER` turn, the
+  command-free structured schema, the red-team harness `RedTeamEvalRunnerTest`).
+
+**Test.** Documentation-only — no build gate applies (nothing is claimed in code, migration, endpoint
+or module edge): every relative anchor in the document and the two updated files resolves to an
+existing file, and every cited class and method was verified to exist on disk before it was named — a
+security guide that cites a test which does not exist would assert a control that is not verified.
+
+**Docs.** [`docs/security/agent-actions.md`](../security/agent-actions.md) (the new document);
+[`docs/threat-model/agent-execution.md`](../threat-model/agent-execution.md) (the intro pointer +
+Related documents); [`docs/README.md`](../README.md) (the security tree entry and the security row in
+the type-to-location table); this devlog section (newest-first, above S11-14, plus a Contents entry);
+`CHANGELOG.md` (an entry in `[Unreleased] > Added`).
+
+**Verification.** `git diff --check` clean; every relative anchor in
+`docs/security/agent-actions.md` resolves to an existing file; the cited classes were verified on disk.
+No code, no migration, no endpoint, no module edge.
 
 ---
 
@@ -179,6 +223,10 @@ control (`within_every_budget` completes `SUCCEEDED` with a `run.finished` event
   nothing*.
 - **S12 (usage metering)** remains the durable, settled cost budget; S11-13's bounds are the
   immediate hard stop, not the settlement.
+
+---
+
+## S11-12 — the double policy gate: policy checked before and after planning
 
 **Task (P0):** give the model only the minimal tool catalogue; after the answer, re-check tool ID, scopes, tenant, approval and budget; never execute a raw provider tool call directly. **Result:** the double policy gate. **Acceptance:** a malicious plan does not bypass tool permissions.
 
@@ -820,7 +868,7 @@ verified via the XML in `apps/agentflow-app/build/test-results/test/`).
 - `version`/`updated_at` were added per `database-conventions.md` (mutable row); if a decision will
   never mutate the row in the future, the question of whether to revisit it (it affects the
   glossary) stays open.
-- The durable approval pause (`WAITING_FOR_APPROVAL`) is done — [S11-03](#s11-03-durable-approval-pause). The next steps (S11-04…S11-06): the approve/reject endpoint (S11-04), expiry, binding the decision to the fingerprint, the audit, and the MCP allowlist / risk classification / gateway hardening (S11-05…S11-06).
+- The durable approval pause (`WAITING_FOR_APPROVAL`) is done — [S11-03](#s11-03--durable-approval-pause-waiting_for_approval). The next steps (S11-04…S11-06): the approve/reject endpoint (S11-04), expiry, binding the decision to the fingerprint, the audit, and the MCP allowlist / risk classification / gateway hardening (S11-05…S11-06).
 
 ---
 

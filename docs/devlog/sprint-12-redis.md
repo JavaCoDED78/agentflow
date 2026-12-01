@@ -6,12 +6,12 @@ This thread is bounded by [`ADR-021`](../../adr/ADR-021-redis-role.md): Redis is
 
 ## Contents
 
-- [S12-16 — the opt-in Redis client: typed config, enabled flag and single connection creator](#s12-16-the-opt-in-redis-client-typed-config-enabled-flag-single-connection-creator)
-- [S12-17 — the Redis health indicator and the Testcontainers fixture](#s12-17-the-redis-health-indicator-and-the-testcontainers-fixture)
-- [S12-18 — the redis key builder, value codec and TTL policy](#s12-18-the-redis-key-builder-value-codec-and-ttl-policy)
-- [S12-19 — the distributed fail-open rate limiter](#s12-19-the-distributed-fail-open-rate-limiter)
-- [S12-20 — the Redis limiter is a helper, the quota is durable](#s12-20-the-redis-limiter-is-a-helper-the-quota-is-durable)
-- [S12-21 — documenting the Redis boundary in one reference](#s12-21-documenting-the-redis-boundary-in-one-reference)
+- [S12-16 — the opt-in Redis client: typed config, enabled flag and single connection creator](#s12-16--the-opt-in-redis-client-typed-config-enabled-flag-and-single-connection-creator)
+- [S12-17 — the Redis health indicator and the Testcontainers fixture](#s12-17--the-redis-health-indicator-and-the-testcontainers-fixture)
+- [S12-18 — the redis key builder, value codec and TTL policy](#s12-18--the-redis-key-builder-value-codec-and-ttl-policy)
+- [S12-19 — the distributed fail-open rate limiter](#s12-19--the-distributed-fail-open-rate-limiter)
+- [S12-20 — the Redis limiter is a helper, the quota is durable](#s12-20--the-redis-limiter-is-a-helper-the-quota-is-durable)
+- [S12-21 — documenting the Redis boundary in one reference](#s12-21--documenting-the-redis-boundary-in-one-reference)
 
 ---
 

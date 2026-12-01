@@ -2,21 +2,21 @@
 
 ## Contents
 
-- [S12-15](#s12-15-documenting-usage-budgets-dlq-operations) — documenting usage metering, cost budgets and DLQ operations: the new `docs/usage-and-costs.md` records the recording path, the price catalogue, the durable budget + reservations + quota, the reserve→settle→reconcile lifecycle, the ambiguous-billing failure, and the operator DLQ inspection/redrive — anchored to the `usage` / `ai` / `messaging` classes and every referenced file verified to exist (S12-15)
-- [S12-14](#s12-14-the-ambiguous-provider-billing-failure-tests) — the ambiguous provider billing failure tests: a provider timeout after the request actually executed records an ambiguous outcome, and the reservation is settled / reconciled so one attempt is never counted twice on retry / redelivery (S12-14)
-- [S12-13](#s12-13-the-rate-limited-gated-operator-ops-surface) — the rate limited, gated operator ops surface: the `ops:dlq` inspection / redrive endpoints throttled under a dedicated budget (default 300/min), a `429` that carries a correlation id, and the surface not published through an external ingress by default (S12-13)
-- [S12-12](#s12-12-the-controlled-operator-redrive-of-a-held-message) — the controlled operator redrive of a held message: re-publish the original envelope under a fresh id, idempotent via `dlq_redrive_attempts`, guarded by the inbox, audited `READ`/`DLQ` (S12-11 … S12-13)
-- [S12-11](#s12-11-the-operator-dlq-inspection-api) — the operator DLQ inspection API: read-only, `ops:dlq`-gated, paginated list + audited detail view, `READ` on `AuditResourceType#DLQ` (S12-11)
-- [S12-10](#s12-10-the-dead-letter-store-records-why-a-message-failed) — the dead-letter store records *why* a message failed (`error_class`) alongside *what to do* with it (`status`) (S12-10)
-- [S12-09](#s12-09-centralised-secret-redaction) — centralised secret redaction: `common.SecretRedactor` as the one source of truth (bearer / JWT / `AKIA…` / `key=<secret>` / full prompt) (S12-09)
-- [S12-08](#s12-08-the-append-only-audit-trail-enforced-at-the-storage-layer) — the append-only audit trail, enforced at the storage layer by a trigger that blocks rewrite even for the table owner (S12-08)
-- [S12-07](#s12-07-the-audit-action-catalogue-audit-contract) — the audit action catalogue (contract): every security-sensitive action, mandatory fields, WIRED vs CANON coverage (S12-07)
-- [S12-06](#s12-06-the-idempotent-reconciliation-of-stranded-reservations) — the idempotent reconciliation of stranded budget reservations after a crash (S12-06)
-- [S12-05](#s12-05-the-per-tenant-parallel-run-quota) — the per-tenant parallel-run quota, race-proof via row-lock in PostgreSQL (S12-05)
-- [S12-04](#s12-04-the-durable-per-tenant-cost-budget) — the durable per-tenant cost budget: reserve before the call, settle after, idempotently (S12-04)
-- [S12-03](#s12-03-the-usage-price-catalogue-and-versioning) — the usage price catalogue and versioning: every historical estimate explainable through the exact price version (S12-03)
-- [S12-02](#s12-02-the-uniform-usage-recording-path) — the uniform usage recording path; unreported token values recorded as unknown, not invented (S12-02)
-- [S12-01](#s12-01-the-usage-record-schema) — the usage record schema: one row per measurement of one attempt (S12-01)
+- [S12-15](#s12-15--documenting-usage-budgets-audit-and-dlq-operations) — documenting usage metering, cost budgets and DLQ operations: the new `docs/usage-and-costs.md` records the recording path, the price catalogue, the durable budget + reservations + quota, the reserve→settle→reconcile lifecycle, the ambiguous-billing failure, and the operator DLQ inspection/redrive — anchored to the `usage` / `ai` / `messaging` classes and every referenced file verified to exist (S12-15)
+- [S12-14](#s12-14--the-ambiguous-provider-billing-failure-tests) — the ambiguous provider billing failure tests: a provider timeout after the request actually executed records an ambiguous outcome, and the reservation is settled / reconciled so one attempt is never counted twice on retry / redelivery (S12-14)
+- [S12-13](#s12-13--the-rate-limited-gated-operator-ops-surface) — the rate limited, gated operator ops surface: the `ops:dlq` inspection / redrive endpoints throttled under a dedicated budget (default 300/min), a `429` that carries a correlation id, and the surface not published through an external ingress by default (S12-13)
+- [S12-12](#s12-12--the-controlled-operator-redrive-of-a-held-message) — the controlled operator redrive of a held message: re-publish the original envelope under a fresh id, idempotent via `dlq_redrive_attempts`, guarded by the inbox, audited `READ`/`DLQ` (S12-11 … S12-13)
+- [S12-11](#s12-11--the-operator-dlq-inspection-api) — the operator DLQ inspection API: read-only, `ops:dlq`-gated, paginated list + audited detail view, `READ` on `AuditResourceType#DLQ` (S12-11)
+- [S12-10](#s12-10--the-dead-letter-store-records-why-a-message-failed) — the dead-letter store records *why* a message failed (`error_class`) alongside *what to do* with it (`status`) (S12-10)
+- [S12-09](#s12-09--centralised-secret-redaction) — centralised secret redaction: `common.SecretRedactor` as the one source of truth (bearer / JWT / `AKIA…` / `key=<secret>` / full prompt) (S12-09)
+- [S12-08](#s12-08--the-append-only-audit-trail-enforced-at-the-storage-layer) — the append-only audit trail, enforced at the storage layer by a trigger that blocks rewrite even for the table owner (S12-08)
+- [S12-07](#s12-07--the-audit-action-catalogue-audit-contract) — the audit action catalogue (contract): every security-sensitive action, mandatory fields, WIRED vs CANON coverage (S12-07)
+- [S12-06](#s12-06--the-idempotent-reconciliation-of-stranded-reservations) — the idempotent reconciliation of stranded budget reservations after a crash (S12-06)
+- [S12-05](#s12-05--the-per-tenant-parallel-run-quota) — the per-tenant parallel-run quota, race-proof via row-lock in PostgreSQL (S12-05)
+- [S12-04](#s12-04--the-durable-per-tenant-cost-budget) — the durable per-tenant cost budget: reserve before the call, settle after, idempotently (S12-04)
+- [S12-03](#s12-03--the-usage-price-catalogue-and-versioning) — the usage price catalogue and versioning: every historical estimate explainable through the exact price version (S12-03)
+- [S12-02](#s12-02--the-uniform-usage-recording-path) — the uniform usage recording path; unreported token values recorded as unknown, not invented (S12-02)
+- [S12-01](#s12-01--the-usage-record-schema) — the usage record schema: one row per measurement of one attempt (S12-01)
 
 ---
 
@@ -101,6 +101,10 @@ assert a control that is not verified — so none is cited without a check. **Do
 costs, budgets" row, ⚠ planned marker removed); `docs/devlog/sprint-12-usage-metering-cost.md`
 (S12-15 section + Contents entry); `CHANGELOG.md` (`Unreleased` → `Added`).
 
+---
+
+## S12-14 — the ambiguous provider billing failure tests
+
 **Task (P0):** prove that an ambiguous provider outcome never double-charges a single attempt.
 **Deliverable:** failure tests for the `usage` accounting — reservation settlement and reconciliation
 under the ambiguous-provider timeout.
@@ -152,7 +156,7 @@ architecture gate and the ALLOW map are unchanged.
 
 ### Docs
 
-[`CHANGELOG.md`](../../../../CHANGELOG.md) (`Unreleased` → Added, this entry); the devlog.
+[`CHANGELOG.md`](../../CHANGELOG.md) (`Unreleased` → Added, this entry); the devlog.
 
 ## S12-13 — the rate limited, gated operator ops surface
 
