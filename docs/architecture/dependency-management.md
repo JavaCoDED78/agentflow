@@ -35,10 +35,10 @@ Verified against the published artifacts (Gradle `dependencies` resolution):
 |---|---|---|---|
 | `org.springframework.boot:spring-boot-dependencies` | `4.1.1` | Spring Boot BOM | |
 | `org.springframework.ai:spring-ai-bom` | `2.0.1` | Spring AI BOM | Added in `S01-08`; Boot-compatible release train |
-| `org.springframework` (core/context/beans/aop/web/webmvc/expression) | `7.0.9` | Boot BOM | Uniform across the tree — no conflict |
-| `tools.jackson.core` (databind/core) | `3.1.5` | Spring AI BOM | Jackson 3.x group |
+| `org.springframework` (core/context/beans/aop/web/webmvc/expression) | `7.0.11` | Boot BOM | Uniform across the tree — no conflict |
+| `tools.jackson.core` (databind/core) | `3.1.8` | Spring AI BOM | Jackson 3.x group (ADR-027: bumped from 3.1.5 to fix HIGH findings CVE-2026-89407 / -89425 / -68497 / -91776 / -91777) |
 | `com.fasterxml.jackson.core:jackson-annotations` | `2.21` | Boot BOM | Retained for binary compatibility |
-| `org.apache.tomcat.embed` | `11.0.24` | Boot BOM | |
+| `org.apache.tomcat.embed` | `11.0.27` | Boot BOM | (ADR-027: bumped from 11.0.24 to fix HIGH findings CVE-2026-65182 / -65637 / -65905 / -68525) |
 | `org.yaml:snakeyaml` | `2.6` | Boot BOM | |
 | `jakarta.annotation:jakarta.annotation-api` | `3.0.0` | Boot BOM | |
 | `software.amazon.awssdk:s3` | `2.59.6` | AWS SDK v2 BOM (`software.amazon.awssdk:bom`) | Added in `S07-06A`; pinned via `gradle/libs.versions.toml`, `platform(...)` import |
@@ -58,8 +58,32 @@ task — the `S07-06A` verification is the lockfile diff (`apps/agentflow-app/gr
 
 Spring AI 2.0.1 adds version constraints only for the artifacts it manages
 (notably Jackson 3.x). It does not pin Spring Framework, so the Boot 4.1.1 BOM
-keeps Spring Framework uniformly at `7.0.9`. The `(c)` lines in the insight
+keeps Spring Framework uniformly at `7.0.11`. The `(c)` lines in the insight
 report are BOM constraints, not duplicate versions.
+
+## CVE-fix pass (S14-11 follow-up, ADR-027)
+
+The S14-11 security gate (`.github/workflows/security.yml`) blocked on unwaived
+CRITICAL/HIGH findings in the dependency and image scans. The fix is a bounded
+dependency pass, **not** a blanket waiver (the registry in `security/waivers.json`
+stays empty by design — findings are fixed, not waived):
+
+- Boot `4.1.1 → 4.1.3` (Jackson 2.x line at `2.21.8`, Tomcat at `11.0.27`,
+  Spring Framework at `7.0.11`), via `gradle/libs.versions.toml` — no inline pins.
+- Tika `2.9.2 → 3.2.2` (new, minimal fix for CVE-2025-66516 / CVE-2025-54988);
+  `TikaDocumentParser` migrated to the PDFBox 3.x `Loader.loadPDF(byte[])` API
+  (`PDDocument.load` was removed in PDFBox 3.x).
+- Explicit `constraints { implementation(...) }` in `apps/agentflow-app/build.gradle.kts` for
+  the transitive-only lines Boot does not cover: `swagger-core-jakarta 2.2.56`
+  (parent manages Jackson 2.22.1 → 2.2.56 manages 2.22.3), `at.yawk.lz4:lz4-java 1.11.4`,
+  `org.xerial.snappy:snappy-java 1.1.10.9`, `org.bouncycastle:{bcprov,bcjmail,bcpkix,bcutil}-jdk18on 1.85`.
+- Non-jakarta `io.swagger.core.v3:swagger-annotations` (2.2.31) is excluded from
+  `spring-ai-openai` — it is the same package as the jakarta artifact, splits
+  `io.swagger.v3.oas.annotations.*`, and silently shadows the jakarta jar at
+  runtime (NoSuchMethodError on `Schema.$dynamicRef()`).
+
+See `docs/adr/ADR-027-dependency-cve-fixes.md` for the full decision. Regenerate the locks after any
+change: `./gradlew --write-locks generateLockFiles` and review the diff.
 
 ## Known follow-up (not a blocker)
 

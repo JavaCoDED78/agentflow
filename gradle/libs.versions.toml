@@ -9,16 +9,18 @@
 
 [versions]
 # Frameworks / platform. Pinned by DEVELOPMENT_PLAN.md §2 and verified against
-# the official releases in S01-08.
-spring-boot = "4.1.1"
+# the official releases in S01-08. Bumped 4.1.1 -> 4.1.3 in the S14-11 dependency-fix
+# pass (jackson 3.1.5 -> 3.1.8, jackson 2.21.5 -> 2.21.8, tomcat 11.0.24 -> 11.0.27,
+# spring-framework 7.0.9 -> 7.0.11); see the security scan gate notes.
+spring-boot = "4.1.3"
 spring-ai   = "2.0.1"
 # Architecture tests (S02-08): ArchUnit enforces the module boundary rules.
 # Pinned here like every other version; it is not part of the Spring Boot BOM.
 archunit = "1.5.1"
 # Document extraction (S10-07): Apache Tika standard parsers (Tika + PDFBox). Pinned here, not in
-# any build file (S01-06); Tika 2.9.2 / PDFBox 2.0.31 target Java 11 and are compatible with the
-# Java 25 + Spring Boot 4.1.1 stack used here.
-tika = "2.9.2"
+# any build file (S01-06); Tika 3.2.2 is the minimal version that fixes the CVE-2025-66516 /
+# CVE-2025-54988 critical findings (2.x is unfixed), verified against the official 3.2.2 release.
+tika = "3.2.2"
 # OpenAPI contract generation (S03-12): springdoc-openapi v3 targets Spring Boot
 # 4 (Java 17+, Jakarta EE 9), so it is compatible with the Boot 4.1.1 / Spring
 # Framework 7 / Jackson 3 stack used here. The v3 line is the Spring Boot 4

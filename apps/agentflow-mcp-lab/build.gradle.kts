@@ -13,7 +13,7 @@
 // and nothing is re-pinned.
 
 plugins {
-    id("org.springframework.boot") version "4.1.1"
+    id("org.springframework.boot") version "4.1.3"
     application
 }
 
@@ -41,7 +41,7 @@ application {
     mainClass.set("com.example.agentflow.mcplab.McpLabApplication")
 }
 
-// Run tests through the JUnit Platform (Boot 4.1.1 manages JUnit to the 6.0.x line;
+// Run tests through the JUnit Platform (Boot 4.1.3 manages JUnit to the 6.0.x line;
 // spring-boot-test is only compatible with it — see agentflow-app/build.gradle.kts).
 tasks.named<Test>("test") {
     useJUnitPlatform()

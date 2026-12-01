@@ -8,6 +8,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Calendar;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.apache.pdfbox.pdmodel.PDDocumentInformation;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -32,8 +33,9 @@ import org.apache.tika.Tika;
  *       ExtractionError.Code#CORRUPT} (PDFBox's {@code load} does not repair, so corruption is
  *       observable rather than masked);
  *   <li>a password-protected PDF &rarr; {@link ExtractionResult.Status#FAILED} + {@link
- *       ExtractionError.Code#ENCRYPTED} (the document loads structurally but stays encrypted
- *       without the key, so it is detected via {@code PDDocument#isEncrypted()});
+ *       ExtractionError.Code#ENCRYPTED} (an empty user password loads structurally and is detected
+ *       via {@code PDDocument#isEncrypted()}; a non-empty one throws {@code
+ *       InvalidPasswordException} during the load and is classified ENCRYPTED from the exception);
  *   <li>an empty payload &rarr; {@link ExtractionResult.Status#EMPTY}.
  * </ul>
  *
@@ -74,7 +76,7 @@ public final class TikaDocumentParser implements DocumentParser {
   }
 
   /**
-   * Read the Tika library version from its manifest package info (for example {@code 2.9.2});
+   * Read the Tika library version from its manifest package info (for example {@code 3.2.2});
    * returns {@code "unknown"} when the manifest does not expose one, so the diagnostic label is
    * never {@code null}.
    *
@@ -109,10 +111,9 @@ public final class TikaDocumentParser implements DocumentParser {
   private ExtractionResult parsePdf(byte[] payload) {
     PDDocument doc = null;
     try {
-      // PDDocument.load(byte[]) does NOT repair: a corrupt document throws instead of being
-      // silently
-      // fixed, so corruption is observable (CORRUPT) rather than masked.
-      doc = PDDocument.load(payload);
+      // Loader.loadPDF(byte[]) does NOT repair: a corrupt document throws instead of being
+      // silently fixed, so corruption is observable (CORRUPT) rather than masked.
+      doc = Loader.loadPDF(payload);
       // A password-protected PDF loads structurally but stays encrypted without the key; report
       // ENCRYPTED rather than extracting meaningless, undecrypted content.
       if (doc.isEncrypted()) {

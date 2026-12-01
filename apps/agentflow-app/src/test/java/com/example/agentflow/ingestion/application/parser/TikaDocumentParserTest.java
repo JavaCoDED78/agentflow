@@ -14,6 +14,7 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
 import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
@@ -26,7 +27,7 @@ import org.junit.jupiter.api.Test;
  * tika-parser-pdf}): a <b>normal</b> page, a <b>multi-page</b> document and a
  * <b>password-protected</b> page. The <b>empty</b> payload is a zero-byte array and the
  * <b>corrupt</b> PDF is a {@code %PDF} header with a non-existent cross-reference, so {@code
- * PDDocument.load(byte[])} (which does not repair) rejects it deterministically. These are the four
+ * Loader.loadPDF(byte[])} (which does not repair) rejects it deterministically. These are the four
  * states the S10-07 acceptance calls for: normal / empty / corrupt / encrypted.
  */
 class TikaDocumentParserTest {
@@ -244,7 +245,7 @@ class TikaDocumentParserTest {
   private static void writeText(PDDocument doc, String text) throws Exception {
     try (PDPageContentStream cs = new PDPageContentStream(doc, doc.getPage(0))) {
       cs.beginText();
-      cs.setFont(PDType1Font.HELVETICA, 12);
+      cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
       cs.newLineAtOffset(72, 700);
       cs.showText(text);
       cs.endText();

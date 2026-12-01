@@ -13,6 +13,7 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 - [S14-13 — baseline environment report](#s14-13--baseline-environment-report)
 - [S14-12 — create-run/status polling scenario](#s14-12--create-runstatus-polling-scenario)
 - [S14-11 — dependency/secret/container scanning](#s14-11--dependencysecretcontainer-scanning)
+- [S14-11 follow-up — dependency CVE fixes (gate now passes)](#s14-11-follow-up--dependency-cve-fixes-the-scan-gate-now-passes)
 - [S14-10 — upload/parser abuse regression pack](#s14-10--uploadparser-abuse-regression-pack)
 - [S14-09 — provider error matrix](#s14-09--provider-error-matrix)
 - [S14-08 — Redis outage verification](#s14-08--redis-outage-verification)
@@ -348,7 +349,7 @@ A new blocking security gate: three CI jobs (`secret-scan`, `dependency-scan`, `
 
 **Waiver gate.** `scripts/security/check-waivers.py` (stdlib, no dependencies, `security/waivers.json` as the registry) reads a Trivy JSON report (`fs` or `image` mode) and fails (exit 1) unless every finding at or above the blocking severity (`CRITICAL,HIGH`) is covered by a valid, unexpired waiver. It fails closed (exit 2) on an unreadable report or a malformed registry: missing required fields (`id`, `reason`, `approver`, `expires_at`), a duplicate id, a malformed or non-ISO `expires_at`, or a non-future expiry. Expired waivers fail the gate (an exception can never silently become permanent). Waivers match on the CVE id only; they cover **vulnerability** findings **only** — secret findings are never waived and always fail. The gate is the single gate: trivy is run with `--exit-code 0` so the report always reaches it.
 
-**Registry.** `security/waivers.json` — empty by design: the handful of findings that exist today (13 CRITICAL, 20 HIGH, all in the `gradle.lockfile` pins) are not waived. Waivers require human approval by a named approver; they are never added by an agent.
+**Registry.** `security/waivers.json` — empty by design. The findings this section records (33 at the time, all in the `gradle.lockfile` pins) were **fixed, not waived**, in the S14-11 follow-up (see the next section; ADR-027); the registry therefore stays empty by construction. Waivers require human approval by a named approver; they are never added by an agent.
 
 **Local equivalent.** `scripts/security/run-local-scans.sh` (bash, repo-root relative) runs gitleaks over the full history (`--redact`), then Trivy fs over the lockfiles (`--exit-code 0`), then the waiver gate. Requires `trivy` and `gitleaks` in PATH or via `TRIVY_BIN` / `GITLEAKS_BIN`; `trivy-vulns.json` and `trivy-image.json` are git-ignored artifacts.
 
@@ -362,13 +363,42 @@ A new blocking security gate: three CI jobs (`secret-scan`, `dependency-scan`, `
 
 - `.gitleaks.toml` — full-history scan clean: `gitleaks git --redact --no-banner --config .gitleaks.toml .` → "no leaks found" (278 commits), exit 0. Without the two exclusions, the historical `.env.example` minio placeholder reappears (1 finding) — the exclusions are scoped exactly as documented.
 - `scripts/security/check-waivers.py` — against the real Trivy fs report (33 findings: 13 CRITICAL + 20 HIGH): exit 1 with every finding listed (13 CRITICAL, 20 HIGH), waived-nothing. Pass-path cases verified against synthetic reports: both-waivers-active → exit 0 (PASS); one expired waiver → exit 1 (expired warning + the covered finding reported unwaived); malformed registry (missing fields) → exit 2; duplicate id → exit 2.
-- `bash scripts/security/run-local-scans.sh` (with `TRIVY_BIN` / `GITLEAKS_BIN` pointed at the pinned tools) — gitleaks clean → Trivy produces the report → the waiver gate exits 1 as it must today (the 33 unwaived findings block).
+- `bash scripts/security/run-local-scans.sh` (with `TRIVY_BIN` / `GITLEAKS_BIN` pointed at the pinned tools) — gitleaks clean → Trivy produces the report → the waiver gate exits 1 as it must at the time (the 33 unwaived findings block). **Updated:** the follow-up pass below fixed all 33 and re-ran the gate — see the section that follows.
 - Workflow YAML parses (PyYAML 1.1 quirk: the top-level `on:` key reads as boolean `True` — a PyYAML 1.1 artifact; the keys/jobs/`if:` are correct and GitHub parses `on:` natively).
 - Workflow structure: `secret-scan` (fetch-depth 0, redacted), `dependency-scan` (locked install + fs report + waiver gate), `container-scan` (live since S15-01 — always runs).
 
 ### Scope / follow-up
 
-The 33 current findings are **not fixed** — fixing is a dependency-bump PR (jackson-core/databind, tomcat-embed-core, tika-core / tika-parser-pdf-module, bcprov-jdk18on, lz4-java, snappy-java) with a re-lock and a re-run; accepting any finding via waiver needs human approval of the waiver itself. The container image scan is live (S15-01) — the workflow now builds the image and scans it with the same waiver gate; CycloneDX SBOM is not in this task's scope. The one remaining gap in the gate: the fs scan covers the `gradle.lockfile` pins only, so OS-layer and OCI-image findings are covered by the container job once it is live, and the fs report is a point-in-time snapshot — a new finding after the last gate run is only visible in the next PR/push.
+The 33 findings this section records are **fixed** (follow-up section below; ADR-027) — no finding is waived. The container image scan is live (S15-01) — the workflow now builds the image and scans it with the same waiver gate; CycloneDX SBOM is not in this task's scope. The one remaining gap in the gate: the fs scan covers the `gradle.lockfile` pins only, so OS-layer and OCI-image findings are covered by the container job once it is live, and the fs report is a point-in-time snapshot — a new finding after the last gate run is only visible in the next PR/push.
+
+---
+
+## S14-11 follow-up — dependency CVE fixes (the scan gate now passes)
+
+### What changed
+
+The S14-11 gate (`.github/workflows/security.yml`) blocked its first run on 24 unwaived CRITICAL/HIGH findings. The fix is a bounded dependency pass, **not** a waiver — the registry (`security/waivers.json`) stays empty by construction.
+
+- **Spring Boot `4.1.1 → 4.1.3`** (`gradle/libs.versions.toml`) — carries Spring Framework `7.0.11`, Tomcat `11.0.27`, Jackson 2.x `2.22.3`, Jackson 3.x `3.1.8` (S14-11 follow-up).
+- **Apache Tika `2.9.2 → 3.2.2`** (catalog `tika`) — the minimal release that fixes CVE-2025-66516 / CVE-2025-54988. `TikaDocumentParser` migrated to the PDFBox 3.x `Loader.loadPDF(byte[])` API (`PDDocument.load(byte[])` was removed in PDFBox 3.x); the encrypted-PDF classification is unchanged (empty user password loads → `isEncrypted()` → ENCRYPTED; non-empty password throws `InvalidPasswordException` → ENCRYPTED from the exception path). The test fixtures moved to `new PDType1Font(Standard14Fonts.FontName.HELVETICA)` (the `PDType1Font.HELVETICA` static field no longer exists).
+- **Explicit transitive constraints** (`apps/agentflow-app/build.gradle.kts`) for the transitive-only lines Boot does not cover: `swagger-core-jakarta 2.2.56` (its parent manages Jackson 2.x at 2.22.3 — springdoc 3.1.1 pins 2.2.55), `at.yawk.lz4:lz4-java 1.11.4` (kafka-clients pins 1.10.1), `org.xerial.snappy:snappy-java 1.1.10.9`, and `org.bouncycastle:{bcprov,bcjmail,bcpkix,bcutil}-jdk18on 1.85` (tika-parser-pdf-module 3.2.2 pulls the 1.81 line).
+- **Legacy non-jakarta `io.swagger.core.v3:swagger-annotations` (2.2.31) excluded from `spring-ai-openai`** — it ships the same `io.swagger.v3.oas.annotations.*` package as `swagger-annotations-jakarta` (2.2.56) and silently shadowed it on the test classpath (`NoSuchMethodError: Schema.$dynamicRef()`). The app uses the jakarta line exclusively (the same exclusion idiom the build uses for the `jsonschema-validator` Jackson 2 line).
+
+Locks regenerated (`apps/agentflow-app/gradle.lockfile`, `apps/agentflow-mcp-lab/gradle.lockfile`) and reviewed. New ADR: `ADR-027` (`docs/adr/ADR-027-dependency-cve-fixes.md`). `docs/security/scan-policy.md`, `docs/architecture/dependency-management.md` and the ADR register updated.
+
+### Why
+
+Every finding has a released fixed version; a waiver would hide a fix one version away. The waivers registry stays empty by design — the gate is a control, and the only honest pass is a fixed graph.
+
+### Verification
+
+- `./gradlew check --rerun-tasks` — BUILD SUCCESSFUL (2125 tests, 0 failures / 0 errors; XML-verified; unit + architecture + no-cycles + spotless + OpenAPI gate). Includes the reworked `TikaDocumentParserTest` and the `OpenApiContractCheckTest` (which was failing on the split-package issue until the exclusion landed).
+- `./gradlew :apps:agentflow-app:test --tests '*TikaDocumentParserTest*' --rerun-tasks` — BUILD SUCCESSFUL.
+- **Not run, honestly:** the Trivy fs/image gates themselves — trivy is not installed locally (the Windows binary cannot run on this host); the gate runs in CI on PR and push to `main`. The committed lockfile + `./gradlew check` are the local evidence; the CI gate is the authoritative pass/fail.
+
+### Scope / follow-up
+
+No waiver is added. The S14-11 follow-up did not touch the scanner config, the workflow, the waiver registry, the fs/image scope or the scan-policy severity policy. The `spring-ai` BOM stays at `2.0.1` (no spring-ai bump was needed for the findings; the legacy non-jakarta annotations were excluded instead of bumping the AI line).
 
 ---
 

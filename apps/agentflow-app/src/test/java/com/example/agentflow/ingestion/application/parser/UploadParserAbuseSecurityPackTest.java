@@ -52,6 +52,7 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.encryption.AccessPermission;
 import org.apache.pdfbox.pdmodel.encryption.StandardProtectionPolicy;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
+import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -386,7 +387,7 @@ class UploadParserAbuseSecurityPackTest {
   private static void writeText(PDDocument doc, String text) throws Exception {
     try (PDPageContentStream cs = new PDPageContentStream(doc, doc.getPage(0))) {
       cs.beginText();
-      cs.setFont(PDType1Font.HELVETICA, 12);
+      cs.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 12);
       cs.newLineAtOffset(72, 700);
       cs.showText(text);
       cs.endText();
