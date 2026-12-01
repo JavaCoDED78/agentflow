@@ -4,6 +4,7 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 
 ## Contents
 
+- [S14-19 — Keycloak/JWKS outage and key rotation](#s14-19--keycloak-jwks-outage-and-key-rotation)
 - [S14-18 — GET /runs cache decision](#s14-18--get-runs-cache-decision)
 - [S14-17 — test strategy and benchmarking methodology](#s14-17--test-strategy-and-benchmarking-methodology)
 - [S14-16 — SLO assessment (incl. follow-up: both initially-unproven targets closed)](#s14-16--slo-assessment)
@@ -22,6 +23,42 @@ Detailed per-task changelog records for the resilience/security/load thread. Sli
 - [S14-03 — cross-tenant regression tests](#s14-03--cross-tenant-regression-tests)
 - [S14-02 — Testcontainers suite stability](#s14-02--testcontainers-suite-stability)
 - [S14-01 — failure matrix](#s14-01--failure-matrix)
+
+---
+
+## S14-19 — Keycloak/JWKS outage and key rotation
+
+### What changed
+
+The secured JWT decoder is now a **cached lazy JWK source** (S14-19) instead of a fetch-on-every-decode one: OIDC discovery + JWK-set fetch happen only when the cache requires a refresh (never at startup), the cached set is served for `agentflow.security.jwks-cache-ttl-seconds` (default 300 s, validated `>= 1`), and a kid-miss or TTL expiry forces exactly one synchronous re-fetch. A failed refresh throws, so the decoder fails closed (401) — never a stale-match retry, never an auth bypass, never a 5xx on a request whose token is still valid.
+
+- **`SecurityConfiguration`** — the decoder's `JWKSource` is now `JWKSetBasedJWKSource` over `CachingJWKSetSource` (the deprecated `RemoteJWKSet` is gone); a `kid-miss` forces the forced re-fetch (the rotation signal), an unreachable issuer fails the refresh (the outage path), the HTTP client is `connectTimeout(5s)` and is reused across refreshes. The `jwkSetFromIssuer(issuer, client)` overload shares the client; the parameterless overload stays for callers and is deprecated in intent (unused path, kept for the existing test seam).
+- **`AgentFlowProperties`** — `security.jwksCacheTtlSeconds` (typed, validated `@Min(1)`, default 300) with a javadoc stating the fail-closed-after-TTL contract.
+- **`KeycloakRealmFixture`** — now a `FixedHostPortGenericContainer` (the container binds a runtime-picked free host port so the issuer URI survives a restart in the outage tests — the docker-port the container reports otherwise vanishes with it), with `stopIssuerContainer()` / `startIssuerContainer()` (docker stop/start via the shared client + bounded readiness poll), `addRotatingKeyProvider(priority)` (a new higher-priority rsa-generated provider through the admin API — the realm's signer rotates; the old provider is passive, not deleted) and `publishedKeyIds()` (the realm's OIDC JWK set — the same URL the decoder fetches). `baseUrl()` returns the cached base URL, so polling after a stop never depends on the container's lifecycle. The S04-18 user-token flow is otherwise unchanged.
+- **Tests** — new `KeycloakOutageRotationTest` (4 real-container tests, `quay.io/keycloak/keycloak:26.8.2`, fixed host port): within the TTL a valid token decodes from the cache while the container is unreachable and the PKCE new-token flow fails; a tampered signature and an unknown kid are rejected (`JwtException`, the 401 path) during the same outage; a rotation is picked up without a restart (pre-rotation token still verifies, rotation-published kid verified by the same decoder); a 1-second TTL makes the stale cache fail closed during the outage and a fresh decoder recovers after the restart. New `CachingIssuerJwkSourceTest` (7 unit tests): cache-serve within TTL (one fetch, not per request), TTL expiry retires the old key, kid-miss forces a refresh, fail-closed with and without a cache. New `KeycloakDownReadinessIsolationTest` (2 tests): a dead issuer leaves the readiness group UP and the health document carries no keycloak component (the redis contributor still shows DOWN — the operator observation). `SecretRedactor` now also masks a **bare JWT** (three base64url segments, each >= 20 chars) — the documented-but-untested claim in its javadoc is now true — plus the `TelemetryPrivacyTest`-proven bound that `token` is a forbidden metric label / span attribute.
+
+### Why
+
+Keycloak is a new critical dependency (it sits behind every `/api/v1` request). Before this task the decoder fetched the JWK set on **every token** — every request Wikimedia-wide paid a full OIDC discovery + JWK-set round trip, and a Keycloak outage turned every valid-token request into either a slow 401 (fail closed at best) or an exception at worst; there was no record of the behaviour, no test, no failure-matrix row. The risk is two-fold: a outage that blocks valid traffic (availability) and a failure mode that could be mistaken for a key-rotation bypass (security). The fix keeps the decoder's failure mode a single, honest one — 401, fail-closed, never a 5xx — and rides out the outage within the TTL.
+
+### Verification
+
+- `./gradlew :apps:agentflow-app:integrationTest --tests 'com.example.agentflow.config.KeycloakOutageRotationTest' --console=plain` — **BUILD SUCCESSFUL, 4/4** (XML `tests="4" failures="0" errors="0"`) on this tree (fixed host port, no wait strategy — the readiness poll is direct; the outage windows restore the container in `finally`).
+- `./gradlew :apps:agentflow-app:test --tests 'com.example.agentflow.config.CachingIssuerJwkSourceTest'` — **BUILD SUCCESSFUL, 7/7** (XML `tests="7" failures="0" errors="0"`).
+- `./gradlew :apps:agentflow-app:test --tests 'com.example.agentflow.KeycloakDownReadinessIsolationTest'` — **BUILD SUCCESSFUL, 2/2** (XML `tests="2" failures="0" errors="0"`).
+- `./gradlew :apps:agentflow-app:test --tests 'com.example.agentflow.common.SecretRedactorTest'` — **BUILD SUCCESSFUL, 13/13** (XML `tests="13" failures="0" errors="0"` — 3 new).
+- `git diff --check` — clean.
+- The failure matrix is updated (this task's row); the stale-cache behaviour is documented in the matrix, the decoder javadoc and the typed property.
+
+### Docs
+
+- `docs/testing/failure-matrix.md` — Keycloak overview row + the dedicated section + the known-gap row (no auth-failure metric — honest).
+- `docs/devlog/sprint-14-resilience.md` — this entry + the contents line.
+- `CHANGELOG.md` — this entry.
+
+### Scope / follow-up
+
+A dedicated auth-failure metric (counter by reason class — signature/kid/expiry/validation) is recorded as a known gap in the matrix: the secured chain fails closed today and emits no counters; the request path is visible through APM/request logs. The `KeycloakRealmFixture` restarts use the in-memory `start-dev` realm (throwaway) — pre-restart tokens do not verify post-restart, a fixture quirk (documented in the test), never a production claim. The rotation test's key-rotation is a realm-local key-provider mutation — it does not exercise the Keycloak admin session-rotate API in production; it exercises the decoder's kid-miss path against the same JWKS it would serve.
 
 ---
 

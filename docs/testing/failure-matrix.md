@@ -28,9 +28,9 @@
   cited where it actually exists.
 
 The sprint goal (`S14-01`) is **one outage scenario per critical dependency**. The
-six critical dependencies in the platform are: **PostgreSQL**, **Kafka**, **Redis**,
-**object storage**, the **AI provider** and the **worker role** (workflow-worker /
-ingestion-worker).
+critical dependencies in the platform are: **PostgreSQL**, **Kafka**, **Redis**,
+**object storage**, the **AI provider**, the **worker role** (workflow-worker /
+ingestion-worker) and, added by S14-19, **Keycloak** (the identity/authentication issuer).
 
 One honest gap is recorded in [Known gaps](#known-gaps) rather than papered over:
 the object storage client is not wired yet (`ADR-014`), so its outage path is only
@@ -42,6 +42,7 @@ verified up to the port boundary.
 |---|---|---|---|---|---|
 | PostgreSQL | `docker stop agentflow-postgres` | No — blocks | Requests fail; run+outbox never committed partially | `agentflow-db-saturation`, `agentflow-api-error-rate` | `RunServiceAtomicIT`, `MigrationsTest`, `PostgresOutageUnknownCommitIT` |
 | Kafka | `docker stop agentflow-kafka` / dead port | No — queues | Durable outbox waits; consumer replays; inbox dedups | `agentflow-outbox-age`, `agentflow-kafka-lag` | `ReliabilityScenarioIT`, `KafkaMessageDelivererIT`, `BrokerRestartPublisherCrashIT` |
+| Keycloak | `docker stop agentflow-keycloak` / dead issuer URI | Yes — cached (fail-closed after TTL) | Valid tokens decode from the cache within TTL; invalid/unknown-kid tokens rejected (401); readiness UP | No auth-specific metric (honest gap — see Known gaps) | `KeycloakOutageRotationTest`, `CachingIssuerJwkSourceTest`, `KeycloakDownReadinessIsolationTest` |
 | Redis | `docker stop agentflow-redis` | Yes — degraded | Limiter falls open to in-memory; health DOWN, readiness UP | `agentflow-redis-unavailable` | `RedisRateLimiterIT` (incl. the slow-response bound), `RedisHealthIndicatorReadinessIsolationTest` |
 | Object storage | `docker stop agentflow-garage` | No — blocks ingestion | Ingestion fails loudly, document requeued | `agentflow-ingestion-failures` | `IngestionIndexingIT` (port-boundary only — no Garage client yet) |
 | Provider | fake / failing endpoint | No — bounded | Bounded retries, classified reasons, no runaway calls | `agentflow-provider-failures` | `ResilientChatModelTest`, `ResilientEmbeddingModelTest`, `ProviderErrorMatrixTest` |
@@ -136,12 +137,26 @@ Recovery without manual action: the health indicator re-probes on every HTTP cal
 
 ---
 
+## Keycloak — authentication / JWKS (S14-19)
+
+| | |
+|---|---|
+| **Component** | Keycloak 26.x — the OIDC issuer behind the `/api/v1` secured chain (`SecurityConfiguration`, `identity` module). The decoder is `NimbusJwtDecoder` over a **cached lazy JWK source** (`CachingJWKSetSource` + `JWKSetBasedJWKSource`, S14-19): OIDC discovery + JWK-set fetch happen lazily on the first real decode, never at startup |
+| **Failure injection** | `docker stop agentflow-keycloak` (or a dead issuer URI — an unreachable `http://127.0.0.1:1/…`), the outage-rotation windows of the S14-19 test |
+| **Expected behaviour** | **Within the cache TTL** (`agentflow.security.jwks-cache-ttl-seconds`, default 300 s): the cached JWK set is served — a valid token decodes with no issuer, so a valid-token request never becomes a 5xx; the PKCE new-token flow fails (nothing is issued during the outage); a tampered token or an unknown-kid token is rejected with a {@code JwtException} (the 401 path), not an auth bypass. **After the TTL** the cache is stale: the decoder refreshes and fails closed on an unreachable issuer (401, never a stale-key match). **Key rotation** is picked up without a restart: a token signed with a kid the cache has never seen forces one synchronous re-fetch (kid-miss), so the rotated realm is served on the next decode. **Recovery** needs no manual action: the next decode after the restart re-fetches the set and a newly minted token is accepted. **Readiness is independent of Keycloak** — the probes never touch the issuer (health groups include no Keycloak contributor); readiness stays UP through the outage and after it. **Auth-error logs and metrics carry no tokens**: the 401 path is handled inside Spring Security (no application log), the global exception-handler never logs the token, the telemetry catalogue forbids `token` as a metric label / span attribute (`TelemetryPrivacyTest`), and the log masker (`SecretRedactingValueMasker` over `SecretRedactor`, extended in S14-19 so a bare JWT — three base64url segments, not just `Bearer`-prefixed — is masked) masks any token-shaped text |
+| **Recovery target** | `docker start agentflow-keycloak` → the decoder re-fetches on the next decode; a freshly minted token is accepted within the same request's TTL window — no manual cache clear, no restart. Old outstanding tokens (minted before the rotation, old-kid) still verify while the old key is published (passive, not deleted) |
+| **Metric / alert** | **No auth-specific metric exists** (honest gap — the secured chain returns 401s, it does not emit counters). The standard signals do not carry tokens or identifiers: no `token` label, no `tenantId`/`runId`/`userId` (invariant 9, `TelemetryPrivacyTest`), logs are masked JSON via the shared encoder |
+| **Evidence** | `KeycloakOutageRotationTest` (4 fresh runs against a real `quay.io/keycloak/keycloak:26.8.2` container — outage + recovery, tampered/unknown-kid fail-closed during outage, rotation picked up without restart, stale-cache fail-closed after TTL — 4/4 XML-verified) · `CachingIssuerJwkSourceTest` (7 unit tests — cache-serve within TTL, TTL expiry re-fetch, kid-miss force refresh, fail-closed with/without cache — XML-verified) · `KeycloakDownReadinessIsolationTest` (2 tests — readiness UP with a dead issuer; no keycloak component in the health document; the redis contributor still shows DOWN as the operator observation — XML-verified) · `SecretRedactorTest` (13 tests — the bare-JWT rule now tested: 3 new tests, XML-verified) · `TelemetryPrivacyTest` (labels/attributes) |
+
+The stale-cache behaviour is documented in the decoder (`SecurityConfiguration`), the typed property (`AgentFlowProperties#jwksCacheTtlSeconds`) and this row: within TTL the cached set rides out the outage; past it the refresh failure is a 401, never a silent stale match.
+
 ## Known gaps
 
 | Gap | Why it is not closed | Owner / next task |
 |---|---|---|
 | Object-storage outage behaviour | No Garage client is wired yet (`ADR-014`, opt-in); the outage path is verified only up to the port boundary | the Sprint 10 ingestion work / `ADR-014` client |
 | Cross-tenant outage regression | Tenant-boundary checks across runs/documents/chunks/approvals/usage/audit are not in this matrix's scope | `S14-03` |
+| No auth-failure metric | The secured chain fails closed (401) but emits no counter — an operator can observe neither the count of 401s nor their reasons | a future task; the 401 rate is currently visible only via request logs / APM |
 
 The matrix is **not** the test suite — it is the honest map of what is proven today and what is still planned. Each `S14-*` task closes its row.
 

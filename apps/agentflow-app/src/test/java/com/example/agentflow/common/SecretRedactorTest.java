@@ -13,6 +13,8 @@ class SecretRedactorTest {
   private static final String BEARER_SECRET = "abcdef123456";
   private static final String AWS_KEY = "AKIA" + "ABCDEFGH01234567";
   private static final String API_KEY_VALUE = "sk-proj-abc123xyz";
+  private static final String BARE_JWT =
+      "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature-part-padding-abcdef";
 
   @Test
   void redact_passes_through_null() {
@@ -84,5 +86,23 @@ class SecretRedactorTest {
     String masked = SecretRedactor.redact(input);
     assertThat(masked).doesNotContain(BEARER_SECRET);
     assertThat(masked).doesNotContain(API_KEY_VALUE);
+  }
+
+  @Test
+  void bare_jwt_is_masked_not_preserved() {
+    String masked = SecretRedactor.redact("the token is " + BARE_JWT + " here");
+    assertThat(masked).doesNotContain(BARE_JWT);
+    assertThat(masked).contains("the token is *** here");
+  }
+
+  @Test
+  void version_like_dotted_segments_are_not_masked() {
+    String input = "driver version v1.2.3 is unchanged";
+    assertThat(SecretRedactor.redact(input)).isEqualTo(input);
+  }
+
+  @Test
+  void contains_secret_detects_a_bare_jwt() {
+    assertThat(SecretRedactor.containsSecret("jwt " + BARE_JWT)).isTrue();
   }
 }

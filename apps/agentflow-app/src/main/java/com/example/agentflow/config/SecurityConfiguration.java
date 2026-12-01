@@ -2,16 +2,23 @@ package com.example.agentflow.config;
 
 import com.example.agentflow.identity.application.ClaimsToAuthoritiesMapper;
 import com.example.agentflow.identity.application.authorization.AccessMatrix;
+import com.nimbusds.jose.KeySourceException;
 import com.nimbusds.jose.jwk.JWKSet;
+import com.nimbusds.jose.jwk.source.CachingJWKSetSource;
+import com.nimbusds.jose.jwk.source.JWKSetBasedJWKSource;
+import com.nimbusds.jose.jwk.source.JWKSetCacheRefreshEvaluator;
+import com.nimbusds.jose.jwk.source.JWKSetSource;
 import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jose.util.JSONObjectUtils;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -55,6 +62,13 @@ import org.springframework.security.web.SecurityFilterChain;
 @Configuration
 class SecurityConfiguration {
 
+  /**
+   * How long a thread waits for another thread's in-flight JWK-set refresh before giving up and
+   * failing closed. The fetch itself is bounded by the client's 5 s connect timeout; the refresh
+   * timeout covers the lock-wait.
+   */
+  private static final long REFRESH_TIMEOUT_MS = 5_000;
+
   private final AgentFlowProperties properties;
 
   private final ClaimsToAuthoritiesMapper claimsToAuthoritiesMapper;
@@ -72,13 +86,13 @@ class SecurityConfiguration {
 
   /**
    * The standard JWT decoder (Nimbus), built from the configured issuer (S04-03). The JWK set is
-   * resolved lazily on first decode via {@link #issuerJwkSource(String)}: OIDC discovery fetches
-   * the {@code jwk_set_uri} and the keys only when a token is actually verified, not at startup, so
-   * the context still boots without a reachable Keycloak. The {@link JWKSource} is built with the
-   * non-deprecated {@link NimbusJwtDecoder#withJwkSource} API rather than the deprecated Nimbus
-   * {@code RemoteJWKSet}. On the {@code secured-test} profile the context supplies a {@code
-   * secured-test}-scoped {@link JwtDecoder} instead (the test's in-memory key), so the
-   * signature/expiry/issuer/audience checks run locally rather than against an unreachable
+   * resolved lazily on first decode via {@link #cachedIssuerJwkSource(String, long)}: OIDC
+   * discovery fetches the {@code jwk_set_uri} and the keys only when a token is actually verified,
+   * not at startup, so the context still boots without a reachable Keycloak. The {@link JWKSource}
+   * is built with the non-deprecated {@link NimbusJwtDecoder#withJwkSource} API rather than the
+   * deprecated Nimbus {@code RemoteJWKSet}. On the {@code secured-test} profile the context
+   * supplies a {@code secured-test}-scoped {@link JwtDecoder} instead (the test's in-memory key),
+   * so the signature/expiry/issuer/audience checks run locally rather than against an unreachable
    * Keycloak.
    *
    * <p>The token validator additionally checks the issuer claim, the audience and the expiry; a
@@ -94,7 +108,9 @@ class SecurityConfiguration {
   JwtDecoder jwtDecoder() {
     String issuer = properties.getSecurity().getIssuerUri();
     String audience = properties.getSecurity().getAudience();
-    NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSource(issuerJwkSource(issuer)).build();
+    long jwksCacheTtlSeconds = properties.getSecurity().getJwksCacheTtlSeconds();
+    NimbusJwtDecoder decoder =
+        NimbusJwtDecoder.withJwkSource(cachedIssuerJwkSource(issuer, jwksCacheTtlSeconds)).build();
     decoder.setJwtValidator(
         JwtValidators.createDefaultWithValidators(
             new JwtIssuerValidator(issuer), new JwtAudienceValidator(audience)));
@@ -122,31 +138,69 @@ class SecurityConfiguration {
   }
 
   /**
-   * A lazy {@link JWKSource} that resolves the issuer's OIDC discovery document and fetches the
-   * {@code jwk_set_uri} only on the first {@link JWKSource#get(com.nimbusds.jose.jwk.JWKSelector,
-   * SecurityContext)} (never at startup), so the context boots without a reachable Keycloak. Built
-   * without the deprecated Nimbus {@code RemoteJWKSet}: the keys are fetched over HTTP and selected
-   * with {@link JWKSelector#select(com.nimbusds.jose.jwk.JWKSet)}.
+   * A cached lazy {@link JWKSource} that resolves the issuer's OIDC discovery document and fetches
+   * the {@code jwk_set_uri} only when the cache requires a refresh (never at startup), so the
+   * context boots without a reachable Keycloak and a reachable one is not queried on every request
+   * (S14-19). Built from Nimbus' non-deprecated pieces ({@link CachingJWKSetSource} + {@link
+   * JWKSetBasedJWKSource}) instead of the deprecated Nimbus {@code RemoteJWKSet}: the inner source
+   * performs the HTTP discovery and fetch, the cache serves the resolved set for up to {@code
+   * ttlSeconds}, and a kid-miss or TTL expiry forces exactly one synchronous re-fetch (a kid-miss
+   * is the rotation signal, never a stale-match retry that could accept a revoked key). On a failed
+   * fetch the source throws, which the decoder turns into a {@code 401} — fail closed: never an
+   * auth bypass, never a 5xx.
+   *
+   * <p>The {@link JWKSelector} selects the key a token was signed with; a token naming an unknown
+   * {@code kid} (e.g. a key rotated into the issuer but not yet in the cache, or a forged token)
+   * forces the forced re-fetch, so key rotation is picked up without an API restart.
    *
    * @param issuer the configured issuer base URI
-   * @return a lazy-discovery {@link JWKSource}
+   * @param ttlSeconds the JWK set cache TTL in seconds (the caller validates {@code >= 1})
+   * @return a cached lazy-discovery {@link JWKSource}
    */
-  private JWKSource<SecurityContext> issuerJwkSource(String issuer) {
-    return (selector, context) -> selector.select(jwkSetFromIssuer(issuer));
+  private JWKSource<SecurityContext> cachedIssuerJwkSource(String issuer, long ttlSeconds) {
+    // One client, reused across every refresh — the decoder bean outlives any single fetch.
+    HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    JWKSetSource<SecurityContext> raw =
+        new JWKSetSource<SecurityContext>() {
+          @Override
+          public JWKSet getJWKSet(
+              JWKSetCacheRefreshEvaluator refreshEvaluator,
+              long currentTime,
+              SecurityContext context)
+              throws KeySourceException {
+            return jwkSetFromIssuer(issuer, client);
+          }
+
+          @Override
+          public void close() throws IOException {
+            // The decoder is a singleton; the client is released with the bean.
+          }
+        };
+    return new JWKSetBasedJWKSource<>(
+        new CachingJWKSetSource<>(
+            raw, TimeUnit.SECONDS.toMillis(ttlSeconds), REFRESH_TIMEOUT_MS, null));
   }
 
   /**
-   * Resolves the issuer's OIDC discovery document over HTTP and then fetches the located JWK set.
-   * The JWK set URL is read from the {@code jwk_set_uri} field (OIDC discovery), falling back to
-   * {@code jwks_uri} (Keycloak / legacy OIDC) when the issuer does not publish the newer field.
-   * Called lazily on first decode, never at startup.
+   * Resolves the issuer's OIDC discovery document over HTTP and then fetches the located JWK set
+   * with a fresh client. The JWK set URL is read from the {@code jwk_set_uri} field (OIDC
+   * discovery), falling back to {@code jwks_uri} (Keycloak / legacy OIDC) when the issuer does not
+   * publish the newer field. Called lazily on first decode, never at startup.
    *
    * @param issuer the configured issuer base URI
    * @return the parsed {@link JWKSet}
    */
   private JWKSet jwkSetFromIssuer(String issuer) {
+    return jwkSetFromIssuer(
+        issuer, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build());
+  }
+
+  /**
+   * Resolves the issuer's OIDC discovery document over HTTP and then fetches the located JWK set
+   * with the given client. Same contract as the {@code jwkSetFromIssuer(String)} overload.
+   */
+  private JWKSet jwkSetFromIssuer(String issuer, HttpClient client) {
     try {
-      HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
       URI discoveryUri = URI.create(issuer + "/.well-known/openid-configuration");
       HttpResponse<String> discovery =
           client.send(

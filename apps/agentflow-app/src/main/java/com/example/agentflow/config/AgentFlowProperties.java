@@ -232,6 +232,18 @@ public class AgentFlowProperties {
     private String audience;
 
     /**
+     * How long the resolved JWK set is served from the in-memory cache before it is re-fetched from
+     * the issuer (S14-19). Bounded by the validator's {@code @Min(1)} constraint so a misconfigured
+     * zero/negative value fails boot explicitly rather than producing a no-cache decoder. Default:
+     * 300 seconds (5 minutes). Within the TTL the decoder never touches the issuer, so a Keycloak
+     * outage never turns a valid token into a 5xx; expiry forces one synchronous refresh (a
+     * kid-miss forces the same refresh immediately), and a failed refresh fails closed (401) rather
+     * than serving a stale or revoked key.
+     */
+    @Min(value = 1, message = "agentflow.security.jwks-cache-ttl-seconds must be >= 1")
+    private int jwksCacheTtlSeconds = 300;
+
+    /**
      * @param issuerUri the trusted issuer (Keycloak realm URL) that signs the tokens
      */
     public void setIssuerUri(String issuerUri) {
@@ -257,6 +269,20 @@ public class AgentFlowProperties {
      */
     public String getAudience() {
       return audience;
+    }
+
+    /**
+     * @param jwksCacheTtlSeconds the JWK set cache TTL in seconds (minimum 1)
+     */
+    public void setJwksCacheTtlSeconds(int jwksCacheTtlSeconds) {
+      this.jwksCacheTtlSeconds = jwksCacheTtlSeconds;
+    }
+
+    /**
+     * @return the JWK set cache TTL in seconds (default 300)
+     */
+    public int getJwksCacheTtlSeconds() {
+      return jwksCacheTtlSeconds;
     }
   }
 

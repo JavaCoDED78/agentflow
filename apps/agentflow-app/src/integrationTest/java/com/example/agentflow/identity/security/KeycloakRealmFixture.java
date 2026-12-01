@@ -1,6 +1,7 @@
 package com.example.agentflow.identity.security;
 
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -19,8 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.testcontainers.containers.GenericContainer;
-import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.DockerClientFactory;
+import org.testcontainers.containers.FixedHostPortGenericContainer;
 import org.testcontainers.images.builder.Transferable;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -33,9 +34,11 @@ import tools.jackson.databind.ObjectMapper;
  * infra/compose/keycloak/realm-agentflow.json}) verbatim — the container never hand-edits the realm
  * — and exposes the S04-18 user-token acquisition method (headless Authorization Code + PKCE) plus
  * the minimal admin-API operations the contract test and the real-decoder IT need (user creation,
- * role assignment, realm reads, and a lifespan mutation for the expiry proof). Neither the admin
- * password nor the test user password is read from — or printed to — any log or exception message;
- * both are test-only throwaway values defined here and never used anywhere else.
+ * role assignment, realm reads, a lifespan mutation for the expiry proof, and the S14-19 rotation
+ * and issuer-outage operations — {@link #addRotatingKeyProvider(long)}, {@link #publishedKeyIds()},
+ * {@link #stopIssuerContainer()} and {@link #startIssuerContainer()}). Neither the admin password
+ * nor the test user password is read from — or printed to — any log or exception message; both are
+ * test-only throwaway values defined here and never used anywhere else.
  *
  * <p>The container is <em>per-test-class</em>, never a singleton: the decoder IT mutates the realm
  * (it shortens {@code accessTokenLifespan} to prove the expiry rejection), and that mutation must
@@ -71,16 +74,29 @@ public class KeycloakRealmFixture implements AutoCloseable {
   private static final Pattern FORM_ACTION = Pattern.compile("action=\"([^\"]+)\"");
   private static final SecureRandom RANDOM = new SecureRandom();
 
-  private final GenericContainer<?> container;
+  private final FixedHostPortGenericContainer<?> container;
   private final HttpClient http;
   private final ObjectMapper mapper = new ObjectMapper();
 
   /**
-   * Starts a throwaway container and imports the realm from Git. The realm file is resolved by
-   * walking up the directory tree from the working directory until a repository root marker is
-   * found, so the fixture works no matter whether the test JVM is started by Gradle, an IDE or the
-   * Gradle wrapper; the {@code keycloak.realm.file} system property overrides the resolution.
+   * Picks a free host port for the fixed container binding (the port is released before the
+   * container is created, so the binding works for the fixture's lifetime).
    */
+  private static int findFreePort() {
+    try (ServerSocket socket = new ServerSocket(0)) {
+      return socket.getLocalPort();
+    } catch (java.io.IOException e) {
+      throw new IllegalStateException("cannot find a free host port for the fixture", e);
+    }
+  }
+
+  /**
+   * The base URL of the container, captured once at construction time. Cached so that code paths
+   * which poll readiness after {@link #stopIssuerContainer()} (where Testcontainers cannot report
+   * the container state) never depend on the container's lifecycle.
+   */
+  private final String cachedBaseUrl;
+
   public KeycloakRealmFixture() {
     Path realmPath = resolveRealmPath();
     final byte[] realmBytes;
@@ -91,20 +107,20 @@ public class KeycloakRealmFixture implements AutoCloseable {
           "cannot read realm file " + realmPath + ": " + e.getMessage(), e);
     }
 
+    // A fixed host port, so the issuer URI survives a container restart in the S14-19 outage
+    // tests — production Keycloak keeps a stable address too. The port is picked at runtime (free
+    // port) so parallel CI jobs never collide.
+    int hostPort = findFreePort();
     try {
       this.container =
-          new GenericContainer<>(IMAGE)
-              .withExposedPorts(8080)
+          new FixedHostPortGenericContainer<>(IMAGE)
+              .withFixedExposedPort(hostPort, 8080)
               .withEnv("KEYCLOAK_ADMIN", ADMIN_USER)
               .withEnv("KEYCLOAK_ADMIN_PASSWORD", ADMIN_PASSWORD)
               .withEnv("AGENTFLOW_SERVICE_CLIENT_SECRET", SERVICE_CLIENT_SECRET)
               .withCopyToContainer(
                   Transferable.of(realmBytes), "/opt/keycloak/data/import/realm.json")
-              .withCommand("start-dev", "--import-realm")
-              .waitingFor(
-                  Wait.forHttp("/realms/master")
-                      .forPort(8080)
-                      .withStartupTimeout(Duration.ofMinutes(5)));
+              .withCommand("start-dev", "--import-realm");
       this.container.start();
     } catch (RuntimeException e) {
       throw new IllegalStateException(
@@ -116,6 +132,8 @@ public class KeycloakRealmFixture implements AutoCloseable {
             .followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(Duration.ofSeconds(10))
             .build();
+    this.cachedBaseUrl = "http://localhost:" + hostPort;
+    awaitIssuerReady(Duration.ofMinutes(5));
   }
 
   /**
@@ -155,7 +173,7 @@ public class KeycloakRealmFixture implements AutoCloseable {
    * @return the base URL
    */
   public String baseUrl() {
-    return "http://" + container.getHost() + ":" + container.getMappedPort(8080);
+    return cachedBaseUrl;
   }
 
   /**
@@ -479,6 +497,118 @@ public class KeycloakRealmFixture implements AutoCloseable {
    */
   public JsonNode realmConfig() {
     return adminGet("/admin/realms/" + REALM);
+  }
+
+  /**
+   * The realm's internal UUID — the {@code parentId} a key-provider component needs.
+   *
+   * @return the realm id
+   */
+  public String realmId() {
+    return realmConfig().get("id").asText();
+  }
+
+  /**
+   * Creates a new rsa-generated key provider with the given priority (S14-19). A provider with a
+   * higher priority than the existing default becomes the realm's signer, so keys rotated through
+   * this API produce tokens with a fresh {@code kid}.
+   *
+   * @param priority the priority of the new provider (higher wins)
+   */
+  public void addRotatingKeyProvider(long priority) {
+    String body =
+        "{\"name\":\"rsa-generated\",\"providerId\":\"rsa-generated\","
+            + "\"providerType\":\"org.keycloak.keys.KeyProvider\","
+            + "\"parentId\":\""
+            + escapeJson(realmId())
+            + "\","
+            + "\"config\":{\"priority\":[\""
+            + priority
+            + "\"],\"enabled\":[\"true\"],\"active\":[\"true\"],\"keySize\":[\"2048\"]}}";
+    HttpResponse<String> response =
+        request(
+            "POST",
+            baseUrl() + "/admin/realms/" + REALM + "/components",
+            body,
+            adminHeaders(),
+            null);
+    check(response, "add key provider");
+  }
+
+  /**
+   * The {@code kid}s currently published by the realm's OIDC JWK set (the same URL the decoder's
+   * lazy source fetches) — used to prove rotation happened.
+   *
+   * @return the kid list
+   */
+  public List<String> publishedKeyIds() {
+    JsonNode doc = discoveryDocument();
+    String uri = doc.path("jwk_set_uri").asText(null);
+    if (uri == null || uri.isBlank()) {
+      uri = doc.path("jwks_uri").asText();
+    }
+    if (uri == null || uri.isBlank()) {
+      throw new IllegalStateException("discovery exposes no JWK set URL");
+    }
+    HttpResponse<String> response = request("GET", uri, null, null, null);
+    check(response, "JWK set fetch");
+    JsonNode body = parseJson(response.body());
+    List<String> ids = new java.util.ArrayList<>();
+    for (JsonNode key : body.path("keys")) {
+      ids.add(key.path("kid").asText());
+    }
+    return ids;
+  }
+
+  /**
+   * Stops the container (docker stop) to simulate an issuer outage — the decoder's lazy JWK-set
+   * fetch then fails, the exact condition the TTL cache exists to ride out. The realm is not
+   * deleted: starting it again rebinds the same port. The test is responsible for restarting the
+   * container ({@link #startIssuerContainer()}) before the fixture closes.
+   */
+  public void stopIssuerContainer() {
+    String id = container.getContainerId();
+    try {
+      DockerClientFactory.lazyClient().stopContainerCmd(id).withTimeout(60).exec();
+    } catch (Exception e) {
+      throw new IllegalStateException(
+          "failed to stop the Keycloak fixture container: " + e.getMessage(), e);
+    }
+  }
+
+  /** Restarts the container and waits until the issuer answers again (bounded by the timeout). */
+  public void startIssuerContainer() {
+    String id = container.getContainerId();
+    try {
+      DockerClientFactory.lazyClient().startContainerCmd(id).exec();
+    } catch (Exception e) {
+      throw new IllegalStateException(
+          "failed to restart the Keycloak fixture container: " + e.getMessage(), e);
+    }
+    awaitIssuerReady(Duration.ofMinutes(5));
+  }
+
+  private void awaitIssuerReady(Duration timeout) {
+    long deadline = System.currentTimeMillis() + timeout.toMillis();
+    while (System.currentTimeMillis() < deadline) {
+      try {
+        HttpResponse<String> response =
+            request("GET", issuerUri() + "/.well-known/openid-configuration", null, null, null);
+        if (response.statusCode() == 200) {
+          return;
+        }
+      } catch (Exception ignored) {
+        // Not ready yet — retry until the deadline.
+      }
+      try {
+        Thread.sleep(500);
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException(e);
+      }
+    }
+    throw new IllegalStateException(
+        "Keycloak did not become ready within " + timeout.toSeconds() + "s");
   }
 
   @Override
