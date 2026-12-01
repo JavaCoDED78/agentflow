@@ -4,8 +4,49 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-02 — non-root runtime user
+
+### What changed
+
+The application image now runs as a dedicated non-root user and is designed for a read-only root filesystem. [`infra/docker/Dockerfile`](../../infra/docker/Dockerfile) (runtime stage) now:
+
+- creates a system user/group `agentflow` (uid/gid 10001) with no home directory and a nologin shell, so the process runs with no root privileges and cannot log in as itself;
+- copies the jar with `--chown=agentflow:agentflow` and adds a dedicated writable path `/app/tmp` (app-owned) — the only writable path in the image;
+- sets `USER agentflow` and pins the `java.io.tmpdir` system property to `/app/tmp` in the ENTRYPOINT;
+- documents the runtime contract in the header: boot with `--read-only` plus a tmpfs / emptyDir mount at `/app/tmp` (Kubernetes: `readOnlyRootFilesystem: true` + an emptyDir at `/app/tmp`). The app holds no local cache — Redis is the cache — so `/app/tmp` is the entire writable surface.
+
+No application code, contract, or dependency changed — this is image hardening only.
+
+### Why
+
+`S15-02` (P0) — "создать non-root user; проверить права на temp/cache folders; по возможности включить read-only root filesystem". The `S15-01` image ran as root by design until this task; `infra/AGENTS.md` requires the image to be "multi-stage, non-root". The app has no local cache (Redis is the cache) and never writes a home directory; the only runtime filesystem writes are the structured JSON logs on stdout and the JVM/Tomcat temp dirs under `java.io.tmpdir` (Tomcat creates `tomcat.8080.<n>` / `tomcat-docbase.8080.<n>` there at startup). One app-owned writable path is therefore sufficient, and the read-only rootfs is a runtime property the image is explicitly designed for.
+
+### Verification
+
+- `docker build -t agentflow:s15-02 -f infra/docker/Dockerfile .` — BUILD SUCCESSFUL (1m 48s).
+- `docker image inspect agentflow:s15-02` — `User=agentflow`; `Env` carries only the base image's `PATH`/`JAVA_HOME`/`LANG`/`LANGUAGE`/`LC_ALL`/`JAVA_VERSION` (no secrets); `Entrypoint=["java","-Djava.io.tmpdir=/app/tmp","-jar","/app/agentflow-app.jar"]`; `ExposedPorts=8080/tcp`.
+- Runtime inspection — `docker run --rm --entrypoint sh agentflow:s15-02 -c 'id; ls -la /app; java -version'` → `uid=10001(agentflow) gid=10001(agentflow)`; `/app` contains only `agentflow-app.jar` (180.3 MB) and `tmp/`; Temurin 25.0.5.1+2.
+- Read-only probe — `docker run --rm --read-only --tmpfs '/app/tmp:rw,nosuid,nodev,size=64m,mode=0755,uid=10001,gid=10001' --entrypoint sh agentflow:s15-02 -c …` → writing to `/app` is denied by the read-only mount (`Read-only file system`), writing to `/app/tmp` succeeds (app-owned, 0755).
+- Boot smoke — `docker run -d --read-only --tmpfs '/app/tmp:rw,nosuid,nodev,size=64m,mode=0755,uid=10001,gid=10001' -p 18083:8080 agentflow:s15-02` → `Started AgentflowApplication in 5.61 seconds`, `/actuator/health` → **200** (`{"groups":["liveness","readiness"],"status":"UP"}`); `docker exec … ps` shows PID 1 running as `agentflow`; `/app/tmp` contains Tomcat temp dirs owned by `agentflow`; logs are structured JSON on stdout. Smoke container removed.
+- Fail-closed honest check — boot with `--read-only` and **no** tmpfs fails loudly at startup (exit 1): `Unable to start web server … Unable to create tempDir. java.io.tmpdir is set to /app/tmp … Read-only file system` — the contract is explicit, not silent.
+- `git diff --check` — clean.
+
+### Docs
+
+- `docs/security/secrets.md` — the image runs as a non-root user, designed for a read-only rootfs.
+- `docs/security/scan-policy.md` — the container-scan image description carries the non-root / read-only design.
+- `README.md` — the container image scan mentions the non-root runtime user.
+- `CHANGELOG.md` (this entry) and this devlog section.
+
+### Scope / follow-up
+
+Intentionally **out of scope**: SIGTERM / graceful shutdown (`S15-03`); the Kubernetes read-only rootfs + emptyDir mount is documented in the Dockerfile header and the docs above, but the Helm chart itself lands in `S15-05` — the wiring (`readOnlyRootFilesystem: true` + emptyDir at `/app/tmp`) belongs to that task. The Trivy image scan itself (and its Trivy findings) runs in CI — not locally (trivy is not installed on this host).
 
 ---
 
