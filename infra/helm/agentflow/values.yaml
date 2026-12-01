@@ -1,0 +1,128 @@
+# AgentFlow Helm chart — defaults (S15-05).
+#
+# The base chart renders the API workload: one Deployment from the single app image, one
+# ClusterIP Service, one ConfigMap (non-secret config only) and probes against the
+# actuator health groups. There is NO Deployment for the worker roles and NO Ingress
+# here on purpose — the worker split is S15-06, probes tuning is S15-08, ingress is S15-11,
+# the migration Job is S15-10 and resource budgets (requests/limits) are S15-07.
+#
+# Secrets never live in this file: only *references* to a pre-created Secret by name.
+# Create the real Secrets out of band (kubectl create secret generic agentflow-local-secrets \
+# --from-literal=AGENTFLOW_REDIS_PASSWORD=...). The keys are documented in
+# infra/helm/README.md; the render gate (helm lint + helm template) never requires them.
+
+# Replicas of the API Deployment. The worker-role split and per-role replicas are S15-06.
+replicaCount: 1
+
+# The one application image (infra/docker/Dockerfile). `tag` is pinned at the release tag /
+# digest; the local render fixture (values-local.yaml) uses "local". Never floats on `latest`.
+image:
+  repository: agentflow
+  tag: "local"
+  pullPolicy: IfNotPresent
+  # digest: ""   # optional sha256 pin — when set, the tag is ignored
+  # pullSecrets: []   # e.g. [{ name: agentflow-registry-credentials }]
+
+# Override the generated name suffix. Empty string = deterministic `fullname`.
+nameOverride: ""
+fullnameOverride: ""
+
+# Least-privilege service account. The app holds no Kubernetes API token, so the
+# token is not auto-mounted (S15-12 tightens this further).
+serviceAccount:
+  create: true
+  name: ""                            # empty = fullname; set to reuse an existing SA
+  automountServiceAccountToken: false
+
+# Pod-level annotations. Empty by default; inject only what the orchestrator needs.
+podAnnotations: {}
+
+# Pod security context — matches the image built by infra/docker/Dockerfile.
+# readOnlyRootFilesystem: true requires the /app/tmp emptyDir mount (rendered below) and is
+# the runtime contract the image is built for (S15-02).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+  readOnlyRootFilesystem: true
+
+# Container security context. No capabilities, no privilege escalation — drops all.
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  capabilities:
+    drop: ["ALL"]
+
+# The outbound port. The app binds agentflow.http.port (0.0.0.0:8080, see application.yml),
+# so the container port and the Service port are both 8080.
+service:
+  type: ClusterIP
+  port: 8080
+  targetPort: http
+  annotations: {}
+
+# Non-secret config. Key/value strings land in the ConfigMap and flow to the container via
+# envFrom. SPRING_PROFILES_ACTIVE=kubernetes is the load-bearing key (selects the kubernetes
+# profile: Redis/Kafka enabled, swagger UI off, Redis not in readiness). Add non-secret
+# keys here only; credentials arrive via envFrom secretRef (see below).
+configMap:
+  create: true
+  name: ""                            # empty = fullname-config
+  data:
+    SPRING_PROFILES_ACTIVE: "kubernetes"
+    AGENTFLOW_DEPLOYMENT_ENVIRONMENT: "kubernetes"
+
+# References to pre-created Secrets, by name only. envFrom injects every key in each Secret
+# into the container — the app reads the values by name (AGENTFLOW_REDIS_PASSWORD,
+# spring.datasource.*, ...). Never put a value here — only the Secret name. Optional entries
+# render with optional: true (the container starts even if the referenced Secret is missing);
+# required entries fail loudly at the pod spec level. Create the Secret out of band — this
+# chart never creates one with credentials.
+secretRefs: []
+
+# Probes against the actuator health groups (S15-08 tunes these). Startup gives the app a
+# bounded window to boot inside the container; readiness/liveness check the groups the
+# kubernetes profile actually exposes. The health groups are permitAll (no token needed).
+probes:
+  startup:
+    httpGet:
+      path: /actuator/health
+      port: http
+    initialDelaySeconds: 10
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 30
+  readiness:
+    httpGet:
+      path: /actuator/health/readiness
+      port: http
+    initialDelaySeconds: 5
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 3
+  liveness:
+    httpGet:
+      path: /actuator/health/liveness
+      port: http
+    initialDelaySeconds: 15
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+# Resource requests/limits are S15-07's deliverable — intentionally absent here; the schema
+# declares the shape so the future fill-in does not need a chart change.
+# resources:
+#   requests: { cpu: "100m", memory: "256Mi" }
+#   limits: { cpu: "500m", memory: "512Mi" }
+
+# The emptyDir mount for /app/tmp (matches the Dockerfile runtime contract). Sized 64 MiB —
+# Tomcat temp dirs only, never a cache. Always rendered; with readOnlyRootFilesystem it is
+# the one writable path.
+emptyDirSizeLimit: "64Mi"
+
+# Topology / scheduling knobs. Empty = unset (tolerations render as [] and affinity as {}).
+nodeSelector: {}
+tolerations: []
+affinity: {}

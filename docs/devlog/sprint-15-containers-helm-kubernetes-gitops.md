@@ -4,11 +4,112 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-05 — Helm chart for the API](#s15-05--helm-chart-for-the-api)
 - [S15-04 — kind local cluster setup](#s15-04--kind-local-cluster-setup)
 - [S15-03 — SIGTERM / graceful shutdown](#s15-03--sigterm--graceful-shutdown)
 - [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-05 — Helm chart for the API
+
+### What changed
+
+The chart now exists — `infra/helm/agentflow/` renders the **API workload** from one
+image: a Deployment, a ClusterIP Service, a ConfigMap and a ServiceAccount, with probes
+against the actuator health groups. It is intentionally narrower than the full
+deployment: the worker roles (S15-06), resource budgets (S15-07), probe tuning
+(S15-08), the migration Job (S15-10), ingress (S15-11), least-privilege tightening
+(S15-12) and GitOps in `infra/argocd/` are separate tasks and are not described as
+done.
+
+- **`Chart.yaml`** — `apiVersion: v2`, the chart as an `application`, `version: 0.1.0`,
+  `appVersion: "0.1.0"`. No `latest`, no floating tags.
+- **`values.yaml`** — the defaults. One Deployment (`replicaCount: 1`), `image: agentflow:local`
+  (placeholder tag for the render fixture — the release pin is a later deployment task), a
+  least-privilege ServiceAccount (token not auto-mounted), a non-root pod security context
+  (`runAsNonRoot`, uid/gid 10001 — the non-root user the image was built with in S15-02 —
+  `fsGroup: 10001`, `seccompProfile: RuntimeDefault`, `readOnlyRootFilesystem: true`), a
+  container security context (`allowPrivilegeEscalation: false`, drops all capabilities),
+  a ClusterIP Service (port 8080 — the port the app binds), a ConfigMap
+  (`SPRING_PROFILES_ACTIVE=kubernetes`, `AGENTFLOW_DEPLOYMENT_ENVIRONMENT=kubernetes`),
+  probes (startup / readiness / liveness against `/actuator/health`,
+  `/actuator/health/readiness` and `/actuator/health/liveness`), an emptyDir mount at
+  `/app/tmp` (the one writable path the Dockerfile contract declares) and nothing else.
+  Resource requests/limits are deliberately absent — S15-07's deliverable; the schema
+  declares the shape so the fill-in needs no chart change.
+- **`values-local.yaml`** — the local kind-cluster render fixture: `tag: "local"`,
+  `AGENTFLOW_KEYCLOAK_ISSUER_URI` in the ConfigMap (non-secret; the kubernetes profile
+  has no default issuer and fails boot without it — a local-only value, never
+  production), and one `secretRef` entry (`agentflow-local-secrets`, required) — a
+  **name only**, no credential. The secrets topology (external manager, per-role refs) is
+  S15-09.
+- **`values.schema.json`** — JSON schema for every value the chart consumes
+  (`replicaCount` 1–50, `image.repository`/`tag`/`digest`/`pullPolicy`/`pullSecrets`,
+  `serviceAccount`, `podSecurityContext` with `runAsUser`/`runAsGroup`/`fsGroup`/
+  `seccompProfile`, `containerSecurityContext`, `service`, `configMap`, `secretRefs`
+  (name + optional), `probes` (startup/readiness/liveness with httpGet/path/port/thresholds),
+  `resources`, topology knobs). `additionalProperties: false` everywhere, so a typo in a
+  value fails `helm lint` loudly instead of being silently ignored.
+- **`templates/`** — `sa.yaml` (ServiceAccount, token not auto-mounted), `configmap.yaml`
+  (non-secret config only), `service.yaml` (ClusterIP), `deployment.yaml` (Deployment:
+  pod + container security contexts, `envFrom` from the ConfigMap and from each `secretRef`,
+  startup/readiness/liveness probes, `readOnlyRootFilesystem` + emptyDir `/app/tmp`
+  mount), `_helpers.tpl` (`agentflow.name` / `fullname` / `labels` / `selectorLabels` /
+  `podLabels` / `serviceAccountName`).
+- **`infra/helm/README.md`** — the chart's scope, the four manifests it renders, the
+  verify commands, the required runtime keys (split: non-secret issuer in the ConfigMap,
+  credentials in the Secret) and the honest non-goals.
+
+### Why
+
+`S15-05` (P0) — "создать Helm chart API: описать Deployment/Service/ConfigMap/Secret
+references; добавить values schema; настроить probes; не хранить секреты в values files.
+Приёмка: helm lint и template render проходят на local values." The chart is the
+load-bearing piece of the deployment sprint: everything after S15-05 (worker split,
+budgets, migration Job, ingress, GitOps) renders through it, so it carries the
+least-privilege/non-root/read-only-rootfs baseline the container work established
+(S15-01/S15-02) plus the probe contract the app exposes (S01-18 — actuator health groups,
+permitAll). The one non-secret config value (the Keycloak issuer URI) lives in the
+ConfigMap deliberately: it is not a credential, and putting it in the Secret would copy
+non-secret config into a credential store; the Secret carries only the credentials.
+
+### Verification
+
+- `helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` — **PASS**
+  (exit 0, one chart linted, 0 failed; the default `values.yaml` renders the same chart
+  cleanly).
+- `helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` —
+  **PASS** (exit 0): ServiceAccount (`automountServiceAccountToken: false`), ConfigMap
+  (three non-secret keys), Service (ClusterIP, port 8080, selector matches pod labels),
+  Deployment (`replicas: 1`, image `agentflow:local`, `automountServiceAccountToken: false`,
+  one container `agentflow-app`, startup/readiness/liveness probes, `readOnlyRootFilesystem`
+  + emptyDir `/app/tmp`, pod labels carry the stable selector identity).
+- Schema enforcement — `helm lint` fails with `values.yaml: - probes.liveness.failureThreshold:
+  Must be greater than or equal to 1` (probe threshold 0), `Additional property bogusKey is not
+  allowed` (unknown top-level key), `image.repository` empty, `service.type` outside the enum,
+  an unknown key in `probes`, a bad `digest` pattern — all six negative cases fail the gate.
+- No credential material in the rendered manifests — `helm template ... | grep -i
+  'password|secret|token|key|changeme|pwd|credential'` hits only the SA-token comment lines
+  and the `secretRef` **name** (`agentflow-local-secrets`) — no values, no keys, no hashes.
+- `git diff --check` — clean.
+
+**Not run / follow-up (honest).** `helm template` renders YAML; it does not `kubectl apply`
+against a live cluster, so no Pod rollout is proven here — the live deploy and its smoke run
+are S15-06 (the role split) and the later deployment tasks. `helm install` against the kind
+cluster (S15-04) was not performed: the chart exists to be rendered and linted by the gate,
+and the deployment work is deliberately staged. The schema is a rendering gate; Helm does not
+validate the *semantics* of the manifests (e.g. that the probes hit endpoints the app
+exposes) — that contract is pinned by the app's own health-endpoints tests
+(`HealthEndpointsTest`) and the Dockerfile contract, not by the Helm chart.
+
+### Docs
+
+- `infra/helm/README.md` (rewritten — scope, verify commands, key/reference split).
+- `README.md` (§4 gains the Helm chart paragraph + the verify commands).
+- `CHANGELOG.md` (Unreleased / Added entry), this devlog section.
 
 ---
 
@@ -292,4 +393,4 @@ The S15-01 image scan (and the dependency scan) blocked its first gate run on 24
 
 ---
 
-*End of Sprint 15 devlog (S15-01 + the S14-11 follow-up).*
+*End of Sprint 15 devlog (S15-01 … S15-05; the S14-11 follow-up).*

@@ -1,0 +1,16 @@
+# AgentFlow API Helm chart (S15-05).
+#
+# One chart, one workload (the API) — the multi-role split (API / workflow-worker /
+# ingestion-worker Deployments, S15-06) extends this in place and reuses the same values
+# surface. Secrets are never in this chart — only references to pre-created Secrets.
+apiVersion: v2
+name: agentflow
+version: 0.1.0
+# Application version the chart targets; bump with the app, never floats on `latest`.
+appVersion: "0.1.0"
+description: AgentFlow API role — Deployment, Service, ConfigMap and probes from one image.
+keywords:
+  - agentflow
+  - kubernetes
+  - spring-boot
+type: application

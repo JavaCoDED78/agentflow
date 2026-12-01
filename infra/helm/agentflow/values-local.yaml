@@ -1,0 +1,26 @@
+# Local kind-cluster render fixture (values-local.yaml).
+#
+# Rendered by the acceptance gate (`helm lint` + `helm template`) and used by the local
+# kind cluster (scripts/kind-cluster.sh, S15-04) once the deployment work lands (S15-06+).
+# The ConfigMap carries non-secret config; the Secret carries only credentials — values
+# never carry a credential (S15-09 defines the external secret-manager topology).
+#
+# Create the referenced Secret out of band before applying:
+#
+#   kubectl --namespace agentflow-local create secret generic agentflow-local-secrets \
+#     --from-literal=AGENTFLOW_REDIS_PASSWORD=<local-redis-password>
+
+image:
+  tag: "local"
+
+configMap:
+  data:
+    SPRING_PROFILES_ACTIVE: "kubernetes"
+    AGENTFLOW_DEPLOYMENT_ENVIRONMENT: "kubernetes"
+    # Local Compose Keycloak — local-only value, never production-appropriate. The
+    # kubernetes profile has NO default issuer (missing key fails boot loudly, S01-17).
+    AGENTFLOW_KEYCLOAK_ISSUER_URI: "http://localhost:8083/realms/agentflow"
+
+secretRefs:
+  - name: agentflow-local-secrets
+    optional: false

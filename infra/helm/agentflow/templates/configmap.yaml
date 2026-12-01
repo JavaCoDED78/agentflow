@@ -1,0 +1,15 @@
+{{- if .Values.configMap.create }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Values.configMap.name | default (printf "%s-config" (include "agentflow.fullname" .)) | quote }}
+  labels:
+    {{- include "agentflow.labels" . | nindent 4 }}
+# Non-secret environment only (see values.yaml). Secrets never ride in a ConfigMap —
+# they arrive via envFrom secretRef (see deployment.yaml). The container env is the only
+# channel the app reads, so these values flow as env vars via envFrom.
+data:
+{{- range $key, $value := .Values.configMap.data }}
+  {{ $key }}: {{ $value | quote }}
+{{- end }}
+{{- end }}
