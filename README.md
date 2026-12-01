@@ -14,7 +14,7 @@ This file is the entry point and project map. Detailed documentation lives in
 | Path | Contents |
 |---|---|
 | [`apps/`](apps/) | Spring Boot artifacts (one image, several runtime roles) |
-| [`infra/`](infra/) | Docker Compose, Kubernetes/Helm, observability |
+| [`infra/`](infra/) | Docker Compose, the application Dockerfile, Kubernetes/Helm, observability |
 | [`contracts/`](contracts/) | OpenAPI, JSON Schema and AsyncAPI contracts |
 | [`docs/`](docs/) | Architecture, ADRs, runbooks, threat model |
 | [`scripts/`](scripts/) | Local smoke and helper scripts |
@@ -394,8 +394,9 @@ The [`docs/performance/benchmarking.md`](docs/performance/benchmarking.md) is th
 The platform ships a blocking security gate that runs on every pull request and
 on pushes to `main` (`.github/workflows/security.yml`, `S14-11`): a **secret
 scan** (gitleaks over the full git history), a **dependency vulnerability scan**
-(Trivy over the dependency lockfiles) and, once the image exists, a **container
-image scan** (Trivy, dormant until `S15-01`). CRITICAL and HIGH findings fail
+(Trivy over the dependency lockfiles) and a **container image scan** (Trivy over
+the application image, built from the repository — `infra/docker/Dockerfile`).
+CRITICAL and HIGH findings fail
 the build unless they are covered by an unexpired, justified waiver in
 `security/waivers.json`; secret findings are never waived.
 

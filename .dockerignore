@@ -1,0 +1,41 @@
+# Build context for the application image (infra/docker/Dockerfile, S15-01).
+#
+# Anything that must never enter a build context — local secrets, credential
+# files and caches — is excluded here. The build needs only the sources, the
+# Gradle build files and the dependency lockfiles; the repository is copied
+# with everything else left out.
+
+# Version control and CI metadata — not part of the build.
+.git
+.github
+
+# Local secrets and credentials — never enter the build context. Covers the
+# repository-root .env and the Compose-local one; .env.example (placeholders)
+# is not needed by the build either, so nothing .env-shaped reaches the image.
+.env
+.env.*
+**/.env
+**/.env.*
+infra/observability/prometheus/scrape/token
+*.keystore
+*.p12
+*.jks
+
+# Build outputs and caches — never copied into the image.
+build/
+**/build/
+.gradle/
+**/.gradle/
+
+# Local scratch and generated artifacts.
+scratch/
+docs/load-tests/results/
+*.log
+
+# Editor / OS noise.
+.idea/
+.vscode/
+.settings/
+.fleet/
+.DS_Store
+Thumbs.db

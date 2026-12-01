@@ -4,13 +4,13 @@
 > invariant 8 (secrets never land in Git) plus the Sprint 14 acceptance gate —
 > "critical findings break CI or have an explicit approved exception".
 
-The platform ships a blocking security gate that runs on every pull request and
-on pushes to `main`: a **secret scan** (gitleaks, full history), a **dependency
-vulnerability scan** (Trivy, `fs` mode over the dependency lockfiles) and an
-**OCI image scan** (Trivy, `image` mode — dormant until the application image
-exists). Blocking severities are **CRITICAL and HIGH**; anything at or above
-the blocking set fails the build unless it is covered by an unexpired,
-justified waiver in `security/waivers.json`.
+The platform ships a blocking security gate that runs on every pull request
+and on pushes to `main`: a **secret scan** (gitleaks, full history), a
+**dependency vulnerability scan** (Trivy, `fs` mode over the dependency
+lockfiles) and an **OCI image scan** (Trivy, `image` mode over the
+application image). Blocking severities are **CRITICAL and HIGH**; anything
+at or above the blocking set fails the build unless it is covered by an
+unexpired, justified waiver in `security/waivers.json`.
 
 ## Why this exists
 
@@ -27,13 +27,16 @@ silently-green check.
 |---|---|---|---|---|
 | `secret-scan` | gitleaks 8.30.1 | full git history (every commit) | n/a — secret findings are never waived | hard fail on any finding |
 | `dependency-scan` | Trivy 0.76.2 (`fs`) | the dependency lockfiles (`gradle.lockfile`) | CRITICAL, HIGH | the waiver gate (`scripts/security/check-waivers.py`) |
-| `container-scan` | Trivy 0.76.2 (`image`) | the OCI image | CRITICAL, HIGH | the waiver gate — **dormant until the image exists** |
+| `container-scan` | Trivy 0.76.2 (`image`) | the OCI image | CRITICAL, HIGH | the waiver gate |
 
-The container job is dormant on purpose: no `Dockerfile` exists yet (the
-multi-stage image is `S15-01`). The job is wired with
-`if: hashFiles('infra/docker/**/Dockerfile*') != ''` — it stays skipped until a
-Dockerfile lands, and then it builds the image and scans it with the same
-waiver gate. The fs dependency scan is the live blocking gate today.
+The container job is live (`S15-01`): the image is a multi-stage build
+(`infra/docker/Dockerfile`, context = repo root — `docker build -t agentflow:ci -f
+infra/docker/Dockerfile .`) whose runtime stage carries only the executable jar,
+pinned base images and no secrets. The job builds the image and scans it with the
+same waiver gate. It always runs now — the earlier dormant-until-Dockerfile
+guard (`if: hashFiles(...)` on the job) was removed because GitHub's expression
+parser does not accept `hashFiles` in a job-level `if`; the Dockerfile is
+committed and the job has no legitimate reason to skip.
 
 Tool versions are pinned in the workflow (`TRIVY_VERSION` / `GITLEAKS_VERSION`
 env at the top of `.github/workflows/security.yml`) and never float to
@@ -131,5 +134,7 @@ tika-core / tika-parser-pdf-module, bcprov-jdk18on, lz4-java, snappy-java).
 They are **not waived**: the registry is empty and the gate fails honestly.
 The fix is a dependency-bump PR (bump the BOM-managed versions, re-lock, and
 re-run); accepting any finding via waiver requires human approval of the
-waiver itself. Container scanning activates with `S15-01`. SBOM (CycloneDX) is
+waiver itself. The container scan is live with the `S15-01` image (the job always runs;
+the dormant-until-Dockerfile guard was removed as GitHub does not support
+`hashFiles` in a job-level `if`). SBOM (CycloneDX) is
 not in this task's scope.
