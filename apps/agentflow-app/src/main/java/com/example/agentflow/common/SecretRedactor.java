@@ -47,6 +47,11 @@ public final class SecretRedactor {
   private static final Pattern BEARER_TOKEN =
       Pattern.compile("((?i)Bearer\\s+)([A-Za-z0-9\\-._~+/]+={0,2})");
 
+  // A bare JWT (three base64url segments, each long enough to be a real
+  // header/payload/signature, not a version-like string such as "v1.2.3").
+  private static final Pattern BARE_JWT =
+      Pattern.compile("\\b[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\.[A-Za-z0-9_-]{20,}\\b");
+
   // AWS access key id, for example «redacted:AKIA…».
   private static final Pattern AWS_ACCESS_KEY = Pattern.compile("AKIA[0-9A-Z]{16}");
 
@@ -78,6 +83,7 @@ public final class SecretRedactor {
       return null;
     }
     String masked = BEARER_TOKEN.matcher(text).replaceAll("$1" + MASK);
+    masked = BARE_JWT.matcher(masked).replaceAll(MASK);
     masked = AWS_ACCESS_KEY.matcher(masked).replaceAll("AKIA" + MASK);
     masked = KEY_SECRET.matcher(masked).replaceAll("$1$2$3" + MASK);
     masked = PROMPT_CONTENT.matcher(masked).replaceAll("$1$2" + MASK);
@@ -95,6 +101,7 @@ public final class SecretRedactor {
       return false;
     }
     return BEARER_TOKEN.matcher(text).find()
+        || BARE_JWT.matcher(text).find()
         || AWS_ACCESS_KEY.matcher(text).find()
         || KEY_SECRET.matcher(text).find()
         || PROMPT_CONTENT.matcher(text).find();
