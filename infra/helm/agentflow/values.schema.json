@@ -5,7 +5,7 @@
   "description": "Values for the AgentFlow chart. Checked by helm lint; a typo fails the gate loudly. The chart renders the three role Deployments (api / workflow-worker / ingestion-worker) from one image. No setting anywhere in this file carries credential material — Secret references are names only.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "secretRefs", "probes"],
+  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "probes"],
   "properties": {
     "roles": {
       "type": "object",
@@ -131,18 +131,6 @@
         }
       }
     },
-    "secretRefs": {
-      "type": "array",
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["name"],
-        "properties": {
-          "name": { "type": "string", "minLength": 1 },
-          "optional": { "type": "boolean" }
-        }
-      }
-    },
     "probes": {
       "type": "object",
       "additionalProperties": false,
@@ -184,6 +172,18 @@
         "env": {
           "type": "object",
           "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "secretRefs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "optional": { "type": "boolean" }
+            }
+          }
         },
         "resources": {
           "type": "object",

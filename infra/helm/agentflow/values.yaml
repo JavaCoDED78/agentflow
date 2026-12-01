@@ -49,11 +49,17 @@ image:
 #
 # NOTE (S15-07, 2026-12): the three `resources` blocks below are filled and enforced by
 # the schema — the "deliberately absent" line is historical (S15-06) and resolved here.
+#
+# `secretRefs` is per-role (S15-09): each role carries only the name-only references to the
+# Secrets it should read, so a compromised or mis-scoped role can never see another role's
+# credentials. A role with no refs renders no secretRef at all. Only the Secret name — never
+# a value — ever appears in a values file.
 roles:
   api:
     enabled: true
     replicaCount: 1
     env: {}
+    secretRefs: []
     resources:
       requests: { cpu: "250m", memory: "512Mi" }
       limits: { cpu: "1000m", memory: "1Gi" }
@@ -65,6 +71,7 @@ roles:
     env:
       AGENTFLOW_WORKER_LOOP_ENABLED: "true"
       AGENTFLOW_WORKER_RECOVERY_ENABLED: "true"
+    secretRefs: []
     resources:
       requests: { cpu: "250m", memory: "512Mi" }
       limits: { cpu: "1000m", memory: "1Gi" }
@@ -75,6 +82,7 @@ roles:
     # ingestion-worker role.
     env:
       AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED: "true"
+    secretRefs: []
     resources:
       requests: { cpu: "250m", memory: "768Mi" }
       limits: { cpu: "1000m", memory: "1.5Gi" }
@@ -130,13 +138,12 @@ configMap:
     SPRING_PROFILES_ACTIVE: "kubernetes"
     AGENTFLOW_DEPLOYMENT_ENVIRONMENT: "kubernetes"
 
-# References to pre-created Secrets, by name only. Same envFrom mechanism for every role:
-# the app reads the values by name (AGENTFLOW_REDIS_PASSWORD, spring.datasource.*, ...).
-# Never put a value here — only the Secret name. Optional entries render with optional: true
-# (the container starts even if the referenced Secret is missing); required entries fail loudly
-# at the pod spec level. Create the Secret out of band — this chart never creates one with
-# credentials. The per-role secret topology is S15-09's deliverable.
-secretRefs: []
+# Secret references are per-role — see each role's `secretRefs` above. Never put a
+# credential value here or anywhere in a values file — only the Secret name. Optional
+# entries render with optional: true (the container starts even if the referenced Secret is
+# missing); required entries fail loudly at the pod spec level. Create the Secret out of band
+# — this chart never creates one with credentials (S15-09 documents the future external
+# secret-manager topology).
 
 # Probes against the actuator health groups (S15-08). Startup proves the app is up and
 # listening — it hits the same process-level availability group as the liveness probe, so a
