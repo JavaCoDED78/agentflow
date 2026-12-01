@@ -13,9 +13,10 @@
 # independent replicas (scaled independently, S15-16), per-role resources (S15-07 fills the shape
 # below).
 #
-# There is NO Ingress (S15-11) and no migration Job (S15-10) here on purpose. The least-privilege
-# SA is shared (S15-12 splits it per role). Secrets never live in this file: only *references*
-# to a pre-created Secret by name.
+# There is NO Ingress (S15-11) here on purpose. The least-privilege
+# SA is shared (S15-12 splits it per role). The migration Job is rendered by the
+# same chart (S15-10, see the `migrations` block below). Secrets never live in
+# this file: only *references* to pre-created Secrets.
 # Create the real Secrets out of band (kubectl create secret generic agentflow-local-secrets \
 # --from-literal=AGENTFLOW_REDIS_PASSWORD=...). The keys are documented in
 # infra/helm/README.md; the render gate (helm lint + helm template) never requires them.
@@ -187,3 +188,35 @@ emptyDirSizeLimit: "64Mi"
 nodeSelector: {}
 tolerations: []
 affinity: {}
+
+# Migrations (S15-10) — one controlled Job, the release step, never a per-replica concern.
+# The Job runs the in-repo `FlywayMigrate` entry point (the same Flyway line the app uses)
+# under the same image, non-root, read-only-rootfs contract as the Deployments. It is a
+# Helm `pre-install,pre-upgrade` hook — it runs once per release, before any Deployment is
+# created or updated, so the rollout never triggers concurrent migrations (the app itself
+# never migrates — `spring.flyway.enabled=false` — and never init-containers).
+#
+# `secretRef` is a name-only reference to the Secret carrying FLYWAY_URL / FLYWAY_USERNAME /
+# FLYWAY_PASSWORD (the contract `FlywayMigrate` reads from the environment — never a value).
+# Leave the key absent and the Job renders without an envFrom — FlywayMigrate exits 2
+# loudly instead of booting against a missing database.
+# Create the Secret out of band; the render gate never requires it.
+#
+# `backoffLimit` / `activeDeadlineSeconds` / `ttlSecondsAfterFinished` handle the failed
+# migration: bounded attempts and a bounded wall-clock budget so a broken migration fails
+# loudly fast, a never-ending release can never hang, and the finished Job (and its pod
+# logs) stay inspectable for a bounded window before the TTL cleans it up.
+#
+# `resources` — one-shot, short-lived, same image and JVM as the roles; the budget matches
+# the api role's measured envelope (S15-07) rather than an invented-small number.
+migrations:
+  enabled: true
+  # secretRef: leave the key absent for the default profile — the Job renders without an
+  # envFrom and fails loudly at runtime. Point it at the Secret that carries the three
+  # FLYWAY_* variables (see infra/helm/README.md) in the override that provisions one.
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  ttlSecondsAfterFinished: 86400
+  resources:
+    requests: { cpu: "250m", memory: "512Mi" }
+    limits: { cpu: "1000m", memory: "1Gi" }

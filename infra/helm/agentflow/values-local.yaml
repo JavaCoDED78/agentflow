@@ -44,3 +44,9 @@ roles:
     secretRefs:
       - name: agentflow-local-secrets
         optional: false
+
+# Migrations — the LOCAL demo has no database (the compose stack starts none), so the
+# Job is disabled here. The default chart (values.yaml) renders it enabled: point it at the
+# real local database when you are about to run real migrations.
+migrations:
+  enabled: false

@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-10 — One controlled migration Job](#s15-10--one-controlled-migration-job)
 - [S15-09 — Per-role secret refs and the deployment-config secret gate](#s15-09--per-role-secret-refs-and-the-deployment-config-secret-gate)
 - [S15-08 — Process-level startup, readiness and liveness probes](#s15-08--process-level-startup-readiness-and-liveness-probes)
 - [S15-07 — Per-role resource budgets](#s15-07--per-role-resource-budgets)
@@ -14,6 +15,40 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 - [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-10 — One controlled migration Job
+
+### What changed
+
+The chart now carries a **controlled migration Job** — one `batch/v1` Job per release, rendered by `infra/helm/agentflow/templates/job.yaml`, that runs the in-repo `FlywayMigrate` entry point (the same Flyway line the app uses, the same image, the same non-root/read-only-rootfs contract as the Deployments). Migrations can never run concurrently: the Job is a Helm `pre-install,pre-upgrade` hook with `hook-weight: "-10"` — it runs **before** any Deployment is created or updated — and `hook-delete-policy: before-hook-creation` (the old Job is deleted before the new one is created, so upgrades never leave stale finished Jobs behind). The app itself never migrates (`spring.flyway.enabled=false`) and never carries migration init-containers.
+
+- **`infra/helm/agentflow/templates/job.yaml`** (new) — the Job: non-root pod security context (uid/gid 10001, `readOnlyRootFilesystem` + the `/app/tmp` emptyDir mount — the same contract as the Deployments), `restartPolicy: Never`, `backoffLimit` / `activeDeadlineSeconds` / `ttlSecondsAfterFinished` from the values (bounded attempts, bounded wall-clock budget, bounded retention window — a broken migration fails loudly fast, a never-ending release can never hang, the finished Job and its pod logs stay inspectable for a bounded window), `command:` overrides the image ENTRYPOINT with the FlywayMigrate invocation (`java -Djava.io.tmpdir=/app/tmp -XX:MaxRAMPercentage=50.0 -cp /app/agentflow-app.jar -Dloader.main=com.example.agentflow.tooling.FlywayMigrate org.springframework.boot.loader.launch.PropertiesLauncher`) so the migration never starts the HTTP service. The hook annotations (`helm.sh/hook: pre-install,pre-upgrade`, weight `-10`, `before-hook-creation`) live in the template.
+- **`infra/helm/agentflow/values.yaml`** — new top-level `migrations` block (`enabled: true`, `backoffLimit: 2`, `activeDeadlineSeconds: 600`, `ttlSecondsAfterFinished: 86400`, `resources` — one-shot, same measured envelope as the api role: `250m / 512Mi` request, `1000m / 1Gi` limit) with a comment per key stating the contract. `secretRef` is schema-optional (name-only `{name, optional}`); the default leaves the key absent — the Job renders with no secret `envFrom` and fails loudly at runtime instead of booting against a missing database.
+- **`infra/helm/agentflow/values-local.yaml`** — `migrations.enabled: false` (the local overlay has no database); default chart renders it enabled.
+- **`infra/helm/agentflow/values.schema.json`** — new top-level `migrations` block (object, `additionalProperties: false`, `enabled` / `backoffLimit` 0–10 / `activeDeadlineSeconds` 1–3600 / `ttlSecondsAfterFinished` ≥ 1 / `resources` required; `secretRef` optional `{name (required, DNS-1123-validated), optional}`), `resources` hoisted into a shared `$defs/resources` so the role shape and the Job budget cannot drift.
+- **`infra/helm/agentflow/Chart.yaml`** — version `0.5.0` → `0.6.0` (new rendered resource); header comment carries the S15-10 contract.
+- **`apps/agentflow-app/src/main/java/com/example/agentflow/tooling/FlywayMigrate.java`** — the entry point now reads the three connection values (`flyway.url` / `flyway.username` / `flyway.password`) from system properties (the local Gradle path) **or** from the environment (`FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` — the contract the Job uses, the Secret by name only, never a value). A missing connection exits `2` with the exact missing-key message (both paths — a `null` or blank value is treated as missing, never as empty); a failed migration exits `1`. The Flyway location (`classpath:migrations`) was already pinned — unchanged.
+- **`infra/helm/README.md`** — new "Migration Job (S15-10)" section (the hook contract, the bounds, the secret contract, the local-overlay disable) + the chart intro/file tree/narrowing paragraphs + the runtime-notes table row + the Verify section.
+- **`docs/architecture/database-migrations.md`** — the "one explicit step" contract now names the Job as the Kubernetes step (pre-install/pre-upgrade, never startup, never per-replica) + a new "The migration Job in Kubernetes (S15-10)" subsection.
+- **`README.md`** — the Helm paragraph names the Job as rendered (S15-10) and drops it from the "separate tasks" tail.
+- **`CHANGELOG.md`** — Unreleased/Added entry.
+
+### Why
+
+`S15-10` (P0): "запустить migrations одним контролируемым Job (P0). Действия: создать Kubernetes Job/release step; запретить миграции из каждого app replica; обработать failed migration и диагностику. Приёмка: параллельный rollout не приводит к конкурентным миграциям." Migrations must be one controlled step, not a per-replica concern and not an application-startup behavior: `spring.flyway.enabled=false` already pins the app out of the migration path, and the chart now renders the single release-time step. The hook-weight (`-10`, before any Deployment) and `restartPolicy: Never` close the "concurrent migrations" failure mode — a rollout can never overlap a migration — and the bounded `backoffLimit`/`activeDeadlineSeconds`/`ttlSecondsAfterFinished` close "a broken migration hangs the release" and "stale finished Jobs accumulate". The env-var contract (never a value, never a Secret by value) closes "credential leak through the chart" — the deploy-time credential flows only through a name-only reference.
+
+### Verification
+
+- `helm lint infra/helm/agentflow/` and `-f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0): schema validates the new `migrations` block (default + overlay).
+- `helm template agentflow infra/helm/agentflow/` — **PASS** (exit 0): `kind: Job` renders — `backoffLimit: 2`, `activeDeadlineSeconds: 600`, `ttlSecondsAfterFinished: 86400`, `restartPolicy: Never`, `command:` overrides the entrypoint (no `-jar`, no `org.springframework.boot.loader.launch.JarLauncher` app startup), the pod-security/resource/tmpfs contract matches Deployments, `envFrom` wires the ConfigMap only (no secret — the default leaves `secretRef` absent), hook annotations (`pre-install,pre-upgrade`, weight `-10`, `before-hook-creation`) in the template.
+- `helm template agentflow infra/helm/agentflow/ -f infra/helm/agentflow/values-local.yaml` — the Job **does not** render (local overlay disables it, `migrations.enabled: false`) — PASS.
+- `bash scripts/check-helm-secrets.sh` — **PASS** (exit 0, all six gates): the default render (with the Job) and the local render (with the Job absent) both pass the credential-material scan — no `FLYWAY_*` value, no credential-shaped key anywhere.
+- **`FlywayMigrate` entry-point execution** (against the built jar, no live database — the env-var contract is the tested surface): `java -cp agentflow-app.jar -Dloader.main=com.example.agentflow.tooling.FlywayMigrate org.springframework.boot.loader.launch.PropertiesLauncher` — with **no** env/properties → the exact missing-connection message, **exit 2**; with `FLYWAY_URL`/`FLYWAY_USERNAME`/`FLYWAY_PASSWORD` set to an intentionally unreachable connection → the env contract actually read end-to-end (the exact exception message names the URL/user), **exit 1**. This is the same command the Job renders.
+- `git diff --check` — clean.
+
+**Not run (honest).** No live `kubectl` install — the local kind cluster remains S15-16+ (the chart is rendered, not deployed); the Job is proven at the render level (YAML/hook annotations/`command:`), and its invocation is proven against the built jar with a dead database (exit 1/2) — the real migration is exercised by `./gradlew flywayMigrate` (S03-01's contract, unchanged: the entrypoint now also reads the env vars, but the system-property path is untouched) and has not been run in this task, so the migration itself is **not claimed as run** here. The values-local overlay disables the Job by design (no database in the local demo). No ADR — the Job reuses the already-landed image/Flyway contract; no new module edge, no persistence/schema/contract change, no invariant change.
 
 ---
 

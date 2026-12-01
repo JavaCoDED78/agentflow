@@ -182,7 +182,7 @@ bash scripts/smoke-resources.sh
 bash scripts/smoke-probes.sh
 ```
 
-The chart renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) — the migration Job (S15-10), ingress (S15-11), least-privilege tightening (S15-12), scale-out/autoscaling (S15-16) and GitOps are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table, the resource budgets, the probe contract, the render gate and the secret gate.
+The chart renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) **and the migration Job** (S15-10 — one controlled `pre-install,pre-upgrade` step: the in-repo `FlywayMigrate` entry point over `classpath:migrations`, never on application startup, never per-replica). Ingress (S15-11), least-privilege tightening (S15-12), scale-out/autoscaling (S15-16) and GitOps are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table, the resource budgets, the probe contract, the render gate and the secret gate.
 
 ### Ports
 

@@ -7,13 +7,15 @@
 # (requests/limits — S15-07). Every probe — startup, readiness, liveness — is process-level
 # (the app's availability-probes auto-configuration): a down provider never restarts a pod
 # (S15-08). Secrets are never in this chart — only per-role references to pre-created
-# Secrets (S15-09), never values, never ConfigMaps, never Git.
+# Secrets (S15-09), never values, never ConfigMaps, never Git. One controlled migration
+# Job (S15-10) runs the in-repo FlywayMigrate entry point in the same image —
+# pre-install,pre-upgrade hook, never on application startup, never per-replica.
 apiVersion: v2
 name: agentflow
-version: 0.5.0
+version: 0.6.0
 # Application version the chart targets; bump with the app, never floats on `latest`.
 appVersion: "0.1.0"
-description: AgentFlow — one image, three role Deployments (api / workflow-worker / ingestion-worker).
+description: AgentFlow — one image, three role Deployments + a controlled migration Job (api / workflow-worker / ingestion-worker).
 keywords:
   - agentflow
   - kubernetes

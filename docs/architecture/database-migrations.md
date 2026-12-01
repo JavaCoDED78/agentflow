@@ -167,16 +167,35 @@ flowchart TD
 5. **Review.** One task per PR (`S##-##`). Update the owning doc
    (`docs/architecture/database-conventions.md`, S03-06) and `CHANGELOG.md`
    `[Unreleased]`, and link the migration from the task.
-6. **Apply.** As the single controlled step (`./gradlew flywayMigrate`, later a
-   Helm Job) — never on application startup and never concurrently from several
-   replicas (`ADR-008`).
+6. **Apply.** As the single controlled step — `./gradlew flywayMigrate` locally, the
+   Helm migration Job (`S15-10`) in Kubernetes — never on application startup and
+   never concurrently from several replicas (`ADR-008`).
+
+### The migration Job in Kubernetes (S15-10)
+
+The chart renders the Job from the same image and the same `FlywayMigrate` entry point
+(`com.example.agentflow.tooling.FlywayMigrate`, invoked through the same
+`org.springframework.boot.loader.launch.PropertiesLauncher` the image already ships),
+so the migration step and the running service can never diverge on the Flyway line or the
+target classpath. The `command:` override never starts the HTTP service: the image
+ENTRYPOINT is replaced with the migration invocation. The Job is `pre-install,pre-upgrade`
+(weight `-10`), `restartPolicy: Never`, bounded by `backoffLimit` / `activeDeadlineSeconds`
+/ `ttlSecondsAfterFinished`, non-root and read-only-rootfs (same contract as the
+Deployments), and carries a name-only `secretRef` (never a credential value) for the
+three `FLYWAY_*` variables — a missing connection exits `2` with the exact missing-key
+message; a failed migration exits `1`. The old Job is deleted before the new one is
+created (`hook-delete-policy: before-hook-creation`) so upgrades never leave stale finished
+Jobs behind. `spring.flyway.enabled=false` stays literal — the app never migrates.
 
 ### Applying, rollback and recovery
 
 - Migrations apply as **one explicit, ordered step** (`./gradlew flywayMigrate`
-  now; a Helm Job from S05+). They never run on Spring Boot startup
-  (`spring.flyway.enabled=false`) and never concurrently between replicas — a
-  startup auto-migrate race between replicas is a reliability hazard.
+  locally; the Helm Job — `pre-install,pre-upgrade` hook, weight `-10` — in Kubernetes,
+  `S15-10`). They never run on Spring Boot startup (`spring.flyway.enabled=false`)
+  and never concurrently between replicas — a startup auto-migrate race between
+  replicas is a reliability hazard. The Job is the single controlled step for a
+  release: it runs before any Deployment is created or updated, so a rollout can
+  never overlap a migration.
 - **Rollback is a new forward migration or a restore from backup, not
   `flyway rollback`.** Because migrations are forward-only and the schema is the
   source of truth, the safe recovery is: fix forward with a new migration
