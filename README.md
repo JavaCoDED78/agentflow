@@ -101,6 +101,14 @@ bash scripts/smoke-local.sh --keep                # leave the stack running
 bash scripts/smoke-local.sh --help
 ```
 
+The container lifecycle test — the SIGTERM / graceful-shutdown gate for the hardened runtime image (API and workflow-worker roles) — is a separate, image-level check:
+
+```bash
+bash scripts/smoke-shutdown.sh                      # build + test both roles
+bash scripts/smoke-shutdown.sh --image agentflow:s15-03   # reuse an image
+bash scripts/smoke-shutdown.sh --help
+```
+
 ### 3. Run the API
 
 Logs are structured JSON on stdout (S01-19): every event carries

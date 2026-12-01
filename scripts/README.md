@@ -93,3 +93,30 @@ checked. Exits non-zero on any failure. It wipes and recreates the named volumes
 `agentflow-tempo`) — the dev/demo stack carries no durable data. See
 [`infra/observability/README.md`](../infra/observability/README.md) for the S13-20
 acceptance record.
+
+## `smoke-shutdown.sh` (S15-03)
+
+The container lifecycle test for the hardened runtime image — the SIGTERM /
+graceful-shutdown gate for the `agentflow` image (`api` and `workflow-worker`
+roles). It boots the built image, sends SIGTERM, and asserts a bounded, clean
+exit:
+
+```bash
+bash scripts/smoke-shutdown.sh                     # build + test both roles
+bash scripts/smoke-shutdown.sh --image agentflow:s15-03   # reuse an image
+bash scripts/smoke-shutdown.sh --help
+```
+
+It runs the image exactly the way the runtime ships it (non-root user
+`agentflow`, read-only rootfs plus the `/app/tmp` tmpfs, structured JSON logs on
+stdout). For the **API role** it boots the default (DB-less) profile and asserts
+the bounded exit + the graceful-shutdown path. For the **workflow-worker role** it
+brings the compose `core` stack up only if it is not already running (and tears it
+down only if it started it), boots the container against it with the worker poll
+loop enabled and the loop draining within the bounded budget, and asserts the
+same bounded clean exit. It is a **container-level probe**: the working set is
+empty by construction (no tenant, no run), so the run-level durability half of
+the `S07-13` contract — no infinite `RUNNING` state, no lost result — is proven
+by the `WorkflowWorkerCrashRecoveryIT` suite and the shutdown unit tests, not by
+this smoke test. Exits non-zero on any failure and removes every container it
+created either way.

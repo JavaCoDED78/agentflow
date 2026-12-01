@@ -9,7 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.context.Lifecycle;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
 /**
@@ -32,18 +32,24 @@ import org.springframework.stereotype.Component;
  * scan.
  *
  * <p>The bean is enabled only in the {@code workflow-worker} role (the {@code
- * agentflow.worker.loop-enabled} flag, {@code true} by default there) and only when a {@link
- * DataSource} exists (the loop touches the database); the {@code api} role and the DB-less skeleton
- * never start it, matching the recovery scheduler's own gating.
+ * agentflow.worker.loop-enabled} flag, {@code false} by default — the {@code workflow-worker} role
+ * enables it explicitly) and only when a {@link DataSource} exists (the loop touches the database);
+ * the {@code api} role and the DB-less skeleton never start it, matching the recovery scheduler's
+ * own gating.
  *
  * <p>The tenant list is the {@code AgentFlowProperties.Worker#tenants} local-skeleton start-up set;
  * the production driver discovers tenants from the trusted identity layer (invariant 1), never from
  * a body, query or Kafka header.
+ *
+ * <p><b>SmartLifecycle, not plain Lifecycle:</b> Spring's lifecycle processor only auto-starts a
+ * bean when it implements {@link SmartLifecycle} with {@code isAutoStartup() == true}. A plain
+ * {@code Lifecycle} bean is never started by the framework — the {@code start()} method would only
+ * ever be called from a test, leaving the production poll loop silently dead.
  */
 @Component
 @ConditionalOnProperty(prefix = "agentflow.worker", name = "loop-enabled", havingValue = "true")
 @ConditionalOnProperty(prefix = "spring.datasource", name = "url")
-public class WorkerLifecycle implements Lifecycle {
+public class WorkerLifecycle implements SmartLifecycle {
 
   private static final Logger log = LoggerFactory.getLogger(WorkerLifecycle.class);
 

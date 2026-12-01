@@ -6,7 +6,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
-import org.springframework.context.Lifecycle;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
 
 /**
@@ -31,6 +31,11 @@ import org.springframework.stereotype.Component;
  * agentflow.worker.ingestion-loop-enabled} flag, {@code false} by default) and only when a {@link
  * DataSource} exists (the pipeline is database-backed); the {@code api} role and the DB-less
  * skeleton never start it, matching the worker's own gating.
+ *
+ * <p><b>SmartLifecycle, not plain Lifecycle:</b> Spring's lifecycle processor only auto-starts a
+ * bean when it implements {@link SmartLifecycle} with {@code isAutoStartup() == true}. A plain
+ * {@code Lifecycle} bean is never started by the framework — the {@code start()} method would only
+ * ever be called from a test, leaving the production poll loop silently dead.
  */
 @Component
 @ConditionalOnProperty(
@@ -38,7 +43,7 @@ import org.springframework.stereotype.Component;
     name = "ingestion-loop-enabled",
     havingValue = "true")
 @ConditionalOnProperty(prefix = "spring.datasource", name = "url")
-public class IngestionWorkerLifecycle implements Lifecycle {
+public class IngestionWorkerLifecycle implements SmartLifecycle {
 
   private static final Logger log = LoggerFactory.getLogger(IngestionWorkerLifecycle.class);
 
