@@ -32,8 +32,10 @@ silently-green check.
 The container job is live (`S15-01`): the image is a multi-stage build
 (`infra/docker/Dockerfile`, context = repo root — `docker build -t agentflow:ci -f
 infra/docker/Dockerfile .`) whose runtime stage carries only the executable jar,
-pinned base images and no secrets. The job builds the image and scans it with the
-same waiver gate. It always runs now — the earlier dormant-until-Dockerfile
+pinned base images and no secrets, and runs as a dedicated non-root user
+(`agentflow`, uid 10001, S15-02) designed for a read-only root filesystem (stdout logs plus a
+dedicated app-owned `/app/tmp`, mounted via tmpfs / emptyDir). The job builds the image and scans it
+with the same waiver gate. It always runs now — the earlier dormant-until-Dockerfile
 guard (`if: hashFiles(...)` on the job) was removed because GitHub's expression
 parser does not accept `hashFiles` in a job-level `if`; the Dockerfile is
 committed and the job has no legitimate reason to skip.

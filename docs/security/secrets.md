@@ -62,8 +62,11 @@ and in `docker history`). The application image (S15-01) is the multi-stage buil
 [`infra/docker/Dockerfile`](../../infra/docker/Dockerfile): the runtime stage carries only the
 executable jar, no build caches, no sources and no local environment files — the root `.dockerignore`
 keeps `.env*` (and every other secret-shaped path) out of the build context, and the build reads no
-secret at all. The current manifests (`infra/compose`, `infra/helm`) and the image itself inject
-secrets through runtime environment variables / Secrets only — the key must reach the container
+secret at all. The image runs as a dedicated non-root user (`agentflow`, uid 10001, S15-02) and is
+designed for a read-only root filesystem — the app writes only to stdout and to `/app/tmp` (a
+dedicated, app-owned path mounted via tmpfs / emptyDir), so a root filesystem can be read-only with
+no additional hardening. The current manifests (`infra/compose`, `infra/helm`) and the image itself
+inject secrets through runtime environment variables / Secrets only — the key must reach the container
 through a runtime env var or a secret mount, never through a build-time ARG.
 
 ## Canary guard

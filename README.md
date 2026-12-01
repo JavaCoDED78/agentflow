@@ -395,7 +395,9 @@ The platform ships a blocking security gate that runs on every pull request and
 on pushes to `main` (`.github/workflows/security.yml`, `S14-11`): a **secret
 scan** (gitleaks over the full git history), a **dependency vulnerability scan**
 (Trivy over the dependency lockfiles) and a **container image scan** (Trivy over
-the application image, built from the repository — `infra/docker/Dockerfile`).
+the application image, built from the repository — `infra/docker/Dockerfile`, a
+multi-stage build that runs as a dedicated non-root user on a read-only rootfs
+when mounted with a writable `/app/tmp`).
 CRITICAL and HIGH findings fail
 the build unless they are covered by an unexpired, justified waiver in
 `security/waivers.json`; secret findings are never waived.
