@@ -1,9 +1,11 @@
+{{- if .Values.roles.api.enabled }}
 apiVersion: v1
 kind: Service
 metadata:
   name: {{ include "agentflow.fullname" . | quote }}
   labels:
     {{- include "agentflow.labels" . | nindent 4 }}
+    app.kubernetes.io/role: api
 {{- with .Values.service.annotations }}
   annotations:
     {{- toYaml . | nindent 4 }}
@@ -16,4 +18,7 @@ spec:
       targetPort: {{ .Values.service.targetPort | quote }}
       protocol: TCP
   selector:
-    {{- include "agentflow.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ include "agentflow.name" . | quote }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/role: api
+{{- end }}

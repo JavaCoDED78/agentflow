@@ -155,14 +155,14 @@ Move-Item .\kind.exe $env:USERPROFILE\bin\kind.exe
 
 On macOS/Linux: `curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-<platform>-<arch>` (`chmod +x`, move into `$PATH`).
 
-**Helm chart — `infra/helm/agentflow/` (S15-05).** The chart renders the API workload — one Deployment (non-root image, `readOnlyRootFilesystem` + emptyDir `/app/tmp`, startup/readiness/liveness probes on the actuator health groups), one ClusterIP Service, one ConfigMap (non-secret config only) and one ServiceAccount with the token not auto-mounted. Secrets never live in the chart — only `envFrom` `secretRef` entries by **name**, pointing at a pre-created Secret. Values are validated by `values.schema.json` (`helm lint` fails on a missing/extra/mistyped key); the local overlay (`values-local.yaml`) renders the same chart with a `local` image tag and one name-only secretRef.
+**Helm chart — `infra/helm/agentflow/` (S15-05 + S15-06).** The chart renders the three role workloads — `api`, `workflow-worker` and `ingestion-worker` — from ONE image (non-root image, `readOnlyRootFilesystem` + emptyDir `/app/tmp`, startup/readiness/liveness probes on the actuator health groups), one ClusterIP Service for the API only, one ConfigMap (non-secret config only) and one ServiceAccount with the token not auto-mounted. The roles carry the app's `@ConditionalOnProperty` flags as container env; the API role carries none (it never consumes worker topics), `workflow-worker` sets the `AGENTFLOW_WORKER_LOOP_ENABLED` + `AGENTFLOW_WORKER_RECOVERY_ENABLED` flags, and `ingestion-worker` sets the `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED` flag. Roles scale independently (`--set roles.<role>.replicaCount=N`). Secrets never live in the chart — only `envFrom` `secretRef` entries by **name**, pointing at a pre-created Secret. Values are validated by `values.schema.json` (`helm lint` fails on a missing/extra/mistyped key); the local overlay (`values-local.yaml`) renders the same chart with a `local` image tag and one name-only secretRef.
 
 ```bash
 helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
 helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
 ```
 
-The chart renders the **API only** — the worker roles (S15-06), resource budgets (S15-07), probe tuning (S15-08), the migration Job (S15-10), ingress (S15-11) and least-privilege tightening (S15-12) are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the full key/reference table and the render gate.
+The chart now renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) — resource budgets (S15-07), probe tuning (S15-08), the migration Job (S15-10), ingress (S15-11) and least-privilege tightening (S15-12) are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table and the render gate.
 
 ### Ports
 

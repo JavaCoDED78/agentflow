@@ -1,124 +1,144 @@
+{{- range $role, $cfg := .Values.roles }}
+{{- if $cfg.enabled }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "agentflow.fullname" . | quote }}
+  name: {{ printf "%s-%s" (include "agentflow.fullname" $ | trunc 40 | trimSuffix "-") $role | quote }}
   labels:
-    {{- include "agentflow.labels" . | nindent 4 }}
+    {{- include "agentflow.labels" $ | nindent 4 }}
+    app.kubernetes.io/role: {{ $role | quote }}
 spec:
-  replicas: {{ .Values.replicaCount }}
+  replicas: {{ $cfg.replicaCount }}
   revisionHistoryLimit: 3
   selector:
     matchLabels:
-      {{- include "agentflow.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/name: {{ include "agentflow.name" $ | quote }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/role: {{ $role | quote }}
   template:
     metadata:
       labels:
-        {{- include "agentflow.podLabels" . | nindent 8 }}
-      {{- with .Values.podAnnotations }}
+        app.kubernetes.io/name: {{ include "agentflow.name" $ | quote }}
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+        app.kubernetes.io/role: {{ $role | quote }}
+        helm.sh/chart: {{ include "agentflow.name" $ }}-{{ $.Chart.Version }}
+        app.kubernetes.io/version: {{ $.Chart.AppVersion }}
+        app.kubernetes.io/managed-by: {{ $.Release.Service }}
+      {{- with $.Values.podAnnotations }}
       annotations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "agentflow.serviceAccountName" . | quote }}
-      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
-      {{- with .Values.nodeSelector }}
+      serviceAccountName: {{ include "agentflow.serviceAccountName" $ | quote }}
+      automountServiceAccountToken: {{ $.Values.serviceAccount.automountServiceAccountToken }}
+      {{- with $.Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.tolerations }}
+      {{- with $.Values.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.affinity }}
+      {{- with $.Values.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       containers:
         - name: agentflow-app
           image: >-
-            {{- if .Values.image.digest }}
-            {{ .Values.image.repository }}@{{ .Values.image.digest }}
+            {{- if $.Values.image.digest }}
+            {{ $.Values.image.repository }}@{{ $.Values.image.digest }}
             {{- else }}
-            {{ .Values.image.repository }}:{{ .Values.image.tag }}
+            {{ $.Values.image.repository }}:{{ $.Values.image.tag }}
             {{- end }}
-          imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- with .Values.image.pullSecrets }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- with $.Values.image.pullSecrets }}
           imagePullSecrets:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           ports:
             - name: http
-              containerPort: {{ .Values.service.port }}
+              containerPort: {{ $.Values.service.port }}
               protocol: TCP
           envFrom:
-            {{- if .Values.configMap.create }}
+            {{- if $.Values.configMap.create }}
             - configMapRef:
-                name: {{ .Values.configMap.name | default (printf "%s-config" (include "agentflow.fullname" .)) | quote }}
+                name: {{ $.Values.configMap.name | default (printf "%s-config" (include "agentflow.fullname" $)) | quote }}
             {{- end }}
-            {{- range .Values.secretRefs }}
+            {{- range $.Values.secretRefs }}
             - secretRef:
                 name: {{ .name }}
                 optional: {{ .optional | default false }}
             {{- end }}
+          {{- with $cfg.env }}
+          env:
+            {{- range $k, $v := . }}
+            - name: {{ $k }}
+              value: {{ $v | quote }}
+            {{- end }}
+          {{- end }}
           startupProbe:
             httpGet:
-              path: {{ .Values.probes.startup.httpGet.path | quote }}
-              port: {{ .Values.probes.startup.httpGet.port }}
-            initialDelaySeconds: {{ .Values.probes.startup.initialDelaySeconds }}
-            periodSeconds: {{ .Values.probes.startup.periodSeconds }}
-            timeoutSeconds: {{ .Values.probes.startup.timeoutSeconds }}
-            failureThreshold: {{ .Values.probes.startup.failureThreshold }}
-            {{- if .Values.probes.startup.successThreshold }}
-            successThreshold: {{ .Values.probes.startup.successThreshold }}
+              path: {{ $.Values.probes.startup.httpGet.path | quote }}
+              port: {{ $.Values.probes.startup.httpGet.port }}
+            initialDelaySeconds: {{ $.Values.probes.startup.initialDelaySeconds }}
+            periodSeconds: {{ $.Values.probes.startup.periodSeconds }}
+            timeoutSeconds: {{ $.Values.probes.startup.timeoutSeconds }}
+            failureThreshold: {{ $.Values.probes.startup.failureThreshold }}
+            {{- if $.Values.probes.startup.successThreshold }}
+            successThreshold: {{ $.Values.probes.startup.successThreshold }}
             {{- end }}
           readinessProbe:
             httpGet:
-              path: {{ .Values.probes.readiness.httpGet.path | quote }}
-              port: {{ .Values.probes.readiness.httpGet.port }}
-            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
-            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
-            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
-            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
-            {{- if .Values.probes.readiness.successThreshold }}
-            successThreshold: {{ .Values.probes.readiness.successThreshold }}
+              path: {{ $.Values.probes.readiness.httpGet.path | quote }}
+              port: {{ $.Values.probes.readiness.httpGet.port }}
+            initialDelaySeconds: {{ $.Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ $.Values.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ $.Values.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ $.Values.probes.readiness.failureThreshold }}
+            {{- if $.Values.probes.readiness.successThreshold }}
+            successThreshold: {{ $.Values.probes.readiness.successThreshold }}
             {{- end }}
           livenessProbe:
             httpGet:
-              path: {{ .Values.probes.liveness.httpGet.path | quote }}
-              port: {{ .Values.probes.liveness.httpGet.port }}
-            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
-            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
-            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
-            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
-            {{- if .Values.probes.liveness.successThreshold }}
-            successThreshold: {{ .Values.probes.liveness.successThreshold }}
+              path: {{ $.Values.probes.liveness.httpGet.path | quote }}
+              port: {{ $.Values.probes.liveness.httpGet.port }}
+            initialDelaySeconds: {{ $.Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ $.Values.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ $.Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ $.Values.probes.liveness.failureThreshold }}
+            {{- if $.Values.probes.liveness.successThreshold }}
+            successThreshold: {{ $.Values.probes.liveness.successThreshold }}
             {{- end }}
           securityContext:
-            allowPrivilegeEscalation: {{ .Values.containerSecurityContext.allowPrivilegeEscalation }}
-            {{- with .Values.containerSecurityContext.capabilities }}
+            allowPrivilegeEscalation: {{ $.Values.containerSecurityContext.allowPrivilegeEscalation }}
+            {{- with $.Values.containerSecurityContext.capabilities }}
             capabilities:
               {{- toYaml . | nindent 14 }}
             {{- end }}
-          {{- with .Values.resources }}
+          {{- with $cfg.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if .Values.podSecurityContext.readOnlyRootFilesystem }}
+          {{- if $.Values.podSecurityContext.readOnlyRootFilesystem }}
           volumeMounts:
             - name: app-tmp
               mountPath: /app/tmp
           {{- end }}
-      {{- if .Values.podSecurityContext.readOnlyRootFilesystem }}
+      {{- if $.Values.podSecurityContext.readOnlyRootFilesystem }}
       volumes:
         - name: app-tmp
           emptyDir:
-            sizeLimit: {{ .Values.emptyDirSizeLimit | quote }}
+            sizeLimit: {{ $.Values.emptyDirSizeLimit | quote }}
       {{- end }}
       securityContext:
-        runAsNonRoot: {{ .Values.podSecurityContext.runAsNonRoot }}
-        runAsUser: {{ .Values.podSecurityContext.runAsUser }}
-        runAsGroup: {{ .Values.podSecurityContext.runAsGroup }}
-        fsGroup: {{ .Values.podSecurityContext.fsGroup }}
-        readOnlyRootFilesystem: {{ .Values.podSecurityContext.readOnlyRootFilesystem }}
+        runAsNonRoot: {{ $.Values.podSecurityContext.runAsNonRoot }}
+        runAsUser: {{ $.Values.podSecurityContext.runAsUser }}
+        runAsGroup: {{ $.Values.podSecurityContext.runAsGroup }}
+        fsGroup: {{ $.Values.podSecurityContext.fsGroup }}
+        readOnlyRootFilesystem: {{ $.Values.podSecurityContext.readOnlyRootFilesystem }}
         seccompProfile:
-          type: {{ .Values.podSecurityContext.seccompProfile.type }}
+          type: {{ $.Values.podSecurityContext.seccompProfile.type }}
+{{- end }}
+{{- end }}
