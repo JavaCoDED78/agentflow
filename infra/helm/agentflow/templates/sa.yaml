@@ -1,0 +1,12 @@
+{{- if .Values.serviceAccount.create }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "agentflow.serviceAccountName" . | quote }}
+  labels:
+    {{- include "agentflow.labels" . | nindent 4 }}
+# The app holds no Kubernetes API token; the SA token is never auto-mounted
+# (S15-12 tightens this further). Set to true only when a controller actually
+# needs the API.
+automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+{{- end }}
