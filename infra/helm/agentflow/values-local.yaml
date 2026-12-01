@@ -1,9 +1,14 @@
 # Local kind-cluster render fixture (values-local.yaml).
 #
 # Rendered by the acceptance gate (`helm lint` + `helm template`) and used by the local
-# kind cluster (scripts/kind-cluster.sh, S15-04) once the deployment work lands (S15-06+).
+# kind cluster (scripts/kind-cluster.sh, S15-04) for the three-role deployment (S15-06).
 # The ConfigMap carries non-secret config; the Secret carries only credentials — values
 # never carry a credential (S15-09 defines the external secret-manager topology).
+#
+# The roles are left at the defaults (each enabled, one replica) — a local demo is not a
+# scale-out test (worker scale-out is S15-16). Scaling one role independently is a
+# per-role `roles.<role>.replicaCount` override, e.g.
+#   --set roles.workflow-worker.replicaCount=3
 #
 # Create the referenced Secret out of band before applying:
 #

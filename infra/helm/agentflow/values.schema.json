@@ -2,15 +2,20 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/JavaCoDED78/agentflow/tree/main/infra/helm/agentflow/values.schema.json",
   "title": "AgentFlow Helm values",
-  "description": "Values for the AgentFlow API chart. Checked by helm lint; a typo fails the gate loudly. No setting anywhere in this file carries credential material — Secret references are names only.",
+  "description": "Values for the AgentFlow chart. Checked by helm lint; a typo fails the gate loudly. The chart renders the three role Deployments (api / workflow-worker / ingestion-worker) from one image. No setting anywhere in this file carries credential material — Secret references are names only.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["replicaCount", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "secretRefs", "probes"],
+  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "secretRefs", "probes"],
   "properties": {
-    "replicaCount": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 50
+    "roles": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["api", "workflow-worker", "ingestion-worker"],
+      "properties": {
+        "api": { "$ref": "#/$defs/role" },
+        "workflow-worker": { "$ref": "#/$defs/role" },
+        "ingestion-worker": { "$ref": "#/$defs/role" }
+      }
     },
     "image": {
       "type": "object",
@@ -162,23 +167,40 @@
     },
     "affinity": {
       "type": "object"
-    },
-    "resources": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "requests": {
-          "type": "object",
-          "additionalProperties": { "type": "string" }
-        },
-        "limits": {
-          "type": "object",
-          "additionalProperties": { "type": "string" }
-        }
-      }
     }
   },
   "$defs": {
+    "role": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "replicaCount"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "replicaCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 50
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1 }
+        },
+        "resources": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "requests": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            },
+            "limits": {
+              "type": "object",
+              "additionalProperties": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
     "probe": {
       "type": "object",
       "additionalProperties": false,

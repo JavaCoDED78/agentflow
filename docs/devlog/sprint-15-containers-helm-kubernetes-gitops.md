@@ -4,12 +4,114 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-06 — Split API, workflow and ingestion Deployments](#s15-06--split-api-workflow-and-ingestion-deployments)
 - [S15-05 — Helm chart for the API](#s15-05--helm-chart-for-the-api)
 - [S15-04 — kind local cluster setup](#s15-04--kind-local-cluster-setup)
 - [S15-03 — SIGTERM / graceful shutdown](#s15-03--sigterm--graceful-shutdown)
 - [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-06 — Split API, workflow and ingestion Deployments
+
+### What changed
+
+The chart now renders the three runtime roles from ONE image — three Deployments
+(`api` / `workflow-worker` / `ingestion-worker`), one shared ConfigMap, one shared
+Least-privilege ServiceAccount, and one ClusterIP Service for the API only.
+
+- **`values.yaml`** — the single top-level `replicaCount` is gone; it is split into
+  `roles.<role>.{enabled,replicaCount,env,resources}`. The three roles carry the app's
+  `@ConditionalOnProperty` flags as container env: the API role carries `{}` (no worker
+  flags, so it never starts a consumer); `workflow-worker` sets
+  `AGENTFLOW_WORKER_LOOP_ENABLED: "true"` + `AGENTFLOW_WORKER_RECOVERY_ENABLED: "true"`
+  (the step loop + lease recovery — the workflow-worker role); `ingestion-worker` sets
+  `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED: "true"` (the Kafka consumer of
+  `agentflow.document.ingestion-requested.v1` — the ingestion-worker role). `resources`
+  per role is deliberately absent — S15-07 fills it in; the schema declares the shape.
+- **`templates/deployment.yaml`** — one Deployment per enabled role (was a single API-only
+  Deployment). Role-scoped labels and selectors (`app.kubernetes.io/role`; selector =
+  name + instance + role), per-role `replicas` from `roles.<role>.replicaCount`, the role's
+  `env` rendered as container `env` entries, resources rendered per role when present,
+  and the shared pod/container security contexts, `envFrom` ConfigMap + secretRef, probes
+  and `/app/tmp` emptyDir mount unchanged. Deployment name is `<truncated fullname>-<role>`.
+- **`templates/service.yaml`** — rendered only when the api role is enabled; the
+  selector is role-scoped (`role: api`), so the Service never matches worker pods.
+- **`templates/configmap.yaml`, `templates/sa.yaml`, `templates/_helpers.tpl`** — unchanged;
+  the shared ConfigMap (`SPRING_PROFILES_ACTIVE=kubernetes`,
+  `AGENTFLOW_DEPLOYMENT_ENVIRONMENT=kubernetes`, + `AGENTFLOW_KEYCLOAK_ISSUER_URI` in the
+  local overlay) and the shared token-not-auto-mounted ServiceAccount serve all three
+  roles. Workers get no Service and no ingress.
+- **`values.schema.json`** — `replicaCount` removed; `roles` is required, with three fixed
+  role objects (`api` / `workflow-worker` / `ingestion-worker`), each
+  `{enabled (boolean, required), replicaCount (1–50, required), env (string map), resources}`;
+  `additionalProperties: false` everywhere — the old top-level `replicaCount` key and any
+  unknown role key fail `helm lint`.
+- **`values-local.yaml`** — header comment updated (roles at the defaults, the
+  independent-scaling escape hatch documented); the render fixture otherwise unchanged.
+- **`Chart.yaml`** — version `0.1.0` → `0.2.0` (the values surface changed); the
+  description now names all three roles.
+- **`infra/helm/README.md`** — rewritten: three-role scope, the per-role table (role → enabling
+  flag → consumes → exposes → replicas), the verify commands and the acceptance checks.
+- **`README.md`** (§4) — the Helm paragraph rewritten for three roles.
+
+### Why
+
+`S15-06` (P0): "Использовать один image с разными roles/profiles; исключить consumers из
+API pods; определить отдельные replicas/requests/limits. Результат: три workload
+definitions. Приёмка: API pods не consume worker topics, worker можно масштабировать
+отдельно." The roles are separated the way the app already implements them: one image,
+per-role `@ConditionalOnProperty` flags in the container env (the API carries none),
+per-role replicas (scale-out, S15-16), role-scoped labels/selectors and one shared
+least-privilege SA (S15-12 splits it per role), resource requests/limits left deliberately
+absent (S15-07 owns the fill), and one Service for the API only (S15-11 owns ingress).
+
+### Verification
+
+- `helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` — **PASS**
+  (exit 0, 1 chart linted, 0 failed; the default `values.yaml` renders the same chart too).
+- `helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` —
+  **PASS** (exit 0): 3 Deployments (`agentflow-agentflow-api`, `agentflow-agentflow-ingestion-worker`,
+  `agentflow-agentflow-workflow-worker`), 1 Service (API only, role-scoped selector),
+  1 ServiceAccount and 1 ConfigMap; the role=api Deployment renders **no** consumer env
+  keys; the workflow-worker renders `AGENTFLOW_WORKER_LOOP_ENABLED: "true"` +
+  `AGENTFLOW_WORKER_RECOVERY_ENABLED: "true"`; the ingestion-worker renders
+  `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED: "true"`.
+- Independent scaling — `helm template ... --set roles.workflow-worker.replicaCount=3
+  --set roles.ingestion-worker.replicaCount=2` renders exactly workflow-worker
+  `replicas: 3`, ingestion-worker `replicas: 2`, api `replicas: 1` (rendered and confirmed).
+- Disabled role — `--set roles.api.enabled=false` drops the api Deployment **and** the
+  Service (rendered and confirmed); `--set roles.workflow-worker.enabled=false` drops
+  just the worker Deployment (api + ingestion-worker remain, Service intact).
+- Schema gate — negative cases all fail `helm lint`: `roles.workflow-worker.replicaCount: 0`
+  ("Must be greater than or equal to 1"), `roles.rogue` ("Additional property rogue is not
+  allowed"), the retired top-level `replicaCount` ((root): "Additional property replicaCount
+  is not allowed"), and `roles.api.env.FOO=""` ("String length must be greater than or equal
+  to 1").
+- Credential scan — `helm template ... | grep -iE 'password|secret|token|credential'` hits
+  only the SA-token comment line, `automountServiceAccountToken: false` lines and the
+  `secretRef` **name** (`agentflow-local-secrets`) — no values, no keys, no hashes.
+- Default render (no overlay) — 3 Deployments, 1 Service, 1 SA, 1 ConfigMap, 0 secretRefs —
+  **PASS**.
+- `git diff --check` — clean.
+
+**Not run (honest).** `helm template` renders YAML; it does not `helm install` or roll out
+against the kind cluster — that is deliberately still staged (the live deploy, smoke run
+and scale-out are later tasks: S15-16 for the scale-out). The runtime guarantee that the
+API pods never consume worker topics is enforced by the app's own
+`@ConditionalOnProperty` gates (`WorkflowWorker` / `DocumentIndexingWorker` beans exist
+only when the flags are set — `apps/agentflow-app/AGENTS.md`); the chart proves the API
+role renders with zero consumer-enabling env. Helm cannot execute beans; this is stated
+honestly, not claimed as verified behavior.
+
+### Docs
+
+- `infra/helm/README.md` (rewritten — three-role scope, per-role table, verify commands,
+  acceptance checks and the honest non-goals).
+- `README.md` (§4 — the Helm paragraph rewritten for the three-role chart).
+- `CHANGELOG.md` (Unreleased / Added entry), this devlog section.
 
 ---
 
