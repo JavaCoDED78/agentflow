@@ -157,6 +157,36 @@ are a single-sample bound, not an SLO — the per-role budgets are starting enve
 (S15-07), re-tuned from real measurements in S15-16/S15-17. The image is built in the
 normal way (`docker build -f infra/docker/Dockerfile .`) unless `--image` is passed.
 
+## `smoke-probes.sh` (S15-08)
+
+The container probe-robustness test for the hardened runtime image — the
+startup/readiness/liveness gate for the `agentflow` image (`api` role). It proves the
+probes survive a short provider outage, not just that they render.
+
+```bash
+bash scripts/smoke-probes.sh                        # build + test
+bash scripts/smoke-probes.sh --image agentflow:s15-08   # reuse an image
+bash scripts/smoke-probes.sh --help
+```
+
+**What it proves.** The probe paths are read from the **rendered chart** (`helm template`),
+never restated in the script, so a values.yaml change cannot drift the probe away from the
+deployment. It boots the **API role** (default DB-less profile) with Redis enabled and healthy on
+the compose `agentflow` network — the redis service only, never the whole core profile — then
+stops Redis for a bounded outage window and asserts:
+
+- the startup/readiness/liveness paths stay `200` every sample (process-level, never provider-dependent),
+- the bare `/actuator/health` aggregate reports the outage (`503` — the operator's "something is down" signal),
+- the container stays up (never exits, never restarts) through every sample,
+- once Redis is back, the aggregate returns `200` again (recovery).
+
+**Not run (honest).** The probe paths come from the rendered chart, so the smoke proves the chart's
+probes — not the full three-role deployment (the workers need the messaging profile to exercise).
+The aggregate's `503` is a bounded single-sample bound, not an SLO; the outage window is short
+(~12 s) by design. The image is built in the normal way (`docker build -f infra/docker/Dockerfile .`)
+unless `--image` is passed. Redis is stopped and restarted in place — the script never deletes the
+compose volume or data, and always restarts Redis + tears down whatever it started on exit.
+
 ## `kind-cluster.sh` (S15-04)
 
 The local kind cluster setup/teardown gate. Creates (or reuses) the single-node,

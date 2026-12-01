@@ -100,9 +100,9 @@ agentflow:
 # Redis non-critical health group (S12-17, ADR-021). The 'redis' contributor (the
 # redisHealthIndicator bean) exists only when Redis is enabled (this profile), so it is safe to
 # reference it here. It is grouped under the non-critical 'cache' group and is deliberately NOT part
-# of readiness/liveness (the base profile keeps those empty of app indicators); it is reachable via
-# /health/redis as an operator observation, so a down Redis can never drop the pod or reroute
-# traffic.
+# of readiness/liveness (the probes are backed by the process-level availability state — see the
+# availability-probes block in application.yml); it is reachable via /health/redis as an operator
+# observation, so a down Redis can never drop the pod or reroute traffic.
 management:
   endpoint:
     health:

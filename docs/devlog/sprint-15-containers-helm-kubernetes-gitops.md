@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-08 — Process-level startup, readiness and liveness probes](#s15-08--process-level-startup-readiness-and-liveness-probes)
 - [S15-07 — Per-role resource budgets](#s15-07--per-role-resource-budgets)
 - [S15-06 — Split API, workflow and ingestion Deployments](#s15-06--split-api-workflow-and-ingestion-deployments)
 - [S15-05 — Helm chart for the API](#s15-05--helm-chart-for-the-api)
@@ -12,6 +13,55 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 - [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-08 — Process-level startup, readiness and liveness probes
+
+### What changed
+
+The orchestrator probes now separate three concerns the deployment actually needs — a slow boot, the ability to accept traffic, and a possibly-hung process — and never couple any of them to an external provider's reachability:
+
+- **`apps/agentflow-app/src/main/resources/application.yml`** — the availability-probes block (`management.endpoint.health.probes.enabled=true`, `add-additional-paths=false`): Boot's availability-probes auto-configuration wires the `liveness`/`readiness` groups to the process-level `livenessState`/`readinessState` indicators (no external-provider contributor). A transient provider outage can therefore never fail a probe. `add-additional-paths=false` keeps the `/actuator/health/{liveness,readiness}` paths the chart points at (no bare `/livez`/`/readyz` routes). A hand-rolled `health.group.<name>.include: []` was explicitly NOT used — Boot treats an empty include set as "all indicators" (`IncludeExcludeHealthContributorMembership`), so the probes would fail on a down provider. The comment spells this out.
+- **`infra/helm/agentflow/values.yaml`** — `probes.startup.httpGet.path` `/actuator/health` → `/actuator/health/liveness` (startup proves the app is up and listening — same process-level availability group as the liveness probe, never the aggregate); the probes block's comment documents the semantics and the operator-observation vs. pod-re-routing split.
+- **`infra/helm/agentflow/Chart.yaml`** — version `0.3.0` → `0.4.0` (the probes surface changed); the header comment records the S15-08 semantics.
+- **`apps/agentflow-app/src/main/resources/application-local.yml` / `application-kubernetes.yml`** — the comment on the non-critical `cache` group updated to state the S15-08 semantics explicitly (the group is a non-critical operator observation, never part of the probes).
+- **`apps/agentflow-app/src/test/java/com/example/agentflow/ProbeSemanticsTest.java`** (new) — three tests over a real HTTP server (`RANDOM_PORT`) with Redis enabled-but-unreachable (`127.0.0.1:63999`, never a live service): `/actuator/health/liveness` and `/actuator/health/readiness` stay `200` (process-level, never provider-dependent) while the bare `/actuator/health` aggregate throws a `503` (the operator's outage signal).
+- **`scripts/smoke-probes.sh`** (new) — the container-level probe-robustness gate:
+  - reads the probe paths from the **rendered chart** (`helm template`) — never restated in the script;
+  - asserts the startup path equals the liveness path (startup proves the app is up — never the aggregate);
+  - boots the **API role** (default DB-less profile) with Redis enabled and healthy on the compose `agentflow` network (redis service only, never the whole core profile);
+  - stops Redis for a bounded outage window (6 samples, 2 s cadence) and asserts — every sample: startup/readiness/liveness all `200`, the bare `/actuator/health` aggregate reports the outage (`503`), the container stays up (never exits, never restarts);
+  - once Redis is back, asserts the aggregate returns `200` again (recovery).
+- **`infra/helm/README.md`** — new "Probes (S15-08)" subsection (the semantics, the empty-include trap, the probe paths + the smoke script) + the verify section gains the smoke command; the intro's stale "probe tuning is S15-08" pending line is resolved (probes landed in this change).
+- **`README.md`** (§4) — the Helm paragraph gains the S15-08 probe contract (startup = liveness path, process-level, provider-independent) + the smoke command; the pending list no longer carries probe tuning.
+- **`scripts/README.md`** — `smoke-probes.sh` section (gates, the honest non-goals).
+- **`CHANGELOG.md`** — Unreleased/Added entry.
+
+### Why
+
+`S15-08` (P0): "настроить startup/readiness/liveness probes. Действия: различать медленный startup, способность принимать traffic и признак зависшего процесса; не делать liveness зависимым от временного отказа необязательного provider. Приёмка: краткий provider outage не вызывает массовый restart loop API pods." The probes exist so the orchestrator can tell three different things apart: a slow boot (startup keeps waiting), the ability to accept traffic (readiness tracks the same process-level health), and a wedged process (liveness) — and none of them may be coupled to a transient provider outage, which is exactly the failure mode that turns a cache/rate-limit hiccup into a mass pod restart.
+
+### Verification
+
+- `helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0; 1 chart linted, 0 failed).
+- `helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0).
+- `./gradlew :apps:agentflow-app:test --tests 'com.example.agentflow.ProbeSemanticsTest' --rerun-tasks` — **PASS**: `tests="3" failures="0" errors="0"` (fresh XML): `liveness_probe_stays_up_with_a_dead_redis`, `readiness_probe_stays_up_with_a_dead_redis`, `aggregate_health_reports_the_outage`.
+- `./gradlew :apps:agentflow-app:check --no-daemon` — **PASS** (exit 0, BUILD SUCCESSFUL — spotless + unit + architecture + OpenAPI); re-running `ProbeSemanticsTest` inside the gate confirms `tests="3" failures="0" errors="0"` with the final tree (including the formatter-applied javadoc), XML written at 20:06:22.
+- `bash scripts/smoke-probes.sh --image agentflow:s15-08` — **PASS**:
+  - probe paths read from the rendered chart: `startup=/actuator/health/liveness  readiness=/actuator/health/readiness  liveness=/actuator/health/liveness`;
+  - docker build of `agentflow:s15-08` — BUILD SUCCESSFUL (compileJava/bootJar re-executed, not cached);
+  - healthy with Redis up: startup/readiness/liveness/aggregate all `200`;
+  - outage (redis stopped in place): 6/6 samples — `startup=200 readiness=200 liveness=200 aggregate=503 container=up`;
+  - recovery (redis restarted): aggregate returns `200`;
+  - the compose `agentflow` network/redis container, and the test container, are torn down on exit (no orphans).
+- `git diff --check` — clean.
+
+**Not run (honest).** The smoke proves the chart's probes against a real API container under a real Redis outage — it is one held container, not a production workload, and the outage window is short (~12 s) by design; it is not a live `kubectl` rollout (the Helm install into the kind cluster is S15-16+). The unit test pins the semantics in-process (a real context against an unreachable Redis — a dead port, never a live service); the smoke test pins them over real HTTP against a real Redis; neither replaces a live cluster verification. The three-role deployment is not exercised by the smoke (it renders, and the workers need the messaging profile to exercise) — the API role is the probe-relevant one. The full `check` gate is **PASS** (see Verification) — the one thing not covered is a live `kubectl` rollout into the kind cluster (S15-16+).
+
+### Docs
+
+- `infra/helm/README.md` (the "Probes (S15-08)" subsection, the verify command, the resolved pending line), `README.md` (§4 — the probe contract + smoke command), `scripts/README.md` (`smoke-probes.sh` section), `application.yml`/`application-local.yml`/`application-kubernetes.yml` (the availability-probes block + the group-comment), `CHANGELOG.md` (this entry), this devlog section.
 
 ---
 
@@ -219,10 +269,11 @@ honestly, not claimed as verified behavior.
 The chart now exists — `infra/helm/agentflow/` renders the **API workload** from one
 image: a Deployment, a ClusterIP Service, a ConfigMap and a ServiceAccount, with probes
 against the actuator health groups. It is intentionally narrower than the full
-deployment: the worker roles (S15-06), resource budgets (S15-07), probe tuning
-(S15-08), the migration Job (S15-10), ingress (S15-11), least-privilege tightening
-(S15-12) and GitOps in `infra/argocd/` are separate tasks and are not described as
-done.
+deployment: the worker roles (S15-06), resource budgets (S15-07), the migration Job (S15-10),
+ingress (S15-11), least-privilege tightening (S15-12) and GitOps in `infra/argocd/` are separate
+tasks and are not described as done. The probe contract landed in S15-08 (see its section above):
+the startup/liveness probes hit the process-level availability group, readiness hits its own
+availability group, and neither is coupled to an external provider.
 
 - **`Chart.yaml`** — `apiVersion: v2`, the chart as an `application`, `version: 0.1.0`,
   `appVersion: "0.1.0"`. No `latest`, no floating tags.

@@ -91,10 +91,10 @@ public class RedisConnectionConfiguration {
    * the second, duplicate {@code redis} contributor it would otherwise register. The generated
    * contributor id is the bean name with the {@code HealthIndicator} suffix stripped, i.e. {@code
    * redis}, so it is exposed under {@code /health/redis} inside a non-critical health group (never
-   * part of the {@code readiness}/{@code liveness} probes — see application-local.yml), where an
-   * unavailable Redis can never drop a pod. Fail-open is not applied here — the indicator is only
-   * an operator observation, not a gate; the fail-open behaviour lives in the consumers that use
-   * Redis (the rate limiter, the cache).
+   * part of the {@code readiness}/{@code liveness} probes — those are backed by the process-level
+   * availability state, see application.yml), where an unavailable Redis can never drop a pod.
+   * Fail-open is not applied here — the indicator is only an operator observation, not a gate; the
+   * fail-open behaviour lives in the consumers that use Redis (the rate limiter, the cache).
    *
    * @param connectionFactory the opt-in connection factory created by this class
    * @return the indicator; {@code null}-safe only in that it is only created when the factory
