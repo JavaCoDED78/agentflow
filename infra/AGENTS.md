@@ -7,6 +7,7 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
 - `compose/` — local environment (Compose profiles: `core`, `messaging`, `identity`, `ai-local`, `observability`, `full`).
 - `docker/` — the application Dockerfile and auxiliary images.
 - `helm/` — chart and values (`local`, `staging`/`demo`).
+- `kind/` — local kind cluster manifests (`kind-config.yaml`: single control-plane node, digest-pinned node image). The cluster is created and deleted by `scripts/kind-cluster.sh` (`up` / `down`, S15-04) — never by hand.
 - `argocd/` — GitOps manifests (P1).
 - `observability/` — local observability stack as one `grafana/otel-lgtm` image (OTel Collector + Prometheus + Loki + Tempo + Grafana). The standalone Collector/Prometheus/Loki/Tempo split is the S13 production target; the lgtm rationale is in `observability/README.md`.
 
