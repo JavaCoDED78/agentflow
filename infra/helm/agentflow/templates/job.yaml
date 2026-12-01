@@ -1,0 +1,119 @@
+{{- if .Values.migrations.enabled }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ printf "%s-%s" (include "agentflow.fullname" $ | trunc 40 | trimSuffix "-") "migrations" | quote }}
+  labels:
+    {{- include "agentflow.labels" $ | nindent 4 }}
+    app.kubernetes.io/role: migrations
+  annotations:
+    # One controlled migration step per release — never per-replica, never in the app
+    # startup path. The hook runs before any Deployment is created or updated (early
+    # weight, so the rollout never overlaps a migration); the old Job is deleted before
+    # the new one is created, so upgrades never leave stale finished Jobs behind.
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  # A migration is a short-lived, bounded, one-shot job: bounded attempts, a bounded
+  # wall-clock budget, and a bounded retention window with its pod logs. A broken migration
+  # fails loudly fast (exit 1/2) and never hangs a release for ever.
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: {{ .Values.migrations.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "agentflow.name" $ | quote }}
+        app.kubernetes.io/instance: {{ $.Release.Name }}
+        app.kubernetes.io/role: migrations
+        helm.sh/chart: {{ include "agentflow.name" $ }}-{{ $.Chart.Version }}
+        app.kubernetes.io/version: {{ $.Chart.AppVersion }}
+        app.kubernetes.io/managed-by: {{ $.Release.Service }}
+        {{- with $.Values.podAnnotations }}
+        annotations:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
+    spec:
+      serviceAccountName: {{ include "agentflow.serviceAccountName" $ | quote }}
+      automountServiceAccountToken: {{ $.Values.serviceAccount.automountServiceAccountToken }}
+      {{- with $.Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $.Values.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      # One job, one shot. Never restart the pod — the migration result is in the logs
+      # and the Job state, not in a restarted container.
+      restartPolicy: Never
+      containers:
+        - name: agentflow-migrate
+          image: >-
+            {{- if $.Values.image.digest }}
+            {{ $.Values.image.repository }}@{{ $.Values.image.digest }}
+            {{- else }}
+            {{ $.Values.image.repository }}:{{ $.Values.image.tag }}
+            {{- end }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          {{- with $.Values.image.pullSecrets }}
+          imagePullSecrets:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          # Runs the in-repo FlywayMigrate entry point (the same Flyway line the app
+          # uses — one tool, one classpath). The image ENTRYPOINT is overridden here: the
+          # app's default entrypoint starts the HTTP service, which a migration must never do.
+          command:
+            - java
+            - -Djava.io.tmpdir=/app/tmp
+            - -XX:MaxRAMPercentage=50.0
+            - -cp
+            - /app/agentflow-app.jar
+            - -Dloader.main=com.example.agentflow.tooling.FlywayMigrate
+            - org.springframework.boot.loader.launch.PropertiesLauncher
+          envFrom:
+            {{- if $.Values.configMap.create }}
+            - configMapRef:
+                name: {{ $.Values.configMap.name | default (printf "%s-config" (include "agentflow.fullname" $)) | quote }}
+            {{- end }}
+            {{- with $.Values.migrations.secretRef }}
+            - secretRef:
+                name: {{ .name }}
+                optional: {{ .optional | default false }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: {{ $.Values.containerSecurityContext.allowPrivilegeEscalation }}
+            {{- with $.Values.containerSecurityContext.capabilities }}
+            capabilities:
+              {{- toYaml . | nindent 14 }}
+            {{- end }}
+          {{- with $.Values.migrations.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- if $.Values.podSecurityContext.readOnlyRootFilesystem }}
+          volumeMounts:
+            - name: app-tmp
+              mountPath: /app/tmp
+          {{- end }}
+      {{- if $.Values.podSecurityContext.readOnlyRootFilesystem }}
+      volumes:
+        - name: app-tmp
+          emptyDir:
+            sizeLimit: {{ $.Values.emptyDirSizeLimit | quote }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: {{ $.Values.podSecurityContext.runAsNonRoot }}
+        runAsUser: {{ $.Values.podSecurityContext.runAsUser }}
+        runAsGroup: {{ $.Values.podSecurityContext.runAsGroup }}
+        fsGroup: {{ $.Values.podSecurityContext.fsGroup }}
+        readOnlyRootFilesystem: {{ $.Values.podSecurityContext.readOnlyRootFilesystem }}
+        seccompProfile:
+          type: {{ $.Values.podSecurityContext.seccompProfile.type }}
+{{- end }}

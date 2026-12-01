@@ -5,7 +5,7 @@
   "description": "Values for the AgentFlow chart. Checked by helm lint; a typo fails the gate loudly. The chart renders the three role Deployments (api / workflow-worker / ingestion-worker) from one image. No setting anywhere in this file carries credential material — Secret references are names only.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "probes"],
+  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "probes", "migrations"],
   "properties": {
     "roles": {
       "type": "object",
@@ -155,9 +155,55 @@
     },
     "affinity": {
       "type": "object"
+    },
+    "migrations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "backoffLimit", "activeDeadlineSeconds", "ttlSecondsAfterFinished", "resources"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "secretRef": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "optional": { "type": "boolean" }
+          }
+        },
+        "backoffLimit": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "activeDeadlineSeconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+        "ttlSecondsAfterFinished": { "type": "integer", "minimum": 1 },
+        "resources": { "$ref": "#/$defs/resources" }
+      }
     }
   },
   "$defs": {
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cpu", "memory"],
+          "properties": {
+            "cpu": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(m|n|u)?$" },
+            "memory": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(n|u|m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei|ki|mi|gi|ti|pi|ei)$" }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["cpu", "memory"],
+          "properties": {
+            "cpu": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(m|n|u)?$" },
+            "memory": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(n|u|m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei|ki|mi|gi|ti|pi|ei)$" }
+          }
+        }
+      }
+    },
     "role": {
       "type": "object",
       "additionalProperties": false,
@@ -185,31 +231,7 @@
             }
           }
         },
-        "resources": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["requests", "limits"],
-          "properties": {
-            "requests": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["cpu", "memory"],
-              "properties": {
-                "cpu": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(m|n|u)?$" },
-                "memory": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(n|u|m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei|ki|mi|gi|ti|pi|ei)$" }
-              }
-            },
-            "limits": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["cpu", "memory"],
-              "properties": {
-                "cpu": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(m|n|u)?$" },
-                "memory": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?(n|u|m|k|M|G|T|P|E|Ki|Mi|Gi|Ti|Pi|Ei|ki|mi|gi|ti|pi|ei)$" }
-              }
-            }
-          }
-        }
+        "resources": { "$ref": "#/$defs/resources" }
       }
     },
     "probe": {

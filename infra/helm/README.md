@@ -2,14 +2,16 @@
 
 Helm charts for the deployment profiles, rendered from Git and kept reproducible.
 This directory holds one chart today: **`agentflow/`** — the three role Deployments
-(API / workflow-worker / ingestion-worker) from one image (`S15-05` + `S15-06`).
+(API / workflow-worker / ingestion-worker) and a controlled migration Job from one
+image (`S15-05` + `S15-06` + `S15-10`).
 
 ## Chart: `agentflow`
 
 Renders **three role workloads** from one image — one Deployment per enabled role
 (`api` / `workflow-worker` / `ingestion-worker`), one ClusterIP Service for the API only,
 one ConfigMap (non-secret config), one ServiceAccount (least-privilege, token not
-auto-mounted). The three roles carry the app's `@ConditionalOnProperty` flags as container
+auto-mounted), and one controlled migration Job (`pre-install,pre-upgrade` hook,
+S15-10). The three roles carry the app's `@ConditionalOnProperty` flags as container
 env; the API role carries **no** consumer flag, so it never starts a worker. Secrets are
 **never** in values, ConfigMap, Git or rendered artifacts: the chart renders per-role
 `envFrom: secretRef` entries by **name only**, pointing at a pre-created Secret (S15-09).
@@ -19,14 +21,14 @@ Chart.yaml          chart metadata (apiVersion v2)
 values.yaml         defaults — per-role flags/replicas/resources/secretRefs, no secrets
 values-local.yaml   local kind-cluster overlay (image tag local, one name-only secretRef per role)
 values.schema.json  JSON schema for the values — helm lint fails on any missing/extra/mistyped key
-templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, _helpers.tpl
+templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, job.yaml, _helpers.tpl
 ```
 
 The chart is **rendered, not deployed**, by the acceptance gate — `helm lint` and
 `helm template` against the local overlay, no cluster required. It is intentionally narrower
-than the full deployment: the migration Job is `S15-10`,
-external exposure is `S15-11` (ingress), per-role least-privilege tightening is `S15-12`,
-and GitOps in `infra/argocd/` comes after the deployment lands. Resource requests/limits are
+than the full deployment: external exposure is `S15-11` (ingress), per-role
+least-privilege tightening is `S15-12`, and GitOps in `infra/argocd/` comes after the
+deployment lands. Resource requests/limits are
 **S15-07** and probes are **S15-08** — both are filled in and enforced by the schema and
 the render gate. Do not describe this chart as "the deployment" — it is the base the
 deployment is built on.
@@ -103,6 +105,42 @@ Secrets live **outside** the chart, the values files, the ConfigMap and the repo
 
 The values files and the whole rendered manifest set are gated by `scripts/check-helm-secrets.sh`: no credential-like key, no credential-shaped value, no secret material in the default overlay, the local overlay, the packaged release artifact, `.env.example` or any tracked `.env` — only placeholders (`CHANGEME`, `<...>`, `${...}`) and the pinned `sha256` digest. The local fixture (`values-local.yaml`) renders the same one ref into every role — that is the point of the local overlay, not a production topology; a production profile would give each role its own Secret via its own ref.
 
+### Migration Job (S15-10)
+
+One **controlled** migration step per release — never a per-replica concern and never
+on application startup. `templates/job.yaml` renders a `batch/v1` Job (name
+`<release>-migrations`) carrying the same image, the same non-root pod contract and the
+same tmpfs mount as the Deployments; it `command:`-overrides the image entrypoint with the
+in-repo `com.example.agentflow.tooling.FlywayMigrate` entry point (`java -cp /app/agentflow-app.jar
+-Dloader.main=... org.springframework.boot.loader.launch.PropertiesLauncher`), which applies
+the forward-only migrations from `classpath:migrations` with the Flyway line the app itself
+uses. Migrations must never run concurrently: the Job is a Helm `pre-install,pre-upgrade`
+hook with `hook-weight: "-10"` (it runs before any Deployment is created or updated) and
+`hook-delete-policy: before-hook-creation` (the old Job is deleted before the new one is
+created, so upgrades never leave stale finished Jobs behind). The app itself never migrates
+(`spring.flyway.enabled=false`) and never ships migration init-containers.
+
+The Job is **bounded**: `backoffLimit` (failed-attempt budget), `activeDeadlineSeconds`
+(wall-clock budget — a broken migration fails loudly fast, never hangs a release), and
+`ttlSecondsAfterFinished` (retention window keeping the finished Job and its pod logs
+inspectable, then cleaned up). All three are schema-validated (backoffLimit 0–10,
+activeDeadlineSeconds 1–3600, ttlSecondsAfterFinished ≥ 1). A migration that fails — wrong
+credentials, unreachable database, checksum mismatch — exits `1` and the Job fails; a
+missing `FLYWAY_*` connection exits `2` with the exact missing-key message (both are
+visible in the pod log and the `kubectl get jobs` state).
+
+The Job gets no `secretRef` unless one is declared: `migrations.secretRef` (optional,
+`{name, optional}` — name-only, never a value) wires the Secret carrying the three
+`FLYWAY_*` variables (`FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` — the contract
+`FlywayMigrate` reads from the environment; the Gradle task passes the same three as `-D`
+flags). Leave the key absent and the Job renders with no `envFrom` secret — it then fails
+loudly at runtime with the exact missing-key message instead of booting against a missing
+database. The ConfigMap is wired as always (the same non-secret config as the roles).
+
+The local overlay (`values-local.yaml`) disables the Job (`migrations.enabled: false`) —
+the local demo has no database; the default chart renders it enabled, so the release
+artifact always carries the controlled migration step.
+
 ### Verify
 
 ```bash
@@ -118,6 +156,9 @@ bash scripts/check-helm-secrets.sh
 # builds the image, boots api + workflow-worker under the declared limits,
 # and asserts bounded memory, no OOM and a clean exit.
 bash scripts/smoke-resources.sh
+
+# The migration Job (S15-10) — rendered by the chart, read from the template:
+helm template agentflow infra/helm/agentflow | grep -A12 "kind: Job"
 
 # The container-level probe-robustness proof (S15-08):
 # builds the image, boots the api container with Redis enabled, stops Redis for a bounded
@@ -146,7 +187,8 @@ then needs, in the Secret (`agentflow-local-secrets` in the local overlay):
 |---|---|---|
 | `AGENTFLOW_KEYCLOAK_ISSUER_URI` | yes (no default) | Keycloak realm URL. Non-secret, so it lives in the ConfigMap (values-local.yaml), not in the Secret |
 | `AGENTFLOW_REDIS_PASSWORD` | yes (no default) | Redis auth; fail-closed when missing — lives in the Secret |
-| `spring.datasource.url` / `spring.datasource.username` / `spring.datasource.password` / `spring.datasource.driver-class-name` | no | the app boots and passes readiness without a database (skeleton); required once the migrations Job lands (S15-10) |
+| `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` | the migration Job | the three values the Job's `envFrom` (name-only, via `migrations.secretRef`) injects for the migration step; a missing one makes the Job fail loudly (exit 2) |
+| `spring.datasource.url` / `spring.datasource.username` / `spring.datasource.password` / `spring.datasource.driver-class-name` | no | the app boots and passes readiness without a database (skeleton); required once a real workload starts on this chart |
 | `AGENTFLOW_REDIS_HOST` / `AGENTFLOW_REDIS_PORT` | no | kubernetes defaults: `redis` / `6379` |
 | `AGENTFLOW_KAFKA_BOOTSTRAP` | no | kubernetes default: `kafka:9092` |
 
