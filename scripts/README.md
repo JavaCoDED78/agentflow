@@ -120,3 +120,31 @@ the `S07-13` contract — no infinite `RUNNING` state, no lost result — is pro
 by the `WorkflowWorkerCrashRecoveryIT` suite and the shutdown unit tests, not by
 this smoke test. Exits non-zero on any failure and removes every container it
 created either way.
+
+## `kind-cluster.sh` (S15-04)
+
+The local kind cluster setup/teardown gate. Creates (or reuses) the single-node,
+digest-pinned `agentflow-local` cluster — Kubernetes 1.37.0, `kindest/node:v1.37.0`
+— from `infra/kind/kind-config.yaml`, waits for the node to become `Ready`, and
+deletes it again:
+
+```bash
+bash scripts/kind-cluster.sh up       # create the cluster and wait for the node to be Ready
+bash scripts/kind-cluster.sh status   # print the cluster list and nodes
+bash scripts/kind-cluster.sh down     # delete the cluster (idempotent)
+```
+
+`up` is idempotent (existing cluster left untouched, exit 0), `down` is idempotent
+(missing cluster exit 0), `status` prints the cluster list and nodes without
+changing anything. The script fails loudly with a recovery note when a required
+tool is missing (`kind` v0.33.0 and `kubectl` must be on PATH, `docker` reachable)
+or the node does not become Ready. The kind node is a plain Docker container with
+no hard resource cap — the host must provide at least ~2 vCPU and ~4 GiB of free
+RAM (see `README.md` §4); the app pod budgets are `S15-07`. The cluster is local-
+only and carries **no ingress** — the API is published through ingress only when
+the deployment work lands (`S15-11`). No extra worker nodes — the API and workers
+deploy from the one application image (`S15-06`). `kind` is not bundled; install
+the pinned binary once (see `README.md`). If the cluster fails to come up with an
+unhealthy-kubelet error, Docker Desktop exposes cgroup v1 — the remedy is the
+`cgroup v2` WSL2 kernel command line in `README.md` §4. Requires a host where the
+Docker daemon reports `Cgroup Version: 2`.

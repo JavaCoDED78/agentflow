@@ -4,10 +4,94 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-04 — kind local cluster setup](#s15-04--kind-local-cluster-setup)
 - [S15-03 — SIGTERM / graceful shutdown](#s15-03--sigterm--graceful-shutdown)
 - [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-04 — kind local cluster setup
+
+### What changed
+
+The local Kubernetes environment is now reproducible from the repository — one command
+creates and waits for the cluster, one deletes it:
+
+- **[`infra/kind/kind-config.yaml`](../../infra/kind/kind-config.yaml)** (new) — a single-node
+  (one `control-plane`) kind cluster, `agentflow-local`, pinned to the exact node image kind
+  v0.33.0 pre-builds and defaults to (`kindest/node:v1.37.0`, Kubernetes 1.37.0, digest-pinned)
+  so the local cluster is reproducible and matches the Sprint 15 target. No extra worker nodes —
+  the API and the workers deploy from the one application image (S15-06). No ingress — the API
+  is published through ingress only when the deployment work lands (S15-11); the cluster is
+  local-only (kubectl / port-forward).
+- **[`scripts/kind-cluster.sh`](../../scripts/kind-cluster.sh)** (new) — the create/delete/status
+  gate: `up` verifies the prerequisites (docker daemon reachable, `kind` and `kubectl` on PATH),
+  creates the cluster via `kind create cluster --config infra/kind/kind-config.yaml`, waits with
+  `kubectl wait --for=condition=Ready node --all --timeout=300s` and prints the node list;
+  `down` deletes the cluster (idempotent); `status` prints the cluster list and nodes. `up` is
+  idempotent (an existing cluster is left untouched, exit 0, with the exact recreate command);
+  `down` is idempotent (a missing cluster exits 0). Failures are fatal with a recovery note
+  naming the next safe step. The script does not delete anything it did not create.
+- **README.md** — a new `### 4. Local Kubernetes cluster (kind)` section (commands, minimal
+  resources, ingress/no-ingress rationale, the cgroup v2 host prerequisite, one-time `kind`
+  install) plus a troubleshooting bullet for the unhealthy-kubelet failure. No cluster is
+  provisioned by this task beyond the one kind node; the data platform remains the Compose
+  `core` stack — this cluster is the local Kubernetes target, not a second stack.
+- **scripts/README.md** — a new `kind-cluster.sh (S15-04)` section.
+
+### Why
+
+`S15-04` (P0) — "автоматизировать kind/k3d cluster setup: выбрать один локальный Kubernetes tool;
+создать script up/down; описать минимальные CPU/RAM; настроить ingress только при необходимости.
+Приёмка: кластер создаётся и удаляется командами из README." kind was chosen over `k3d` and
+`minikube`: it is the smallest local Kubernetes option that runs on the existing Docker
+Desktop with no driver plumbing, and the one the Sprint 15 plan names first; the Helm charts
+(S15-05+) drive the same cluster shape (single node, kubectl-driven) and do not depend on the
+tool. The minimal-resources note is honest about what the kind node is: a plain Docker container
+with no hard cap — minimal host is ≥ 2 vCPU / ≥ 4 GiB free RAM / ≥ 10 GiB disk (plus a Compose
+stack alongside it, ≥ 4 vCPU / ≥ 8 GiB), and the application pod budgets remain S15-07's
+deliverable. No ingress is provisioned by this task — the cluster is local-only; publishing is
+S15-11.
+
+### Verification
+
+The acceptance criterion (cluster created and deleted by README commands) was verified against
+the host after fixing a real host prerequisite the task surfaced:
+
+- **Host fix.** Docker Desktop on this host exposed `Cgroup Version: 1` (`docker info`), and
+  the kind v1.37.0 node's kubelet refuses to start on cgroup v1 (Kubernetes ≥ 1.35 default —
+  root cause, confirmed via `journalctl -u kubelet` inside a `--retain` node). The documented
+  remedy was applied: `~/.wslconfig` (Windows `%USERPROFILE%\.wslconfig`) now carries
+  `[wsl2]` + `kernelCommandLine="cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1"`;
+  `wsl --shutdown` + Docker Desktop restart — afterwards `docker info` reports `Cgroup Version: 2`.
+- `bash scripts/kind-cluster.sh up` — **PASS**: cluster created from `infra/kind/kind-config.yaml`
+  (`kindest/node:v1.37.0`, Kubernetes v1.37.0), node `Ready` within 22 s, script exit 0, fresh
+  `kubectl get nodes` → `agentflow-local-control-plane Ready control-plane v1.37.0`.
+- Re-run of `up` — **idempotent**: existing cluster left untouched (exit 0 with the recreate hint).
+- `bash scripts/kind-cluster.sh status` — prints the cluster list and the Ready node.
+- `bash scripts/kind-cluster.sh down` — **PASS**: node deleted, no `agentflow*` / `kind*`
+  containers left (`docker ps -a` clean).
+- Fresh end-to-end run of `up` + `down` after the final script edit (the readiness wait was added
+  after the first run) — **PASS**; the final state is a deleted cluster (no containers).
+- `git diff --check` — clean.
+
+**Not run / follow-up (honest).** The `.wslconfig` fix affects the whole WSL2/Docker VM: it
+stops every container in the Docker VM and restarts WSL — any in-progress containers are lost.
+That is an explicit host change, applied by the user's explicit go-ahead. The final `kind`
+install (pinned v0.33.0, sha256-verified) is documented in the README but not committed to the
+repository — installing it is a one-time host step, intentionally not part of the build. The
+`up`/`down` acceptance is verified on the Linux/WSL2 host this session runs on; a macOS/Linux host
+is expected to work identically (same `kind` binary + `kubectl` + Docker) but was not verified
+here.
+
+### Docs
+
+- `README.md` (§4 Local Kubernetes cluster + troubleshooting bullet), `scripts/README.md`
+  (`kind-cluster.sh` section). No new ADR — the choice (kind over k3d/minikube) is recorded
+  here and in the task; no new module edge, no persistence, no schema/contract change, no
+  invariant change.
 
 ---
 
@@ -99,7 +183,7 @@ The container test is deliberately a **container-level probe**, not a worker-exe
 boots the image with an empty tenant list, so no run is claimed and no row is created; the
 run-level durability half of the S07-13 contract (no infinite `RUNNING` state, no lost result)
 is proven by `WorkflowWorkerCrashRecoveryIT` and the shutdown unit tests, not by this smoke
-test. `S15-04` (cluster setup) is next.
+test. `S15-04` (cluster setup) landed — see the section above.
 
 ---
 
@@ -179,7 +263,7 @@ The application now has a real OCI image, built from the repository as a reprodu
 
 ### Scope / follow-up
 
-Intentionally **out of scope** at the time: non-root runtime user + read-only root filesystem (S15-02, landed); SIGTERM/graceful shutdown (S15-03, landed — see the section above); the Helm chart and the Kubernetes work (S15-04 … S15-25), including the per-role Deployments (S15-06), probes (S15-08), Secret references (S15-09) and the migration Job (S15-10). The container-scan job's Trivy image scan activates in CI (not installed locally); CycloneDX SBOM remains out of scope. The first build's empty-layer catch is worth noting — the glob-vs-exact-path fix is the pattern to copy if the jar naming ever changes.
+Intentionally **out of scope** at the time: non-root runtime user + read-only root filesystem (S15-02, landed); SIGTERM/graceful shutdown (S15-03, landed — see the section above); the Helm chart and the Kubernetes work (S15-05 … S15-25 — the cluster setup itself landed in S15-04, see the section above), including the per-role Deployments (S15-06), probes (S15-08), Secret references (S15-09) and the migration Job (S15-10). The container-scan job's Trivy image scan activates in CI (not installed locally); CycloneDX SBOM remains out of scope. The first build's empty-layer catch is worth noting — the glob-vs-exact-path fix is the pattern to copy if the jar naming ever changes.
 
 ---
 

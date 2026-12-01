@@ -1,0 +1,18 @@
+# Local kind cluster for AgentFlow development (S15-04).
+#
+# One control-plane node, pinned to the exact node image kind v0.33.0 ships and
+# defaults to (Kubernetes 1.37.0, digest-pinned) so the local cluster is
+# reproducible and matches what CI/production will target. The local cluster is
+# a single-node demo environment — NOT a HA deployment.
+#
+# There is deliberately no ingress: local development connects to the cluster
+# via kubectl/port-forward, and the API (S15-05+) is exposed through ingress
+# only when the deployment work lands (S15-11). Likewise there are no extra
+# worker nodes — the API + workers are deployed from the single image in one
+# replica each (S15-06).
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: agentflow-local
+nodes:
+- role: control-plane
+  image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5

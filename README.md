@@ -121,6 +121,40 @@ profile for `DEBUG` logging:
 ./gradlew :apps:agentflow-app:bootRun --args='--spring.profiles.active=local'
 ```
 
+### 4. Local Kubernetes cluster (kind)
+
+[`kind`](https://kind.sigs.k8s.io/) (v0.33.0, pinned) is the local Kubernetes tool (`S15-04`) — the smallest option that runs on the existing Docker Desktop / Docker Engine, with no driver plumbing (`minikube` is the heavier alternative, `k3d` the other valid one). The cluster is a single control-plane node — Kubernetes 1.37.0, digest-pinned to `kindest/node:v1.37.0` — named `agentflow-local`, and is created and deleted entirely by the script; there are no imperative commands:
+
+```bash
+bash scripts/kind-cluster.sh up       # create the cluster and wait for the node to become Ready
+bash scripts/kind-cluster.sh status   # print the cluster list and nodes
+bash scripts/kind-cluster.sh down     # delete the cluster (idempotent)
+```
+
+`up` is idempotent: an existing cluster is left untouched and the command exits 0 (recreate it by running `down` first, then `up`). `down` is idempotent: a missing cluster exits 0. Either way the script does not delete anything it did not create.
+
+**Minimal resources.** The kind node is a plain Docker container with no hard resource cap — it takes host resources; the application pod budgets are `S15-07`. The local cluster is a demo environment, not HA. A single-node demo cluster needs at least **≥ 2 vCPU**, **≥ 4 GiB of free RAM** and **≥ 10 GiB of disk** on the host (the node image pull plus the demo workload); running the core Compose stack alongside it (PostgreSQL + Redis + Garage, ~1.5 GiB RAM, ~0.5 vCPU) wants **≥ 4 vCPU** and **≥ 8 GiB of free RAM**.
+
+**⚠️ Host prerequisite — cgroup v2.** kind's node image requires cgroup v2. If Docker Desktop reports `Cgroup Version: 1` (check `docker info | grep -i cgroup`), the kubelet refuses to start and cluster creation fails with an unhealthy-kubelet error. The documented remedy is a cgroup v2 WSL2 kernel command line — create `~/.wslconfig` (Windows: `%USERPROFILE%\.wslconfig`) with:
+
+```ini
+[wsl2]
+kernelCommandLine="cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1"
+```
+
+then run `wsl --shutdown` and start Docker Desktop again (`docker desktop start`). This stops every container in the Docker VM and restarts WSL — schedule it accordingly. After the change, `docker info` reports `Cgroup Version: 2`. (Same as `minikube`/`k3d` — any modern local kind node requires cgroup v2.)
+
+**No ingress.** None is provisioned by this task; the cluster is local-only (`kubectl` / port-forward). The API is published through ingress only when the deployment work lands (`S15-11`). There are no extra worker nodes — the API and the workers deploy from the one application image (`S15-06`).
+
+**One-time install of `kind`** — it is not bundled with the repository (the script fails loudly and points here if it is missing). On Windows (PowerShell):
+
+```powershell
+curl.exe -Lo kind.exe https://kind.sigs.k8s.io/dl/v0.33.0/kind-windows-amd64
+Move-Item .\kind.exe $env:USERPROFILE\bin\kind.exe
+```
+
+On macOS/Linux: `curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-<platform>-<arch>` (`chmod +x`, move into `$PATH`).
+
 ### Ports
 
 | Service | Port | Profile |
@@ -168,6 +202,10 @@ operational runbook in [`docs/runbooks/redis-outage.md`](docs/runbooks/redis-out
 - **The API fails to start** — it expects the base stack up and the required
   values in `.env`; start the `core` profile first and read the logs (structured
   JSON, secrets masked).
+- **`kind-cluster.sh up` fails with an unhealthy-kubelet error** — the Docker
+  daemon exposes cgroup v1 (`docker info | grep -i cgroup` → `Cgroup Version: 1`);
+  modern kind nodes require cgroup v2 — apply the remedy in §4. Local Kubernetes
+  cluster (kind). See also the same `.wslconfig` note for `minikube`/`k3d`.
 
 ## API
 
