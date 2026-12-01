@@ -68,10 +68,12 @@ jobs:
   container-scan:
     name: OCI image scan (trivy image)
     runs-on: ubuntu-latest
-    # The application image is not built yet (S15-01 creates the Dockerfile).
-    # This job stays dormant until one lands — the fs dependency scan above is
-    # the live blocking gate for now.
-    if: hashFiles('infra/docker/**/Dockerfile*') != ''
+    # The application image is built from the repository (context = repo root,
+    # Dockerfile = infra/docker/Dockerfile) — the same multi-stage build S15-01
+    # documents. The job always runs: the Dockerfile is committed (S15-01).
+    # Note: the dormant-until-Dockerfile guard used a job-level `if: hashFiles(...)`,
+    # which GitHub's expression parser rejects (hashFiles is only available in
+    # step-level if), so the guard is removed instead of moved.
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - name: Install trivy
@@ -81,7 +83,7 @@ jobs:
           tar -xzf trivy.tar.gz trivy
           chmod +x trivy
       - name: Build the OCI image
-        run: docker build -t agentflow:ci infra/docker
+        run: docker build -t agentflow:ci -f infra/docker/Dockerfile .
       - name: Scan the image
         run: ./trivy image --scanners vuln --no-progress --exit-code 0 --format json --output trivy-image.json agentflow:ci
       - name: Apply the waiver gate

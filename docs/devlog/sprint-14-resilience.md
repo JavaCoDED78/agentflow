@@ -352,7 +352,7 @@ A new blocking security gate: three CI jobs (`secret-scan`, `dependency-scan`, `
 
 **Local equivalent.** `scripts/security/run-local-scans.sh` (bash, repo-root relative) runs gitleaks over the full history (`--redact`), then Trivy fs over the lockfiles (`--exit-code 0`), then the waiver gate. Requires `trivy` and `gitleaks` in PATH or via `TRIVY_BIN` / `GITLEAKS_BIN`; `trivy-vulns.json` and `trivy-image.json` are git-ignored artifacts.
 
-**Container job (dormant).** `container-scan` is wired with `if: hashFiles('infra/docker/**/Dockerfile*') != ''` — no Dockerfile exists yet (S15-01), so the job stays skipped until one lands; it then builds the image and scans it with the same waiver gate. This is the honest state of "critical findings break CI" for the container side.
+**Container job (live since S15-01).** `container-scan` builds the image (context = repo root, `docker build -t agentflow:ci -f infra/docker/Dockerfile .`) and scans it with the same waiver gate — the image landed with S15-01 ([`infra/docker/Dockerfile`](../../infra/docker/Dockerfile), see the [sprint-15 devlog](sprint-15-containers-helm-kubernetes-gitops.md#s15-01--multi-stage-oci-build)). The S14-11 dormant-until-Dockerfile guard (`if: hashFiles(...)` on the job) was removed by S15-01: GitHub's expression parser does not accept `hashFiles` in a job-level `if` (it is step-level only), so the file could not be validated by GitHub at all. The Trivy image scan itself runs in CI (trivy is not installed locally).
 
 ### Why
 
@@ -364,11 +364,11 @@ A new blocking security gate: three CI jobs (`secret-scan`, `dependency-scan`, `
 - `scripts/security/check-waivers.py` — against the real Trivy fs report (33 findings: 13 CRITICAL + 20 HIGH): exit 1 with every finding listed (13 CRITICAL, 20 HIGH), waived-nothing. Pass-path cases verified against synthetic reports: both-waivers-active → exit 0 (PASS); one expired waiver → exit 1 (expired warning + the covered finding reported unwaived); malformed registry (missing fields) → exit 2; duplicate id → exit 2.
 - `bash scripts/security/run-local-scans.sh` (with `TRIVY_BIN` / `GITLEAKS_BIN` pointed at the pinned tools) — gitleaks clean → Trivy produces the report → the waiver gate exits 1 as it must today (the 33 unwaived findings block).
 - Workflow YAML parses (PyYAML 1.1 quirk: the top-level `on:` key reads as boolean `True` — a PyYAML 1.1 artifact; the keys/jobs/`if:` are correct and GitHub parses `on:` natively).
-- Workflow structure: `secret-scan` (fetch-depth 0, redacted), `dependency-scan` (locked install + fs report + waiver gate), `container-scan` (dormant until a Dockerfile exists).
+- Workflow structure: `secret-scan` (fetch-depth 0, redacted), `dependency-scan` (locked install + fs report + waiver gate), `container-scan` (live since S15-01 — always runs).
 
 ### Scope / follow-up
 
-The 33 current findings are **not fixed** — fixing is a dependency-bump PR (jackson-core/databind, tomcat-embed-core, tika-core / tika-parser-pdf-module, bcprov-jdk18on, lz4-java, snappy-java) with a re-lock and a re-run; accepting any finding via waiver needs human approval of the waiver itself. The container image scan activates with S15-01; CycloneDX SBOM is not in this task's scope. The one remaining gap in the gate: the fs scan covers the `gradle.lockfile` pins only, so OS-layer and OCI-image findings are covered by the container job once it is live, and the fs report is a point-in-time snapshot — a new finding after the last gate run is only visible in the next PR/push.
+The 33 current findings are **not fixed** — fixing is a dependency-bump PR (jackson-core/databind, tomcat-embed-core, tika-core / tika-parser-pdf-module, bcprov-jdk18on, lz4-java, snappy-java) with a re-lock and a re-run; accepting any finding via waiver needs human approval of the waiver itself. The container image scan is live (S15-01) — the workflow now builds the image and scans it with the same waiver gate; CycloneDX SBOM is not in this task's scope. The one remaining gap in the gate: the fs scan covers the `gradle.lockfile` pins only, so OS-layer and OCI-image findings are covered by the container job once it is live, and the fs report is a point-in-time snapshot — a new finding after the last gate run is only visible in the next PR/push.
 
 ---
 

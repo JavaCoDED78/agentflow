@@ -58,11 +58,13 @@ Two independent layers keep a key from leaving the process:
 ## Never in image build args
 
 A secret must not be passed with `docker build --build-arg SECRET=…` (it survives in the image layer
-and in `docker history`). The application image is **not yet built** — the Dockerfile is a later task
-(no `Dockerfile` exists in the repository yet), and the current manifests (`infra/compose`,
-`infra/helm`) inject secrets through runtime environment variables / Secrets only. When the image is
-added, the key must reach the container through a runtime env var or a secret mount, never through a
-build-time ARG.
+and in `docker history`). The application image (S15-01) is the multi-stage build at
+[`infra/docker/Dockerfile`](../../infra/docker/Dockerfile): the runtime stage carries only the
+executable jar, no build caches, no sources and no local environment files — the root `.dockerignore`
+keeps `.env*` (and every other secret-shaped path) out of the build context, and the build reads no
+secret at all. The current manifests (`infra/compose`, `infra/helm`) and the image itself inject
+secrets through runtime environment variables / Secrets only — the key must reach the container
+through a runtime env var or a secret mount, never through a build-time ARG.
 
 ## Canary guard
 
