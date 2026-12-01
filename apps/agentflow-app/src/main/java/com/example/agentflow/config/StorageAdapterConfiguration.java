@@ -57,10 +57,11 @@ public class StorageAdapterConfiguration {
 
   /**
    * Build the storage health indicator over the shared client (S07-06I). The indicator is a
-   * <em>non-critical</em> contributor — it is grouped under {@code storage} (see the profiles'
-   * {@code management.endpoint.health.group.storage.include}) and is deliberately excluded from the
-   * readiness/liveness probes: an unavailable Garage is an operator observation, never a pod
-   * re-routing signal.
+   * <em>non-critical</em> contributor — it is visible on the bare <code>/health</code> as an
+   * operator observation (and, when a profile groups it under its own health group, on that group),
+   * and is deliberately excluded from the readiness/liveness probes — those are backed by the
+   * process-level availability state (see application.yml) — so an unavailable Garage is never a
+   * pod re-routing signal.
    *
    * @param s3Client the shared singleton client
    * @param properties the validated {@code agentflow.storage.*} typed config

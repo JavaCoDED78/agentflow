@@ -159,6 +159,8 @@ On macOS/Linux: `curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-<platf
 
 Every role carries a **resource budget** (`resources.{requests,limits}`, `S15-07`) — the api and workflow-worker roles share one measured envelope (`250m / 512Mi` request, `1000m / 1Gi` limit; S14-14: heap ≤ 80 MB used, ~200 MB committed, CPU ≤ 8 %), while the ingestion-worker carries deliberate headroom (`250m / 768Mi` request, `1000m / 1.5Gi` limit) until Tika/PDFBox is measured. The schema makes `resources` required and validates the shape. The heap sizing is the image's contract, not the chart's: `infra/docker/Dockerfile` pins `-XX:MaxRAMPercentage=50.0`, so the JVM sizes its heap from the container's memory limit (never the host's) — a 1 Gi limit yields a 512 MiB heap max, the remaining headroom covering the JDK, Tomcat, off-heap buffers, threads and `/app/tmp`. These are starting envelopes, not SLOs — re-tune from a measured build (S15-16/S15-17).
 
+**Probes** (`S15-08`): startup, readiness and liveness are all **process-level** — the startup and liveness probes hit `/actuator/health/liveness`, readiness hits `/actuator/health/readiness`, and both are backed by the app's availability-probes auto-configuration (the process-level `livenessState`/`readinessState` indicators), never by an external provider. A transient provider outage therefore never fails a probe and never restarts an otherwise healthy pod; the bare `/actuator/health` aggregate and the non-critical `/actuator/health/cache` group are operator observations (they report DOWN while the probes stay UP). The app ships the probes explicitly (`management.endpoint.health.probes.enabled=true`, `add-additional-paths=false`) rather than via a hand-rolled `health.group.<name>.include: []` — Boot treats an empty include set as "all indicators", which would fail the probes on a down provider.
+
 ```bash
 helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
 helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
@@ -167,9 +169,15 @@ helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-loca
 # builds the image, boots the api + workflow-worker roles under their declared
 # limits and asserts bounded memory, no OOM and a clean exit.
 bash scripts/smoke-resources.sh
+
+# The container-level probe-robustness proof (S15-08):
+# builds the image, boots the api container with Redis enabled, stops Redis for a
+# bounded outage window, asserts the probes stay 200 while the aggregate reports
+# the outage (503), the container stays up, and the aggregate recovers to 200.
+bash scripts/smoke-probes.sh
 ```
 
-The chart renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) — probe tuning (S15-08), the migration Job (S15-10), ingress (S15-11), least-privilege tightening (S15-12), scale-out/autoscaling (S15-16) and GitOps are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table, the resource budgets and the render gate.
+The chart renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) — the migration Job (S15-10), ingress (S15-11), least-privilege tightening (S15-12), scale-out/autoscaling (S15-16) and GitOps are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table, the resource budgets, the probe contract and the render gate.
 
 ### Ports
 

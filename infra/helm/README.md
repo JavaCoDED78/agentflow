@@ -24,10 +24,11 @@ templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, _hel
 
 The chart is **rendered, not deployed**, by the acceptance gate — `helm lint` and
 `helm template` against the local overlay, no cluster required. It is intentionally narrower
-than the full deployment: probe tuning is `S15-08`, the migration Job is `S15-10`,
+than the full deployment: the migration Job is `S15-10`,
 external exposure is `S15-11` (ingress), per-role least-privilege tightening is `S15-12`,
 and GitOps in `infra/argocd/` comes after the deployment lands. Resource requests/limits are
-**S15-07** — they are filled in and enforced by the schema and the render gate. Do not describe this chart as "the deployment" — it is the base the
+**S15-07** and probes are **S15-08** — both are filled in and enforced by the schema and
+the render gate. Do not describe this chart as "the deployment" — it is the base the
 deployment is built on.
 
 ### The three roles
@@ -69,6 +70,33 @@ samples `docker stats` during a hold, and asserts no OOM, no restart loop and bo
 memory (≤ 90 % of the limit) plus a bounded clean exit. The ingestion-worker is verified
 at the render level only — it needs the messaging profile to exercise.
 
+### Probes (S15-08)
+
+Startup, readiness and liveness are all **process-level**: they hit
+`/actuator/health/liveness` (startup and liveness share that path),
+`/actuator/health/readiness` (readiness). The app backs those groups with the
+process-level `livenessState`/`readinessState` indicators (Spring Boot's availability-probes
+auto-configuration — see the availability-probes block in `application.yml`), deliberately
+**not** with any external provider (Redis, Garage, …): a transient provider outage must
+never fail a probe and restart an otherwise healthy pod. The bare `/actuator/health`
+aggregate and the non-critical `/actuator/health/cache` (in the local/kubernetes profiles,
+where the `redis` contributor is grouped) are operator observations, not pod re-routing
+signals — they report DOWN while the probes stay UP.
+
+A note on the app config: an explicit `health.group.<name>.include: []` would **not** give
+an empty group — Boot's `IncludeExcludeHealthContributorMembership` treats an empty include
+set as "all indicators", which would fail the startup/readiness/liveness probes on a
+down provider. The probes are therefore left to the availability-probes auto-configuration
+(`management.endpoint.health.probes.enabled=true`, `add-additional-paths=false` — no bare
+`/livez`/`/readyz` routes; the chart points at the `/actuator/health/<group>` paths).
+
+The container-level proof is `scripts/smoke-probes.sh` (below): it renders the chart
+(the probe paths are read from the rendered manifest, never restated), boots the API
+container with Redis enabled and healthy, stops Redis for a bounded outage window, asserts
+the startup/readiness/liveness paths stay 200 while the aggregate reports the outage
+(`503`), the container stays up (no exit, no restart), and that the aggregate returns
+`200` again once Redis is back.
+
 ### Verify
 
 ```bash
@@ -79,6 +107,12 @@ helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-loca
 # builds the image, boots api + workflow-worker under the declared limits,
 # and asserts bounded memory, no OOM and a clean exit.
 bash scripts/smoke-resources.sh
+
+# The container-level probe-robustness proof (S15-08):
+# builds the image, boots the api container with Redis enabled, stops Redis for a bounded
+# outage window, asserts the probes stay 200 while the aggregate reports the outage
+# (503), the container stays up, and the aggregate recovers to 200 once Redis is back.
+bash scripts/smoke-probes.sh
 ```
 
 `helm lint` enforces `values.schema.json`; `helm template` renders the manifests

@@ -138,13 +138,16 @@ configMap:
 # credentials. The per-role secret topology is S15-09's deliverable.
 secretRefs: []
 
-# Probes against the actuator health groups (S15-08 tunes these). Startup gives the app a
-# bounded window to boot inside the container; readiness/liveness check the groups the
-# kubernetes profile actually exposes. The health groups are permitAll (no token needed).
+# Probes against the actuator health groups (S15-08). Startup proves the app is up and
+# listening — it hits the same process-level availability group as the liveness probe, so a
+# slow boot (and a transient provider outage) never fails it. Readiness reports the same
+# process-level state; the aggregates (the bare /actuator/health and the non-critical
+# /actuator/health/cache) are operator observations, not pod re-routing signals. The health
+# groups are permitAll (no token needed).
 probes:
   startup:
     httpGet:
-      path: /actuator/health
+      path: /actuator/health/liveness
       port: http
     initialDelaySeconds: 10
     periodSeconds: 5
