@@ -8,9 +8,27 @@
 # Persistence, messaging and identity arrive in later sprints (S03+), so the
 # skeleton boots without a database.
 
+# Graceful shutdown (S15-03): the HTTP server stops accepting new requests at the network layer and
+# lets in-flight requests finish within the per-phase budget below. Explicit (it is the Boot 4.1
+# default) so the decision is recorded in the file, not left to a library default.
+server:
+  shutdown: graceful
+
 spring:
   application:
     name: agentflow-app
+  # Graceful shutdown (S15-03). On SIGTERM (container stop, deploy, restart) the worker poll-loop
+  # lifecycle (WorkerLifecycle / IngestionWorkerLifecycle — SmartLifecycle beans at the highest
+  # shutdown phase, started last and stopped first) stops claiming new work, lets the in-flight
+  # step drain within a bounded ceiling (agentflow.worker.shutdown.timeout-seconds, 30 s) and
+  # stops heartbeating (S07-13 / S10-13). The web server's graceful shutdown then lets in-flight
+  # requests finish (server.shutdown: graceful) within the same per-phase budget. The per-phase
+  # budget is deliberately the same 30 s the worker's bounded drain allows so the framework never
+  # cuts the drain short mid-step; when the budget is exhausted the loop thread is left running and
+  # the run-level lease expires, so the S07-09 stale-run recovery re-claims the run — a stopped
+  # worker never leaves a RUNNING state without recovery.
+  lifecycle:
+    timeout-per-shutdown-phase: 30s
   # Document-upload HTTP limits (S10-03). `max-file-size` and `max-request-size` are a hard ceiling
   # deliberately FAR ABOVE the application bound (agentflow.upload.max-bytes, 10 MiB) so that the
   # application-level DocumentUploadValidator — not the servlet multipart parser — is the authoritative

@@ -894,12 +894,12 @@ public class AgentFlowProperties {
 
     /**
      * Whether the worker poll loop (S07-13, the graceful-shutdown lifecycle) drives the {@link
-     * WorkflowWorker} in this process. {@code true} by default for the {@code workflow-worker}
-     * role; the {@code api} role and the skeleton leave it {@code false} so no loop runs without a
-     * live worker. Enabled explicitly, not "everywhere by default" (apps/agentflow-app AGENTS.md).
-     * Bound from {@code agentflow.worker.loop-enabled}.
+     * WorkflowWorker} in this process. {@code false} by default: the {@code api} role and the
+     * DB-less skeleton never start a loop without a live worker; the {@code workflow-worker} role
+     * enables it explicitly. Enabled explicitly, not "everywhere by default" (apps/agentflow-app
+     * AGENTS.md). Bound from {@code agentflow.worker.loop-enabled}.
      */
-    private boolean loopEnabled = true;
+    private boolean loopEnabled = false;
 
     /**
      * Whether the ingestion indexing worker (S10-13 — the Kafka consumer of {@code
@@ -959,7 +959,7 @@ public class AgentFlowProperties {
     }
 
     /**
-     * @param loopEnabled whether the worker poll loop runs in this process (default {@code true})
+     * @param loopEnabled whether the worker poll loop runs in this process (default {@code false})
      */
     public void setLoopEnabled(boolean loopEnabled) {
       this.loopEnabled = loopEnabled;

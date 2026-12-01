@@ -4,9 +4,102 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-03 — SIGTERM / graceful shutdown](#s15-03--sigterm--graceful-shutdown)
 - [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-03 — SIGTERM / graceful shutdown
+
+### What changed
+
+The runtime now shuts down deliberately on SIGTERM, and the container lifecycle test that
+proves it ships as a repo script:
+
+- **`application.yml`** — `server.shutdown: graceful` (the Boot 4.1 default, made explicit) and
+  `spring.lifecycle.timeout-per-shutdown-phase: 30s`, the same bounded budget the worker's
+  drain allows (`agentflow.worker.shutdown.timeout-seconds`), so the framework never cuts the
+  drain short mid-step. The web server stops accepting new requests at the network layer and
+  medically hands off in-flight requests within the per-phase budget; the worker poll-loop
+  lifecycle stops claiming new runs, lets the in-flight step drain and stops heartbeating.
+- **`WorkerLifecycle` / `IngestionWorkerLifecycle`** (S07-13 / S10-13) — both now implement
+  `SmartLifecycle` instead of plain `Lifecycle`. Spring's lifecycle processor only auto-starts
+  a bean that is a `SmartLifecycle` with `isAutoStartup() == true`; a plain `Lifecycle` bean is
+  never started by the framework, so the production poll loop was silently dead. This was a
+  defect in the S07-13 / S10-13 wiring, not only a missing config line.
+- **`WorkflowWorker`** — now a real `@Component`, gated identically to the lifecycle
+  (`agentflow.worker.loop-enabled=true` + `spring.datasource.url`), mirroring the ingestion
+  worker's gating. Before this change the worker was only ever constructed by tests, so the
+  lifecycle's fail-loud `IllegalStateException` was unreachable-but-fatal in production —
+  the workflow-worker role could never boot with a working loop, and no build or test could
+  see it because the loop was never started. The `MeterRegistry` constructor parameter now
+  carries `@Autowired(required = false)` (the same shape as the `Clock` one) so the
+  production wiring tolerates a missing registry.
+- **`AgentFlowProperties`** — `loop-enabled` default flips `true` → `false`: the api role and
+  the DB-less skeleton never start a loop; the `workflow-worker` role opts in explicitly
+  (matching `ingestion-loop-enabled`, which was already `false`).
+- **`scripts/smoke-shutdown.sh`** (new) — builds the image, boots the API role (default profile,
+  DB-less) and the workflow-worker role against the compose `core` stack, sends SIGTERM
+  (`docker stop`) and asserts a bounded clean exit (bounded elapsed time, exit code 0 or 143)
+  plus the graceful-shutdown log path and the worker-drain log line, then removes every
+  container it created.
+
+### Why
+
+`S15-03` (P0) — "настроить shutdown timeout; передать SIGTERM API/worker; убедиться, что новые
+jobs не claim'ятся и текущие шаги безопасно сохраняются/отпускаются. Результат: container
+lifecycle test. Приёмка: stop не теряет результат и не оставляет бесконечно RUNNING state."
+
+The pre-existing lifecycle design (S07-13, S10-13) implemented the contract in code but was
+inert in production: the beans implemented a plain `Lifecycle` (never auto-started by Spring)
+and the worker class was never a bean at all — so `WorkerLifecycle`'s constructor would have
+thrown in the only configuration where it is enabled. The change fixes the wiring to what the
+design already intended; the bounded drain and the lease-expiry-recovery story come from the
+existing S07-13 design and are unchanged.
+
+The per-phase budget is deliberately the same 30 s the worker's bounded drain allows: on
+shutdown the worker lifecycle (highest shutdown phase — `SmartLifecycle` default, started last
+and stopped first) stops claiming new runs and drains the in-flight step within 30 s; the web
+server's graceful shutdown then lets in-flight requests finish within the same 30 s budget.
+When the budget is exhausted the loop thread is left running and the run-level lease expires —
+the S07-09 stale-run recovery re-claims the run, so termination never leaves a `RUNNING` run
+without recovery.
+
+### Verification
+
+- `docker build -t agentflow:s15-03 -f infra/docker/Dockerfile .` — **BUILD SUCCESSFUL**
+  (the jar built from this tree).
+- `bash scripts/smoke-shutdown.sh` — **LIFECYCLE TEST: PASS** (both roles, real containers):
+  - **API role** (default profile, DB-less): healthy, `docker stop` → stopped after 1 s,
+    exit code **143**, `Graceful shutdown complete` in the logs.
+  - **workflow-worker role** (local profile, compose `core` stack, `AGENTFLOW_WORKER_LOOP_ENABLED=true`):
+    healthy, **worker poll loop started** (tenant list logged), `docker stop` → stopped after 3 s,
+    exit code **143**, `workflow worker poll loop drained and stopped` + `Graceful shutdown complete`
+    in the logs.
+  - Both containers removed; the compose core stack was already running and left untouched.
+- `./gradlew :apps:agentflow-app:check --no-daemon` — **BUILD SUCCESSFUL** (spotless + unit +
+  architecture + OpenAPI contract, exit 0 without a pipe).
+- `*WorkerLifecycleTest` — 3/3 green (fresh XML `tests="3" failures="0" errors="0"`);
+  `*WorkflowWorkerTest` — 18/18 green (fresh XML `tests="18" failures="0" errors="0"`).
+- `git diff --check` — clean.
+
+### Docs
+
+- `README.md` (container lifecycle test pointer), `scripts/README.md` (`smoke-shutdown.sh` section).
+- `docs/architecture/durable-execution.md` (the `loop-enabled` default row).
+- This entry and the S15-02 / S15-01 scope notes. No new ADR — the change reuses the S07-13 /
+  S10-13 lifecycle design (the `SmartLifecycle` shape) and the Boot graceful-shutdown mechanics;
+  no new module edge, no persistence, no schema/contract change, no invariant change.
+
+### Scope / follow-up
+
+The container test is deliberately a **container-level probe**, not a worker-execution one: it
+boots the image with an empty tenant list, so no run is claimed and no row is created; the
+run-level durability half of the S07-13 contract (no infinite `RUNNING` state, no lost result)
+is proven by `WorkflowWorkerCrashRecoveryIT` and the shutdown unit tests, not by this smoke
+test. `S15-04` (cluster setup) is next.
 
 ---
 
@@ -46,7 +139,7 @@ No application code, contract, or dependency changed — this is image hardening
 
 ### Scope / follow-up
 
-Intentionally **out of scope**: SIGTERM / graceful shutdown (`S15-03`); the Kubernetes read-only rootfs + emptyDir mount is documented in the Dockerfile header and the docs above, but the Helm chart itself lands in `S15-05` — the wiring (`readOnlyRootFilesystem: true` + emptyDir at `/app/tmp`) belongs to that task. The Trivy image scan itself (and its Trivy findings) runs in CI — not locally (trivy is not installed on this host).
+Intentionally **out of scope** at the time: SIGTERM / graceful shutdown (`S15-03`, landed — see the section above); the Kubernetes read-only rootfs + emptyDir mount is documented in the Dockerfile header and the docs above, but the Helm chart itself lands in `S15-05` — the wiring (`readOnlyRootFilesystem: true` + emptyDir at `/app/tmp`) belongs to that task. The Trivy image scan itself (and its Trivy findings) runs in CI — not locally (trivy is not installed on this host).
 
 ---
 
@@ -86,7 +179,7 @@ The application now has a real OCI image, built from the repository as a reprodu
 
 ### Scope / follow-up
 
-Intentionally **out of scope**: non-root runtime user + read-only root filesystem (S15-02) — the current entrypoint runs as root by design until that task; SIGTERM/graceful shutdown (S15-03); the Helm chart and the Kubernetes work (S15-04 … S15-25), including the per-role Deployments (S15-06), probes (S15-08), Secret references (S15-09) and the migration Job (S15-10). The container-scan job's Trivy image scan activates in CI (not installed locally); CycloneDX SBOM remains out of scope. The first build's empty-layer catch is worth noting — the glob-vs-exact-path fix is the pattern to copy if the jar naming ever changes.
+Intentionally **out of scope** at the time: non-root runtime user + read-only root filesystem (S15-02, landed); SIGTERM/graceful shutdown (S15-03, landed — see the section above); the Helm chart and the Kubernetes work (S15-04 … S15-25), including the per-role Deployments (S15-06), probes (S15-08), Secret references (S15-09) and the migration Job (S15-10). The container-scan job's Trivy image scan activates in CI (not installed locally); CycloneDX SBOM remains out of scope. The first build's empty-layer catch is worth noting — the glob-vs-exact-path fix is the pattern to copy if the jar naming ever changes.
 
 ---
 

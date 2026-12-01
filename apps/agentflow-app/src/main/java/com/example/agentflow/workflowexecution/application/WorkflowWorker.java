@@ -43,6 +43,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
 
 /**
@@ -61,9 +63,18 @@ import org.springframework.web.server.ResponseStatusException;
  * run while this worker's poll transaction still locks the row (the gap-b fix). {@link #pollOnce}
  * is therefore not itself {@code @Transactional}.
  *
+ * <p><b>Production wiring:</b> the bean is created only in the {@code workflow-worker} role ({@code
+ * agentflow.worker.loop-enabled=true} with a database configured), mirroring the ingestion worker's
+ * gating. The {@code api} role and the DB-less skeleton never create a worker — the {@code
+ * WorkerLifecycle} that drives the loop is gated identically and fails loudly if the two ever drift
+ * apart.
+ *
  * @see RunStateMachineService
  * @see RunHeartbeatService
  */
+@Component
+@ConditionalOnProperty(prefix = "agentflow.worker", name = "loop-enabled", havingValue = "true")
+@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
 public class WorkflowWorker implements DisposableBean {
 
   /** The output-schema version carried on every step checkpoint this worker persists (S07-07). */
@@ -253,7 +264,7 @@ public class WorkflowWorker implements DisposableBean {
       List<StepHandler> handlers,
       AgentFlowProperties properties,
       @Autowired(required = false) Clock clock,
-      MeterRegistry meterRegistry) {
+      @Autowired(required = false) MeterRegistry meterRegistry) {
     this.runRepository = runRepository;
     this.stepRepository = stepRepository;
     this.versionService = versionService;
