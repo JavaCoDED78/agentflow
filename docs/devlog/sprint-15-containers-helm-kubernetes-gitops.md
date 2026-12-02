@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-16 — Scale-out workflow-worker replicas on the live kind cluster (P0)](#s15-16--scale-out-workflow-worker-replicas-on-the-live-kind-cluster-p0)
 - [S15-15 — Verify rollout/rollback (P0)](#s15-15--verify-rolloutrollback-p0)
 - [S15-14 — Argo CD GitOps: least-privilege project, pinned Application, sync-safety contract](#s15-14--argo-cd-gitops-least-privilege-project-pinned-application-sync-safety-contract)
 - [S15-13 — NetworkPolicies: one per workload, fail-closed deny-all ingress, bounded namespace+port egress](#s15-13--networkpolicies-one-per-workload-fail-closed-deny-all-ingress-bounded-namespaceport-egress)
@@ -820,6 +821,63 @@ The S15-01 image scan (and the dependency scan) blocked its first gate run on 24
 
 - `docs/adr/ADR-027-dependency-cve-fixes.md` (new) + `docs/adr/README.md` register row.
 - `docs/security/scan-policy.md` (current state: gate passes, registry empty), `docs/architecture/dependency-management.md` (verified matrix + CVE-fix section), `docs/devlog/sprint-14-resilience.md` (S14-11 follow-up section), `CHANGELOG.md`, this entry.
+
+---
+
+## S15-16 — Scale-out workflow-worker replicas on the live kind cluster (P0)
+
+### What changed
+
+No chart, image or app change was needed — the per-role `roles.<role>.replicaCount` override landed with S15-06 and its render gates are unchanged by the scale-out. This section is the live **scale-out test report**: two workflow-worker replicas on the local kind cluster (`agentflow-local`, S15-04), a replica restart mid-flight, the fencing / inbox / uniqueness proofs from the concurrency suite, and an explicit honest account of what the local demo environment cannot show.
+
+### Environment
+
+- kind cluster `agentflow-local` (1 control-plane node, kindest/node v1.37.0, digest-pinned — S15-04), Helm 4.3.2 (the Argo CD 3.6.x render line, S15-14), chart 0.9.0.
+- namespace `agentflow-local`, release `agentflow` — baseline at S15-15's final deployed state (revision 4, image tag `local-2`).
+- the built image (714 MB, non-root, read-only rootfs, S15-01) — the S15-15 build.
+
+### Scale-out evidence (revision 5)
+
+- `helm upgrade agentflow infra/helm/agentflow -n agentflow-local -f infra/helm/agentflow/values-local.yaml --set roles.workflow-worker.replicaCount=2` → **revision 5, deployed**. Honest note: the `-f values-local.yaml` re-applied the local overlay, so the image tag moved from `local-2` (the S15-15 rollback state) back to `local` — every Deployment re-rolled (api/ingestion pods re-created in the new render); all pods came up healthy.
+- `kubectl get deploy -n agentflow-local` → `agentflow-agentflow-workflow-worker 2/2` (`…-65t7b` + `…-9zt9m`), `agentflow-agentflow-api 1/1`, `agentflow-agentflow-ingestion-worker 1/1`; `kubectl rollout status deploy/agentflow-agentflow-workflow-worker` → **successfully rolled out**.
+- API during the 2-replica state (kubectl port-forward → `/actuator/health/readiness` → **200**, `/actuator/health/liveness` → **200**, `/api/v1/workflows` → **401**, unauthenticated).
+- Both workflow-worker pods Ready (1/1) — the kubelet readiness probe passed on each.
+
+### Replica restart mid-flight (revision 5)
+
+- Deleted the replica `agentflow-agentflow-workflow-worker-6c74f85b66-9zt9m` mid-flight → the survivor `…-65t7b` stayed **Ready 1/1** throughout, Kubernetes re-created a replacement (`…-8vngd`) → both replicas Ready again, Deployment back to **2/2**.
+- Honest limitation: the local demo overlay carries **no broker and no database by design** (S15-15 — the app boots without `spring.datasource.url`, so no `WorkflowWorker` bean exists; the workers serve probes, they never claim or consume runs). The restart was verified at the pod/readiness level. The actual Kafka consumer-group rebalance cannot be observed in this cluster without a broker, and is deliberately out of scope for the local demo (Kafka delivery is the S15-18 / S15-22 live-deployment evidence). The run-level restart semantics — worker crash, lease re-claim, fenced late write — are proven by the Testcontainers suite below.
+
+### Fencing / inbox / uniqueness evidence (fresh `--rerun-tasks`, JUnit XML)
+
+- `./gradlew :apps:agentflow-app:integrationTest --tests '*WorkflowWorkerConcurrencyIT' --tests '*WorkflowWorkerCrashRecoveryIT' --rerun-tasks` — **BUILD SUCCESSFUL**; XML: `WorkflowWorkerConcurrencyIT` **tests=2 failures=0** (a stale owner's late write is refused by the `lease_epoch` fence after another worker re-claims the run; two workers racing one QUEUED run → exactly one owner, exactly one SUCCEEDED), `WorkflowWorkerCrashRecoveryIT` **tests=1 failures=0** (a RUNNING run survives its worker's crash and is reclaimed within the lease-expiry SLA).
+- `./gradlew :apps:agentflow-app:integrationTest --tests '*InboxDedupConcurrencyIT' --rerun-tasks` — **BUILD SUCCESSFUL**; XML: **tests=1 failures=0** — 4 concurrent deliveries of the same `(consumer_name, event_id)` pair → exactly one claim proceeds; the rest are rejected by the composite PK and run no business change (the inbox's duplicate-delivery proof at scale-out).
+
+### Acceptance (S15-16)
+
+| Criterion | Result |
+|---|---|
+| At least 2 workflow-worker replicas live | PASS — 2 pods Ready, Deployment 2/2 (revision 5) |
+| Load runs | PARTIAL — not possible in the demo cluster (no broker / database by design); the run-level concurrency is proven in the Testcontainers suite above |
+| Restart one replica during consume/rebalance | PARTIAL — pod deletion + survivor Ready + replacement Ready verified; the live consumer-group rebalance cannot be observed without a broker |
+| Fencing | PASS — `WorkflowWorkerConcurrencyIT` (stale owner's late write refused; epoch fenced) |
+| Inbox | PASS — `InboxDedupConcurrencyIT` (duplicate delivery → exactly one business change) |
+| Business-result uniqueness (one step never stored as two independent successful results) | PASS — `WorkflowWorkerConcurrencyIT` Scenario 2 (two racing workers → one owner, one SUCCEEDED) + `WorkflowWorkerCrashRecoveryIT` (crash → re-claim, one owner) |
+
+### Restore (revision 7)
+
+After the evidence was captured, the cluster was restored to the S15-15 final state: `helm rollback agentflow 4 -n agentflow-local` → **revision 7, deployed**; all Deployments 1/1 (`agentflow-agentflow-api`, `agentflow-agentflow-workflow-worker`, `agentflow-agentflow-ingestion-worker`). The intervening revisions 5/6 (scale-out, restore to 1) remain visible in `helm history` and are deliberately not deleted.
+
+### Not run (honest)
+
+- No live Kafka consume / consumer-group rebalance: the local demo overlay carries no broker (by design — no `spring.datasource.url`, producer disabled, no migration Job), so the live observation is pod/readiness level only. The run-level fencing/inbox/uniqueness evidence is the Testcontainers suite above.
+- No live run-load: there is no database in the demo cluster; the workers boot and serve probes but never claim runs. A real scale-out-under-load requires a broker/database-backed cluster, which is the S15-18 / S15-22 live-deployment evidence.
+- No resource-envelope re-tune (the budgets stay as rendered — starting envelopes, not SLOs; S15-17 owns the re-tune from a measured build). No autoscaling (a separate, un-scoped task).
+- No `./gradlew check` — no source, chart, config or gate change was made; the live helm/kubectl procedure, the fresh integration tests and `git diff --check` are the relevant checks for a verification-only change.
+
+### Docs
+
+- `docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md` (this section + Contents), `CHANGELOG.md` (Unreleased/Added entry), `README.md` (S15-16 landed; re-tune pending S15-17), `infra/helm/README.md` (scale-out landed; re-tune pending S15-17), `infra/helm/agentflow/values-local.yaml` (S15-16 landed comment).
 
 ---
 

@@ -54,8 +54,7 @@ deployment is built on.
 One image, one shared ConfigMap, one least-privilege ServiceAccount per role (S15-12) and one NetworkPolicy per workload (S15-13). Workers are
 never exposed — no Service, no ingress (S15-11). The chart renders exactly one externally addressable surface — the API's Ingress (see "External exposure (S15-11)" below). Scaling one role independently is a
 per-role `roles.<role>.replicaCount` override (`--set roles.workflow-worker.replicaCount=3`).
-The chart renders each role at the default scale today (scale-out and autoscaling are
-later tasks, S15-16).
+The chart renders each role at the default scale today (one replica each). The workflow-worker scale-out has been verified live on the kind cluster (S15-16 — 2 replicas, restart tolerance, the fencing/inbox/uniqueness suite); autoscaling remains the separate, un-landed task.
 
 ### Resource budgets (S15-07)
 
@@ -68,7 +67,7 @@ limit — the `MaxRAMPercentage=50.0` pin (below) leaves the heap at 50 % of the
 The `ingestion-worker` role carries headroom rather than an invented-small number: Tika/PDFBox
 and the embedding path are not measured yet, so it declares `250m / 768Mi` request and
 `1000m / 1.5Gi` limit until the first build against this chart is measured. These are
-starting envelopes, not SLOs — S15-16/S15-17 will re-tune them from real measurements.
+starting envelopes, not SLOs — S15-17 will re-tune them from real measurements.
 
 Heap sizing is the image's contract, not the chart's: `infra/docker/Dockerfile` pins
 `-XX:MaxRAMPercentage=50.0`, so the JVM sizes its heap from the container's memory limit
