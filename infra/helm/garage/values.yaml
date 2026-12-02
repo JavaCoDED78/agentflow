@@ -1,0 +1,138 @@
+# AgentFlow demo-cluster Garage — default values.
+#
+# One internal, single-node S3-compatible object store (S15-22). The rendered
+# Secret reference is name-only — the RPC secret and the demo default-bucket
+# bootstrap credentials live in a pre-created Secret (never in values, ConfigMap,
+# Git or the manifests). Two volumeClaimTemplates (meta, data) carry Garage's
+# on-disk stores — a pod restart must not lose data. The S3 API (3900) is exposed
+# on one ClusterIP; the admin API is NOT bound by the rendered garage.toml (no
+# [admin] section), so no admin endpoint exists by construction.
+
+image:
+  repository: dxflrs/garage
+  # Tag pinned to the same release the Compose core profile runs; the digest is
+  # pinned to the registry digest of that tag for reproducible renders (when the
+  # digest is set, the tag is ignored — the same convention as the Redis chart).
+  tag: v2.4.1
+  digest: sha256:9c96caa2612d3411acc5b0e6701fb238dbfba33e533a6d7d3d811a4b12d0d020
+  pullPolicy: IfNotPresent
+
+# The app chart's identity — the NetworkPolicy ingress rule matches the pods
+# the APP chart renders (appName=agentflow, appReleaseName=agentflow), never this
+# chart's own release. A profile that re-names the app release sets appReleaseName
+# accordingly.
+appName: agentflow
+appReleaseName: agentflow
+
+# Single replica — a single-node Garage (replication_factor = 1). A second replica
+# would need a real multi-node layout, a real HA design and explicit ownership —
+# NOT this chart (see Chart.yaml honest limitation).
+replicas: 1
+
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+
+# The rendered garage.toml (non-secret) — Garage's config file, mounted read-only
+# at /etc/garage.toml. Paths match the Compose core profile's mount contract.
+# Deliberately no [admin] section: the admin API is not bound, so the admin
+# endpoint does not exist and is not reachable by construction (S15-22).
+garage:
+  metadataDir: /var/lib/garage/meta
+  dataDir: /var/lib/garage/data
+  dbEngine: sqlite
+  replicationFactor: 1
+  rpcBindAddr: "[::]:3901"
+  s3Region: garage
+  s3Port: 3900
+  # The S3 API binds on all interfaces; the Service targets the container port.
+  s3BindAddr: "[::]:3900"
+  # Optional virtual-host root domain for S3 requests (the app uses path-style
+  # addressing — this is inert for the app — but kept to match the Compose profile's
+  # contract). Non-secret, never a public host.
+  rootDomain: .s3.garage.localhost
+  # Optional auto-bootstrap the Compose core profile performs: a default access key
+  # and a default bucket, created from the environment at boot. KEPT as a flag
+  # (default true) so the local demo cluster boots with a working bucket and
+  # credential from first start — the same contract as Compose. The bucket name is
+  # non-secret (values); the bootstrap access key/secret are credentials and live in
+  # the pre-created Secret, never here. Runtime-credential provisioning with a
+  # separate, least-privilege key belongs to S15-23; this bootstrap is the demo
+  # contract, never a production path.
+  defaultBucket: true
+  defaultBucketName: agentflow
+
+# PVCs — Garage metadata + data stores. Local demo envelopes, never SLOs.
+# WaitForFirstConsumer + the local storageclass (kind local-path) keep the PVC
+# out of the default storageclass until the pod needs it.
+storage:
+  meta:
+    size: 1Gi
+    # empty = the cluster default storageclass (kind local-path "standard")
+    storageClass: ""
+  data:
+    size: 5Gi
+    storageClass: ""
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 256Mi
+  limits:
+    cpu: 1000m
+    memory: 1Gi
+
+service:
+  port: 3900
+  targetPort: 3900
+  type: ClusterIP
+
+# Secret reference — NAME-ONLY, never the values (S15-09). The pre-created Secret
+# is expected to carry: GARAGE_RPC_SECRET (rpc secret, 32-byte hex),
+# GARAGE_DEFAULT_ACCESS_KEY (demo bootstrap key, only when defaultBucket=true),
+# GARAGE_DEFAULT_SECRET_KEY (demo bootstrap key, only when defaultBucket=true).
+# A missing Secret or a missing key fails the boot loudly — this is by design,
+# not a silently empty config.
+secretRef:
+  name: agentflow-garage-secret
+  # keys envFrom/env from the Secret, in order; non-secret entries go to garage.
+  keys:
+    - GARAGE_RPC_SECRET
+    - GARAGE_DEFAULT_ACCESS_KEY
+    - GARAGE_DEFAULT_SECRET_KEY
+
+probes:
+  # The image ships no shell — probes must exec the bundled CLI.
+  # /garage health reads /etc/garage.toml and checks the local cluster.
+  initialDelaySeconds: 5
+  periodSeconds: 10
+  timeoutSeconds: 5
+  failureThreshold: 6
+
+containers:
+  # readOnlyRootFilesystem: Garage writes only under /var/lib/garage (meta+data
+  # PVCs) — /etc/garage.toml and /garage stay read-only.
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+  podSecurityContext:
+    # The garage image ships no user — uid 999/gid 999, created out-of-band
+    # (an empty passwd). fsGroup matches so the meta/data PVC mounts are
+    # writable by the non-root process.
+    runAsNonRoot: true
+    runAsUser: 999
+    runAsGroup: 999
+    fsGroup: 999
+    seccompProfile:
+      type: RuntimeDefault
+
+networkPolicy:
+  enabled: true
+  # ingress only from the API/worker pods (the same labels the app chart renders).
+  # egress: fully denied — Garage never dials out (no DNS, no external call).
+  ingressFrom:
+    - api
+    - workflow-worker
+    - ingestion-worker

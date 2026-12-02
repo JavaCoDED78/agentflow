@@ -1,0 +1,39 @@
+{{- /* NetworkPolicy (S15-22) — one per service, fail-closed by construction:
+  deny-all ingress and egress by default, one bounded namespace+port ingress rule
+  per allowed role — the API/worker pods from the app chart (the same labels the
+  app chart renders — S15-15 renders the matching egress side). No ipBlock, no
+  host, no external destination, no unbounded "all". The egress is fully denied —
+  Garage never dials out (no DNS, no external call). */}}
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agentflow-garage.networkPolicyName" . | quote }}
+  labels:
+    {{- include "agentflow-garage.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "agentflow-garage.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- $ns := .Release.Namespace }}
+  {{- if .Values.networkPolicy.ingressFrom }}
+  ingress:
+    {{- range .Values.networkPolicy.ingressFrom }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ $.Values.appName | quote }}
+              app.kubernetes.io/instance: {{ $.Values.appReleaseName | quote }}
+              app.kubernetes.io/role: {{ . | quote }}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.service.port }}
+    {{- end }}
+  {{- end }}
+  egress: []
+{{- end }}

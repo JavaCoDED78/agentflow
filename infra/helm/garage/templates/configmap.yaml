@@ -1,0 +1,27 @@
+{{- /* ConfigMap (S15-22) — the non-secret garage.toml, mounted read-only at
+  /etc/garage.toml (Garage's default config path, GARAGE_CONFIG_FILE not set).
+  No [admin] section — the admin API is not bound, so the admin endpoint does not
+  exist by construction. The rpc_secret is NOT here — it is an env reference
+  (envFrom secretRef), never a FileField or a ConfigMap. */}}
+{{- if .Values.garage }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agentflow-garage.configMapName" . | quote }}
+  labels:
+    {{- include "agentflow-garage.labels" . | nindent 4 }}
+data:
+  garage.toml: |
+    metadata_dir = {{ .Values.garage.metadataDir | quote }}
+    data_dir = {{ .Values.garage.dataDir | quote }}
+    db_engine = {{ .Values.garage.dbEngine | quote }}
+    replication_factor = {{ .Values.garage.replicationFactor }}
+    rpc_bind_addr = {{ .Values.garage.rpcBindAddr | quote }}
+    [s3_api]
+    s3_region = {{ .Values.garage.s3Region | quote }}
+    api_bind_addr = {{ .Values.garage.s3BindAddr | quote }}
+    {{- if .Values.garage.rootDomain }}
+    root_domain = {{ .Values.garage.rootDomain | quote }}
+    {{- end }}
+{{- end }}

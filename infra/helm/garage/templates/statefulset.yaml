@@ -1,0 +1,142 @@
+{{- /* StatefulSet (S15-22) — one single-node Garage.
+  - volumeClaimTemplates: meta + data — the on-disk stores survive pod restarts.
+  - one replica, ordered pod management (a single-node cluster never needs more).
+  - probes exec the bundled CLI (the image ships no shell).
+  - the non-secret garage.toml is mounted read-only from the ConfigMap; the RPC
+    secret and demo bootstrap credentials arrive via envFrom(secretRef) — name-only.
+  - readOnlyRootFilesystem + no privilege escalation + all capabilities dropped.
+  - pod securityContext: non-root uid/gid 999, fsGroup 999 (PVC writability).
+  - checksum annotation on the pod template forces a rollout when the garage.toml
+    content changes — a config change is a restart, not a silent mutation. */}}
+{{- $garageToml := dict
+  "metadataDir" .Values.garage.metadataDir
+  "dataDir" .Values.garage.dataDir
+  "dbEngine" .Values.garage.dbEngine
+  "replicationFactor" .Values.garage.replicationFactor
+  "rpcBindAddr" .Values.garage.rpcBindAddr
+  "s3Region" .Values.garage.s3Region
+  "s3Port" .Values.garage.s3Port
+  "s3BindAddr" .Values.garage.s3BindAddr
+  "rootDomain" (default "" .Values.garage.rootDomain)
+  "defaultBucket" .Values.garage.defaultBucket
+  "defaultBucketName" (default "" .Values.garage.defaultBucketName)
+}}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "agentflow-garage.statefulSetName" . | quote }}
+  labels:
+    {{- include "agentflow-garage.labels" . | nindent 4 }}
+spec:
+  serviceName: {{ include "agentflow-garage.serviceName" . | quote }}
+  replicas: {{ .Values.replicas }}
+  selector:
+    matchLabels:
+      {{- include "agentflow-garage.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agentflow-garage.selectorLabels" . | nindent 8 }}
+      annotations:
+        checksum/config: {{ $garageToml | toJson | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "agentflow-garage.serviceAccountName" . | quote }}
+      automountServiceAccountToken: false
+      securityContext:
+        {{- include "agentflow-garage.podSecurityContext" . | nindent 8 }}
+      containers:
+        - name: garage
+          image: {{ include "agentflow-garage.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | quote }}
+          command: ["/garage"]
+          args:
+            {{- if .Values.garage.defaultBucket }}
+            - server
+            - --single-node
+            - --default-bucket
+            {{- else }}
+            - server
+            - --single-node
+            {{- end }}
+          {{- if .Values.garage.defaultBucket }}
+          env:
+            - name: GARAGE_DEFAULT_BUCKET
+              value: {{ .Values.garage.defaultBucketName | quote }}
+          {{- end }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.secretRef.name | quote }}
+                optional: false
+          ports:
+            - name: s3
+              containerPort: {{ .Values.garage.s3Port }}
+              protocol: TCP
+              # The S3 API — the app reaches it via the internal Service.
+          livenessProbe:
+            exec:
+              command: ["/garage", "health"]
+            initialDelaySeconds: {{ .Values.probes.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.failureThreshold }}
+          readinessProbe:
+            exec:
+              command: ["/garage", "health"]
+            initialDelaySeconds: {{ .Values.probes.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.failureThreshold }}
+          startupProbe:
+            exec:
+              command: ["/garage", "health"]
+            initialDelaySeconds: 0
+            periodSeconds: {{ .Values.probes.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.timeoutSeconds }}
+            failureThreshold: {{ mul (.Values.probes.failureThreshold | int) 3 }}
+          volumeMounts:
+            - name: meta
+              mountPath: {{ .Values.garage.metadataDir }}
+            - name: data
+              mountPath: {{ .Values.garage.dataDir }}
+            - name: garage-toml
+              mountPath: /etc/garage.toml
+              subPath: garage.toml
+              readOnly: true
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            {{- include "agentflow-garage.containerSecurityContext" . | nindent 12 }}
+      volumes:
+        - name: garage-toml
+          configMap:
+            name: {{ include "agentflow-garage.configMapName" . | quote }}
+            items:
+              - key: garage.toml
+                path: garage.toml
+      terminationGracePeriodSeconds: 30
+  volumeClaimTemplates:
+    - metadata:
+        name: meta
+        labels:
+          {{- include "agentflow-garage.labels" . | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.storage.meta.storageClass }}
+        storageClassName: {{ .Values.storage.meta.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.meta.size }}
+    - metadata:
+        name: data
+        labels:
+          {{- include "agentflow-garage.labels" . | nindent 10 }}
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- if .Values.storage.data.storageClass }}
+        storageClassName: {{ .Values.storage.data.storageClass | quote }}
+        {{- end }}
+        resources:
+          requests:
+            storage: {{ .Values.storage.data.size }}

@@ -1,0 +1,22 @@
+{{- /* Demo-cluster Garage Service (S15-22) — one internal ClusterIP, port 3900 (S3 API).
+  Never LoadBalancer/NodePort — an external exposure would bypass the NetworkPolicy
+  contract and break the "internal service" shape (S15-11). The admin API is not
+  bound by the rendered garage.toml, so no admin target port exists by construction. */}}
+{{- if .Values.service }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agentflow-garage.serviceName" . | quote }}
+  labels:
+    {{- include "agentflow-garage.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type | quote }}
+  ports:
+    - name: s3
+      port: {{ .Values.service.port }}
+      targetPort: {{ .Values.service.targetPort }}
+      protocol: TCP
+  selector:
+    {{- include "agentflow-garage.selectorLabels" . | nindent 4 }}
+{{- end }}

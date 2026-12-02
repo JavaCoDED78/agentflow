@@ -312,6 +312,70 @@ LoadBalancer Service, a planted credential material, a planted admin-console Ing
 - The demo cluster has **no database** — the smoke gate's migration-Job / DB-access /
   deterministic-workflow checks honestly skip.
 
+## Local demo-cluster Garage — `infra/helm/garage` (S15-22)
+
+The Kubernetes demo cluster carries its own internal Garage — **not** a sidecar, not a
+Helm subchart of the app chart: an independently rendered Helm chart at `infra/helm/garage`
+in the same shape as the app chart (pinned image, non-root Pod, health probes, two PVC
+envelopes, no external exposure). It is a **single-node** profile (`replication_factor = 1`,
+one replica, no HA) — a local demo contract, never a production S3 claim.
+
+### What it renders
+
+| Resource | What it is |
+|---|---|
+| `StatefulSet` (1 replica) | `dxflrs/garage:v2.4.1` (pinned by digest), non-root (`uid 999`), `readOnlyRootFilesystem`, `drop: ["ALL"]`, `fsGroup: 999`, `checksum/config` annotation, startup/readiness/liveness probes via `/garage health` (the image ships no shell) |
+| `Service` (`ClusterIP`, port 3900) | the S3 API — no Ingress, no LoadBalancer/NodePort, no TLS; **no admin API** (no `[admin]` section rendered) |
+| `ServiceAccount` | the Pod's, never auto-mounted (`automountServiceAccountToken: false`) — Garage dials no Kubernetes API |
+| `ConfigMap` (`garage.toml`) | the non-secret `garage.toml`, mounted read-only at `/etc/garage.toml` — `rpc_secret` is **never** here |
+| `NetworkPolicy` | `ingress-only` from the API/worker roles (`app.kubernetes.io/role` matching `api`/`workflow-worker`/`ingestion-worker`, release namespace selector, port 3900), deny-all egress |
+| `volumeClaimTemplates` | `meta` (1Gi) + `data` (5Gi), `ReadWriteOnce`, cluster default storageclass |
+
+### Bootstrap
+
+At first boot the chart passes `--single-node --default-bucket` with
+`GARAGE_DEFAULT_BUCKET=agentflow` (non-secret, in `values.yaml`) and the Secret-provided
+`GARAGE_DEFAULT_ACCESS_KEY` / `GARAGE_DEFAULT_SECRET_KEY` / `GARAGE_RPC_SECRET` — the same
+boot contract as the Compose `core` profile. The bootstrap creates the bucket and a default
+access key — **demo-only**; the runtime-credential provisioning (a least-privilege,
+non-default key for the app's storage role) is **S15-23**'s contract and is deliberately not
+done by this chart.
+
+### Secrets
+
+The chart references the Secret **by name only**: `secretRef.name` + `secretRef.optional`
+(`false` by default — a missing Secret fails the render/boot loudly, never silently empty).
+The Secret is created out of band (never in Git) and never rendered here:
+
+```bash
+kubectl --namespace agentflow-local create secret generic agentflow-garage-secret   --from-file=GARAGE_DEFAULT_ACCESS_KEY=<local-access-key>   --from-file=GARAGE_DEFAULT_SECRET_KEY=<local-secret-key>   --from-file=GARAGE_RPC_SECRET=<local-rpc-secret>
+```
+
+### The gate
+
+```bash
+bash scripts/check-helm-garage.sh
+```
+
+Verifies: lint, schema negatives (out-of-range port, secret-bearing unknown key inside
+`secretRef`, missing required key), the rendered shape (one StatefulSet — 1 replica, meta+data
+volumeClaimTemplates, pinned digest, `--single-node` args, non-root, read-only rootfs, checksum
+annotation, `envFrom` by name only, probes; one Service ClusterIP 3900; one ServiceAccount no
+token; one ConfigMap with no secrets; one NetworkPolicy ingress-only from the API/worker roles),
+no credential material in the render or the chart, **no external exposure** (no Ingress /
+LoadBalancer / NodePort / TLS / cert-manager / admin API), and self-tests (a planted
+LoadBalancer Service and planted `rpc_secret` material must both be rejected).
+
+### Honest limits
+
+- The local kind cluster cannot enforce NetworkPolicy at the packet level (kindnet CNI) — the
+  ingress rules are rendered and applied but not enforced locally (same honest limitation as
+  the Redis/Keycloak charts).
+- The app's egress to Garage (port 3900) is **not wired** — the app's storage role is S15-23's
+  wiring. This chart only renders the in-cluster Service the app will point at.
+- The single-node profile is a demo contract — no replication, no backup, no SLO, no HA.
+  The `meta`/`data` envelopes (1Gi/5Gi) are starting envelopes, never guarantees.
+
 ## Required vs optional — the summary
 
 | Surface | Required at boot | Required at migrate | Optional (with a safe default) |

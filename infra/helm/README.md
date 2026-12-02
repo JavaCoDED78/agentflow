@@ -1,9 +1,12 @@
 # `infra/helm/` — Kubernetes deployment
 
 Helm charts for the deployment profiles, rendered from Git and kept reproducible.
-This directory holds one chart today: **`agentflow/`** — the three role Deployments
+This directory holds **four charts** today: **`agentflow/`** — the three role Deployments
 (API / workflow-worker / ingestion-worker) and a controlled migration Job from one
-image (`S15-05` + `S15-06` + `S15-10`).
+image (`S15-05` + `S15-06` + `S15-10`); **`redis/`** — the internal demo-cluster cache,
+rendered by its own chart (`S15-20`); **`keycloak/`** — the internal demo-cluster
+Keycloak, rendered by its own chart (`S15-21`); and **`garage/`** — the internal
+demo-cluster Garage (single-node S3 object store), rendered by its own chart (`S15-22`).
 
 ## Chart: `agentflow`
 
@@ -327,6 +330,44 @@ CI gate (it fails closed on any managed cluster with a policy-enforcing CNI); th
 kind cluster cannot prove enforcement by itself. Migrating to a policy-enforcing CNI
 (Cilium/Calico) is the upgrade path and is **not** done by this task.
 
+### Garage chart (S15-22)
+
+The local demo cluster carries an internal Garage — an **independently rendered** Helm
+chart at `infra/helm/garage`, the same rendering discipline as the Redis/Keycloak charts
+(pinned image, non-root Pod, bounded resource budget, internal Service only, Secret-name-only
+references) but its **own chart**, deliberately not a sidecar of the app chart: the app renders
+no embedded Garage and production never uses the demo Garage. It is a **single-node** profile
+(`replication_factor = 1`, one replica) — a local demo contract, never a HA claim.
+
+What it renders (one StatefulSet, one Service, one ServiceAccount, one ConfigMap, one
+NetworkPolicy):
+
+- **StatefulSet** — 1 replica, `dxflrs/garage:v2.4.1` pinned by tag **and** digest
+  (`sha256:9c96caa2612d3411acc5b0e6701fb238dbfba33e533a6d7d3d811a4b12d0d020`, the same image the
+  Compose `core` profile runs), `/garage server --single-node --default-bucket`, two
+  `volumeClaimTemplates` (`meta` / `data` — the on-disk stores, 1Gi / 5Gi, `ReadWriteOnce`,
+  cluster default storageclass), non-root `uid/gid 999`, `runAsNonRoot`, `readOnlyRootFilesystem`,
+  `allowPrivilegeEscalation: false`, `drop: ["ALL"]`, `fsGroup: 999`,
+  `seccompProfile: RuntimeDefault`, `checksum/config` pod-template annotation (a config change
+  forces a rollout), startup/readiness/liveness probes via the bundled CLI (`/garage health` —
+  the image ships no shell). The bootstrap `--default-bucket` creates the `agentflow` bucket and a
+  default access key from the pre-created Secret at first boot — the same boot contract as the
+  Compose `core` profile (the runtime-credential provisioning is S15-23).
+- **Service** — `ClusterIP` only, port 3900 (the S3 API), `targetPort: 3900`. Never
+  LoadBalancer/NodePort. The admin API is **not bound** (no `[admin]` section in the rendered
+  `garage.toml`) — no admin endpoint exists by construction.
+- **ServiceAccount** — the Pod's, never auto-mounted (`automountServiceAccountToken: false`),
+  no RBAC. Garage dials no Kubernetes API.
+- **ConfigMap** — the non-secret `garage.toml`, mounted read-only at `/etc/garage.toml` (no
+  `rpc_secret`, no `[admin]` section). The RPC secret arrives via `envFrom: secretRef` — by name only.
+- **NetworkPolicy** — ingress-only from the API/worker pods (release namespace + matching
+  `app.kubernetes.io/role`) on port 3900, deny-all egress (`egress: []`). No ipBlock, no host, no external.
+
+**Credentials are name-only**: `secretRef.name` (`agentflow-garage-secret`) + `optional: false`.
+The Secret is created out of band and is never rendered here — the RPC secret and the demo
+bootstrap access key/secret never live in `values.yaml`, the ConfigMap or Git. A missing Secret
+or a missing key fails `helm lint`/the boot loudly — by design.
+
 ### Verify
 
 ```bash
@@ -366,6 +407,7 @@ bash scripts/check-helm-redis.sh
 # self-tests proving the gate fails on a planted LoadBalancer Service, a planted credential
 # material and a planted admin-console Ingress.
 bash scripts/check-helm-keycloak.sh
+bash scripts/check-helm-garage.sh
 
 # The network-policies gate (S15-13): lint, one NetworkPolicy per workload + the
 # migration Job, deny-all ingress by default, bounded namespace+port egress (no ipBlock,

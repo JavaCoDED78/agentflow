@@ -400,3 +400,46 @@ material in the render or the chart; **no external exposure** (no Ingress /
 LoadBalancer / NodePort / TLS / admin-console path); and self-tests proving the gate
 fails on planted external exposure, planted credential material and a planted
 admin-console Ingress — a gate that cannot fail is not a gate.
+
+## `check-helm-redis.sh` (S15-20)
+
+The demo-cluster Redis chart gate — lint, schema negatives, the rendered shape,
+no credential material, no external exposure, and two self-tests proving the gate
+is fail-capable.
+
+```bash
+bash scripts/check-helm-redis.sh
+```
+
+The gate verifies: `helm lint`; schema negatives (out-of-range port, secret-bearing
+unknown key inside `secretRef`, missing required key — refused); the rendered shape
+(one Service ClusterIP, one Deployment with 1 replica, non-root uid 999, read-only
+rootfs, drop ALL, Secret-mounted `redis.conf` mode 0640, tcpSocket probes); no
+credential material in the render or the chart; no external exposure (no Ingress /
+LoadBalancer / NodePort / TLS / cert-manager); and a planted LoadBalancer Service
+and a planted credential material must each be rejected by the gate.
+
+## `check-helm-garage.sh` (S15-22)
+
+The demo-cluster Garage chart gate — lint, schema negatives, the rendered shape,
+no credential material, no external exposure, and self-tests proving the gate is
+fail-capable.
+
+```bash
+bash scripts/check-helm-garage.sh
+```
+
+The gate verifies: `helm lint` (chart + values schema); schema negatives (out-of-range
+port, secret-bearing unknown key inside `secretRef`, missing required key — refused);
+the default render (one StatefulSet with 1 replica, meta+data volumeClaimTemplates
+1Gi/5Gi, pinned image digest `dxflrs/garage@sha256:9c96...`, `--single-node --default-bucket`
+`command: ["/garage"]` args, non-root uid 999, read-only rootfs, drop ALL,
+`checksum/config` annotation, startup/readiness/liveness probes via `/garage health`,
+`envFrom` with `optional: false` and a Secret referenced by **name only**, one
+Service ClusterIP on 3900, one ServiceAccount with no auto-mounted token, one ConfigMap
+with no `rpc_secret`/`[admin]` section, one NetworkPolicy ingress-only from the
+API/worker roles on 3900 with deny-all egress); no credential material in the render
+or the chart; **no external exposure** (no Ingress / LoadBalancer / NodePort / TLS /
+cert-manager / admin API — the admin API is not bound by construction); and self-tests
+proving the gate fails on planted external exposure and planted credential material —
+a gate that cannot fail is not a gate.
