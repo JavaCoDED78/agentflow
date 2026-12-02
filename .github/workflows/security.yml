@@ -15,6 +15,9 @@
 # artifact, .env.example, tracked .env files) is gated separately by the
 # `helm-secret-gate` job — gitleaks covers history-wide secret-shaped strings,
 # the gate additionally checks the deployment-config contract.
+# S15-11: the external-exposure surface (one API Ingress, no worker Service, no infra
+# host, TLS contract enforced, no Ingress in the local overlay) is gated by the
+# `helm-ingress-gate` job.
 name: security
 
 on:
@@ -72,6 +75,28 @@ jobs:
         # references — no credential values anywhere. The gate is the local
         # S15-09 acceptance check; see scripts/check-helm-secrets.sh.
         run: bash scripts/check-helm-secrets.sh
+
+  helm-ingress-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. Helm is pinned (HELM_VERSION) and the gate script
+    # is read-only over the checkout.
+    name: helm ingress gate (S15-11)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install helm
+        run: |
+          set -euo pipefail
+          curl -sSfL -o helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tar.gz linux-amd64/helm
+          chmod +x linux-amd64/helm
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+      - name: Ingress-exposure gate
+        # Only the API Service is published — one Ingress, one host, one path,
+        # no worker Service, no infra host, TLS contract enforced, no Ingress in
+        # the local overlay. The gate is the local S15-11 acceptance check; see
+        # scripts/check-helm-ingress.sh.
+        run: bash scripts/check-helm-ingress.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

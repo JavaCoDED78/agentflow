@@ -144,7 +144,7 @@ kernelCommandLine="cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1"
 
 then run `wsl --shutdown` and start Docker Desktop again (`docker desktop start`). This stops every container in the Docker VM and restarts WSL — schedule it accordingly. After the change, `docker info` reports `Cgroup Version: 2`. (Same as `minikube`/`k3d` — any modern local kind node requires cgroup v2.)
 
-**No ingress.** None is provisioned by this task; the cluster is local-only (`kubectl` / port-forward). The API is published through ingress only when the deployment work lands (`S15-11`). There are no extra worker nodes — the API and the workers deploy from the one application image (`S15-06`).
+**Local cluster only — no public ingress.** The chart renders the Ingress (`S15-11`), but the local kind cluster carries no ingress controller and the local overlay disables it — the API is reached through `kubectl` / port-forward. The API is published through ingress only in a prod-like profile (a placeholder host in the default render). There are no extra worker nodes — the API and the workers deploy from the one application image (`S15-06`).
 
 **One-time install of `kind`** — it is not bundled with the repository (the script fails loudly and points here if it is missing). On Windows (PowerShell):
 
@@ -155,7 +155,7 @@ Move-Item .\kind.exe $env:USERPROFILE\bin\kind.exe
 
 On macOS/Linux: `curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-<platform>-<arch>` (`chmod +x`, move into `$PATH`).
 
-**Helm chart — `infra/helm/agentflow/` (S15-05 + S15-06 + S15-09).** The chart renders the three role workloads — `api`, `workflow-worker` and `ingestion-worker` — from ONE image (non-root image, `readOnlyRootFilesystem` + emptyDir `/app/tmp`, startup/readiness/liveness probes on the actuator health groups), one ClusterIP Service for the API only, one ConfigMap (non-secret config only) and one ServiceAccount with the token not auto-mounted. The roles carry the app's `@ConditionalOnProperty` flags as container env; the API role carries none (it never consumes worker topics), `workflow-worker` sets the `AGENTFLOW_WORKER_LOOP_ENABLED` + `AGENTFLOW_WORKER_RECOVERY_ENABLED` flags, and `ingestion-worker` sets the `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED` flag. Roles scale independently (`--set roles.<role>.replicaCount=N`). Secrets never live in the chart — only per-role `envFrom` `secretRef` entries by **name**, pointing at a pre-created Secret; the values files, the rendered manifests, the packaged release artifact and `.env.example` carry no credential material (the S15-09 gate — `bash scripts/check-helm-secrets.sh` — enforces this, including the artifact and the placeholders convention). Values are validated by `values.schema.json` (`helm lint` fails on a missing/extra/mistyped key); the local overlay (`values-local.yaml`) renders the same chart with a `local` image tag and one name-only secretRef per role.
+**Helm chart — `infra/helm/agentflow/` (S15-05 + S15-06 + S15-09 + S15-10 + S15-11).** The chart renders the three role workloads — `api`, `workflow-worker` and `ingestion-worker` — from ONE image (non-root image, `readOnlyRootFilesystem` + emptyDir `/app/tmp`, startup/readiness/liveness probes on the actuator health groups), one ClusterIP Service for the API only, one ConfigMap (non-secret config only), one ServiceAccount with the token not auto-mounted, one controlled migration Job and the API-only Ingress. The roles carry the app's `@ConditionalOnProperty` flags as container env; the API role carries none (it never consumes worker topics), `workflow-worker` sets the `AGENTFLOW_WORKER_LOOP_ENABLED` + `AGENTFLOW_WORKER_RECOVERY_ENABLED` flags, and `ingestion-worker` sets the `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED` flag. Roles scale independently (`--set roles.<role>.replicaCount=N`). Secrets never live in the chart — only per-role `envFrom` `secretRef` entries by **name**, pointing at a pre-created Secret; the values files, the rendered manifests, the packaged release artifact and `.env.example` carry no credential material (the S15-09 gate — `bash scripts/check-helm-secrets.sh` — enforces this, including the artifact and the placeholders convention). Values are validated by `values.schema.json` (`helm lint` fails on a missing/extra/mistyped key); the local overlay (`values-local.yaml`) renders the same chart with a `local` image tag and one name-only secretRef per role, disabling the Ingress and the migration Job.
 
 Every role carries a **resource budget** (`resources.{requests,limits}`, `S15-07`) — the api and workflow-worker roles share one measured envelope (`250m / 512Mi` request, `1000m / 1Gi` limit; S14-14: heap ≤ 80 MB used, ~200 MB committed, CPU ≤ 8 %), while the ingestion-worker carries deliberate headroom (`250m / 768Mi` request, `1000m / 1.5Gi` limit) until Tika/PDFBox is measured. The schema makes `resources` required and validates the shape. The heap sizing is the image's contract, not the chart's: `infra/docker/Dockerfile` pins `-XX:MaxRAMPercentage=50.0`, so the JVM sizes its heap from the container's memory limit (never the host's) — a 1 Gi limit yields a 512 MiB heap max, the remaining headroom covering the JDK, Tomcat, off-heap buffers, threads and `/app/tmp`. These are starting envelopes, not SLOs — re-tune from a measured build (S15-16/S15-17).
 
@@ -170,6 +170,13 @@ helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-loca
 # material (placeholders and the pinned sha256 digest only).
 bash scripts/check-helm-secrets.sh
 
+# The ingress-exposure gate (S15-11): lint, one Ingress routed to the API Service only
+# (one host, one path, no worker Service, no infra host), the prod-like TLS render
+# carries the tls block with the named Secret (and a missing secretRef fails loudly),
+# the local overlay renders no Ingress, and a self-test proves the gate fails on a
+# planted Keycloak admin host.
+bash scripts/check-helm-ingress.sh
+
 # The container-level resource-budget probe (S15-07):
 # builds the image, boots the api + workflow-worker roles under their declared
 # limits and asserts bounded memory, no OOM and a clean exit.
@@ -182,7 +189,7 @@ bash scripts/smoke-resources.sh
 bash scripts/smoke-probes.sh
 ```
 
-The chart renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) **and the migration Job** (S15-10 — one controlled `pre-install,pre-upgrade` step: the in-repo `FlywayMigrate` entry point over `classpath:migrations`, never on application startup, never per-replica). Ingress (S15-11), least-privilege tightening (S15-12), scale-out/autoscaling (S15-16) and GitOps are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table, the resource budgets, the probe contract, the render gate and the secret gate.
+The chart renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) **and the migration Job** (S15-10 — one controlled `pre-install,pre-upgrade` step: the in-repo `FlywayMigrate` entry point over `classpath:migrations`, never on application startup, never per-replica) **and the API-only Ingress** (S15-11 — one host, one path, routed to the API Service only; the local overlay disables it). Least-privilege tightening (S15-12) and scale-out/autoscaling (S15-16) and GitOps are separate tasks and are not described as done. See [`infra/helm/README.md`](infra/helm/README.md) for the role table, the resource budgets, the probe contract, the render gate, the secret gate and the ingress gate.
 
 ### Ports
 

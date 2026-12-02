@@ -209,6 +209,25 @@ Walks the acceptance criterion end to end:
 Fails at the first gate with a diagnostic, and the artifact + temp dir are deleted on exit.
 The same gate runs in the CI `helm-secret-gate` job (`.github/workflows/security.yml`).
 
+## `check-helm-ingress.sh` (S15-11)
+
+The ingress-exposure gate — it proves infrastructure services never reach the external surface and only the API is published. It is read-only over the repository except for its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-helm-ingress.sh
+```
+
+Walks the acceptance criterion end to end:
+
+1. `helm lint` (default + local overlay) — the schema validates the ingress block;
+2. the default rendered manifests carry exactly **one** Ingress — one host (the placeholder API host), one path (`/`, Prefix), the backend Service and port are the API Service's (the api role's ClusterIP Service);
+3. the rendered set carries exactly one **Service** (the API) and no worker Service, and no rendered document carries an infra-flavoured host (kafka / redis / postgres / garage / keycloak / admin / console / …);
+4. the prod-like TLS render (`ingress.tls.enabled=true` + a secretRef) carries a `tls:` block with every host and the named Secret — and a render with `tls.enabled=true` but no `secretRef` fails loudly (the schema refuses it);
+5. the local overlay renders **no Ingress at all** (the local kind cluster carries no ingress controller) while the API Service still renders;
+6. a self-test proves the gate fails on a tampered render carrying a second host (a planted Keycloak admin host) — a gate that cannot fail is not a gate.
+
+The Keycloak token endpoint is the one documented exception to "only the API": it is reached through a documented `kubectl port-forward` (local demo) or a separate ingress host owned by the Keycloak task (S15-21), never this chart's Ingress. The admin console is never published by any profile.
+
 ## `kind-cluster.sh` (S15-04)
 
 The local kind cluster setup/teardown gate. Creates (or reuses) the single-node,
@@ -229,9 +248,9 @@ tool is missing (`kind` v0.33.0 and `kubectl` must be on PATH, `docker` reachabl
 or the node does not become Ready. The kind node is a plain Docker container with
 no hard resource cap — the host must provide at least ~2 vCPU and ~4 GiB of free
 RAM (see `README.md` §4); the app pod budgets are `S15-07`. The cluster is local-
-only and carries **no ingress** — the API is published through ingress only when
-the deployment work lands (`S15-11`). No extra worker nodes — the API and workers
-deploy from the one application image (`S15-06`). `kind` is not bundled; install
+only and carries **no ingress controller** — the local overlay renders no Ingress
+(`S15-11`); the API is published through ingress only in a prod-like profile. No extra
+worker nodes — the API and workers deploy from the one application image (`S15-06`). `kind` is not bundled; install
 the pinned binary once (see `README.md`). If the cluster fails to come up with an
 unhealthy-kubelet error, Docker Desktop exposes cgroup v1 — the remedy is the
 `cgroup v2` WSL2 kernel command line in `README.md` §4. Requires a host where the

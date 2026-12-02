@@ -13,10 +13,12 @@
 # independent replicas (scaled independently, S15-16), per-role resources (S15-07 fills the shape
 # below).
 #
-# There is NO Ingress (S15-11) here on purpose. The least-privilege
-# SA is shared (S15-12 splits it per role). The migration Job is rendered by the
-# same chart (S15-10, see the `migrations` block below). Secrets never live in
-# this file: only *references* to pre-created Secrets.
+# The chart publishes exactly ONE external surface — the API ingress (S15-11, see the
+# `ingress` block) — and nothing else. The local overlay renders it disabled (the local
+# kind cluster carries no ingress controller); a prod-like profile enables TLS + a
+# placeholder-free host. The least-privilege SA is shared (S15-12 splits it per role).
+# The migration Job is rendered by the same chart (S15-10, see the `migrations` block
+# below). Secrets never live in this file: only *references* to pre-created Secrets.
 # Create the real Secrets out of band (kubectl create secret generic agentflow-local-secrets \
 # --from-literal=AGENTFLOW_REDIS_PASSWORD=...). The keys are documented in
 # infra/helm/README.md; the render gate (helm lint + helm template) never requires them.
@@ -127,6 +129,46 @@ service:
   port: 8080
   targetPort: http
   annotations: {}
+
+# External exposure (S15-11) — the ONLY surface this chart publishes.
+#
+# Exactly one Ingress exists: it routes the API Service — the api role's ClusterIP Service
+# (port 8080) — and nothing else. Workers carry no Service and no Ingress; infrastructure
+# services (PostgreSQL / Kafka / Redis / Garage / Keycloak) are never rendered by this chart
+# and are therefore never reachable through it. The Keycloak admin console is never published
+# by any profile. The Keycloak TOKEN endpoint is the one documented exception to "only the
+# API": it is reached through a documented port-forward for the local demo
+# (`kubectl port-forward` — see infra/helm/README.md), and a prod-like profile would publish
+# it as a SEPARATE ingress host owned by the Keycloak task (S15-21), never this chart.
+# Admin console: never.
+#
+# TLS: the local/demo profile is plain HTTP (the kind cluster has no TLS terminator and the
+# local overlay disables the Ingress). A prod-like profile turns TLS on at the ingress
+# controller — ingress.tls.enabled: true + a name-only cert-manager Secret reference
+# (`tls.secretRef.name` — never a value; cert-manager issues the certificate into that
+# Secret, the chart only references it). The cert must cover every host in `hosts`. The app
+# serves plain HTTP behind the terminator.
+#
+# The default renders the Ingress (placeholder host below) so the render gate exercises it;
+# the local overlay (values-local.yaml) disables it — the local kind cluster carries no
+# ingress controller, and the external surface must stay fail-closed there.
+#
+# `className` is deliberately empty in the default: the cluster default class owns routing
+# (a prod-like profile sets it, e.g. "nginx" / "traefik" / "envoy"). `annotations` carry
+# ingress-controller tuning only — never credential material (a cert never rides in an
+# annotation).
+ingress:
+  enabled: true
+  className: ""                       # e.g. "nginx" — empty = the cluster default class
+  annotations: {}                     # ingress-controller annotations only — never a value
+  hosts:
+    - host: agentflow.example.com     # placeholder — a prod-like profile replaces it with the real API host
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    enabled: false                    # local/demo: plain HTTP — no TLS terminator
+    # tls.secretRef: { name: <cert-manager Secret — name only, never a value> }  # required when tls.enabled
 
 # Shared non-secret config. Key/value strings land in the ConfigMap and flow to the container
 # via envFrom, to every role. SPRING_PROFILES_ACTIVE=kubernetes is the load-bearing key

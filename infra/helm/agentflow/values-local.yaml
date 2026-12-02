@@ -50,3 +50,14 @@ roles:
 # real local database when you are about to run real migrations.
 migrations:
   enabled: false
+
+# External exposure (S15-11) — DISABLED in the local overlay. The local kind cluster
+# carries no ingress controller (the data platform is the Compose `core` stack; the
+# cluster is intentionally small — scripts/kind-cluster.sh), so an Ingress would sit
+# unroutable and nothing could ever be published through it. The local demo is reached
+# through kubectl/port-forward (the API: `kubectl port-forward svc/<release>-agentflow 8080:8080`;
+# the Keycloak token endpoint: `kubectl port-forward` to the Keycloak Service) — plain
+# HTTP, no TLS, no ingress. A prod-like profile re-enables `ingress.enabled` and turns
+# TLS on (see values.yaml's `ingress` block).
+ingress:
+  enabled: false
