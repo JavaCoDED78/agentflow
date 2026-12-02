@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-16 — Scale-out workflow-worker replicas on the live kind cluster** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-16--scale-out-workflow-worker-replicas-on-the-live-kind-cluster-p0)
 - **S15-15 — Verify rollout/rollback (P0)** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-15--verify-rolloutrollback-p0)
 - **S15-14 — Argo CD GitOps: least-privilege project, pinned Application, sync-safety contract** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-14--argo-cd-gitops-least-privilege-project-pinned-application-sync-safety-contract)
 - **S15-13 — NetworkPolicies: one per workload, fail-closed deny-all ingress, bounded namespace+port egress** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-13--networkpolicies-one-per-workload-fail-closed-deny-all-ingress-bounded-namespaceport-egress)

@@ -5,8 +5,10 @@
 # The ConfigMap carries non-secret config; the Secret carries only credentials — values
 # never carry a credential (S15-09 defines the external secret-manager topology).
 #
-# The roles are left at the defaults (each enabled, one replica) — a local demo is not a
-# scale-out test (worker scale-out is S15-16). Scaling one role independently is a
+# The roles are left at the defaults (each enabled, one replica) — the local overlay stays the
+# demo state, not a scale-out. The live scale-out was verified on this cluster with exactly this
+# per-role override (S15-16: 2 replicas, a mid-flight restart and the fencing/inbox/uniqueness
+# suite, then restored to the default). Scaling one role independently is a
 # per-role `roles.<role>.replicaCount` override, e.g.
 #   --set roles.workflow-worker.replicaCount=3
 #
