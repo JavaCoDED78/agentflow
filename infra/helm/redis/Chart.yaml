@@ -1,0 +1,27 @@
+# AgentFlow demo-cluster Redis (S15-20).
+#
+# One internal, stateless cache — the backing store for the distributed rate limiter
+# (S12-19) and the non-critical cache health indicator. Pinned image (the same
+# redis:8.10.2 pin the Compose core profile uses — never `latest`), requests/limits,
+# ClusterIP only (never LoadBalancer/NodePort), credentials from Secret references
+# (S15-09) — the redis.conf that carries the password is mounted read-only from a
+# pre-created Secret, never in values, ConfigMap, Git or the manifests. One least-privilege
+# ServiceAccount — token never auto-mounted, no RBAC. Probes are tcpSocket (the image has
+# no HTTP surface). NetworkPolicy — deny-all by default; the single ingress rule opens
+# ONLY the agentflow API/worker pods (the app chart renders the egress side).
+#
+# Ephemeral by design: no PVC, no StatefulSet, no persistence — a restart resets the
+# fixed rate-limit window (fail-open by construction, ADR-021). Durable persistence
+# (AOF / volume / backup) is a deliberately later decision and is NOT this chart.
+apiVersion: v2
+name: agentflow-redis
+version: 0.1.0
+# Application version the chart targets; bump with the app/image, never floats on `latest`.
+appVersion: "8.10.2"
+description: AgentFlow demo-cluster Redis — pinned image, internal ClusterIP Service, Secret-mounted redis.conf, bounded resource budget, NetworkPolicy from API/worker pods only.
+keywords:
+  - agentflow
+  - kubernetes
+  - redis
+  - cache
+type: application

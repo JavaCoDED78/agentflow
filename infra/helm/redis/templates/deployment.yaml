@@ -1,0 +1,94 @@
+{{- /* Redis Deployment (S15-20) — one pinned image, one replica, one internal cache.
+  Creds never in the manifests: the redis.conf (with requirepass) is mounted read-only
+  from a pre-created Secret (name-only ref, S15-09). The app chart's configMap renders
+  AGENTFLOW_REDIS_HOST/PORT pointing at this Service — never an IP or port literal. */}}
+{{- if .Values.replicaCount -}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agentflow-redis.fullname" . }}
+  labels:
+    {{- include "agentflow-redis.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      {{- include "agentflow-redis.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "agentflow-redis.podLabels" . | nindent 8 }}
+      {{- with .Values.podAnnotations }}
+      annotations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "agentflow-redis.serviceAccountName" . }}
+      automountServiceAccountToken: false
+      {{- if .Values.image.pullSecrets }}
+      imagePullSecrets:
+        {{- range .Values.image.pullSecrets }}
+        - name: {{ .name }}
+        {{- end }}
+      {{- end }}
+      securityContext:
+        {{- if .Values.podSecurityContext }}
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+        {{- end }}
+      containers:
+        - name: redis
+          image: {{ .Values.image.repository }}:{{ .Values.image.tag }}
+          {{- if .Values.image.digest }}
+          image: {{ printf "%s@%s" .Values.image.repository .Values.image.digest }}
+          {{- end }}
+          imagePullPolicy: {{ .Values.image.pullPolicy | default "IfNotPresent" }}
+          ports:
+            - name: redis
+              containerPort: {{ .Values.service.port }}
+              protocol: TCP
+          # The command the image ships — no entrypoint override, no custom launcher.
+          # The config file (not a CLI arg) carries the password, so no secret material
+          # appears in the pod spec, the manifests, or kubectl describe output.
+          command: ["redis-server", "/etc/redis/redis.conf"]
+          {{- if .Values.probes }}
+          readinessProbe:
+            {{- if .Values.probes.readiness.tcpSocket }}
+            tcpSocket:
+              port: {{ .Values.probes.readiness.tcpSocket.port }}
+            {{- end }}
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds | default 0 }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds | default 5 }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds | default 3 }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold | default 3 }}
+          livenessProbe:
+            {{- if .Values.probes.liveness.tcpSocket }}
+            tcpSocket:
+              port: {{ .Values.probes.liveness.tcpSocket.port }}
+            {{- end }}
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds | default 5 }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds | default 10 }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds | default 3 }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold | default 3 }}
+          {{- end }}
+          {{- if .Values.resources }}
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          {{- end }}
+          securityContext:
+            {{- if .Values.containerSecurityContext }}
+            {{- toYaml .Values.containerSecurityContext | nindent 12 }}
+            {{- end }}
+          volumeMounts:
+            - name: redis-config
+              mountPath: /etc/redis
+              readOnly: true
+      volumes:
+        - name: redis-config
+          secret:
+            secretName: {{ .Values.secretRef.name }}
+            items:
+              - key: {{ .Values.secretRef.key }}
+                path: redis.conf
+                mode: 0640
+{{- end }}

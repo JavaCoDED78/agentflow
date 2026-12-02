@@ -1,0 +1,21 @@
+{{- /* Demo-cluster Redis Service (S15-20) — one internal ClusterIP, port 6379.
+  Never LoadBalancer/NodePort — an external exposure would bypass the NetworkPolicy
+  contract and break the "internal service" shape (S15-20, S15-11). */}}
+{{- if .Values.service }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agentflow-redis.serviceName" . | quote }}
+  labels:
+    {{- include "agentflow-redis.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type | quote }}
+  ports:
+    - name: redis
+      port: {{ .Values.service.port }}
+      targetPort: {{ .Values.service.targetPort | quote }}
+      protocol: TCP
+  selector:
+    {{- include "agentflow-redis.selectorLabels" . | nindent 4 }}
+{{- end }}

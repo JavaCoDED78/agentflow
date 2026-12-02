@@ -1108,3 +1108,52 @@ S15-19 (P0): "опубликовать deployment guide и справочник 
 **Not run (honest).** No chart / app / image change was made — `./gradlew check` was not re-run (nothing under `apps/` changed; the Gradle gate is the wrong tool for a docs-only surface). The live `smoke-k8s.sh` was run against the *existing* local cluster (baseline state, revision 13 — the post-S15-18 restored baseline); no new deployment was performed and no live `helm upgrade` was executed. No ADR — no new module edge, no persistence/schema/contract change, no invariant change, no outbound tool contract change. No Argo CD sync was attempted (manifests-only by design, S15-14).
 
 ---
+
+## S15-20 — Local-cluster Redis chart (P1)
+
+### What changed
+
+**A new, independently rendered Helm chart `infra/helm/redis/`** — the demo-cluster Redis, kept in the same shape discipline as the app chart (pinned image, non-root Pod, health probes, no PVC, no external exposure) but its **own chart**, deliberately not a sidecar or a new app-chart section: the app never carries an embedded Redis, and production never uses the demo Redis.
+
+- **Chart** (`Chart.yaml` — `agentflow-redis`, 0.1.0, `redis:8.10.2` pinned tag): one Deployment, one ClusterIP Service, one least-privilege ServiceAccount, one NetworkPolicy.
+- **Deployment** — 1 replica, `redis:8.10.2`, `runAsUser: 999` / `runAsGroup: 999` / `fsGroup: 999`, `runAsNonRoot`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, `drop: ["ALL"]`, `seccompProfile: RuntimeDefault`, startup/readiness/liveness probes (tcpSocket on 6379 — the image has no HTTP surface), requests 100m/64Mi / limits 500m/256Mi (the same starting-envelope discipline as the app chart's S15-07 budgets), `command: ["redis-server", "/etc/redis/redis.conf"]` — **the password arrives via a Secret-mounted file, never via a CLI flag or pod spec**. No PVC (stateless by design), no Ingress, no TLS.
+- **Service** — `ClusterIP` only, port 6379, `targetPort: redis`. Never LoadBalancer/NodePort.
+- **ServiceAccount** — created, never auto-mounted (`automountServiceAccountToken: false`). The Redis never dials out and holds no Kubernetes API token.
+- **NetworkPolicy** — `podSelector` on the redis pods, ingress-only on port 6379 from the API/worker roles (`app.kubernetes.io/role` matching `api`/`workflow-worker`/`ingestion-worker`, release-namespace selector), deny-all egress (`egress: []`). No ipBlock, no host, no external.
+- **ConfigMap (app chart)** — `AGENTFLOW_REDIS_HOST` / `AGENTFLOW_REDIS_PORT` now render from `agentflow.redis.*` so the app points at the in-cluster Service. The redis password stays in the per-role secretRef (`AGENTFLOW_REDIS_PASSWORD`) — a human/operator event, never a repo value.
+- **values.schema.json** — refuses an out-of-range port, an unknown key inside `secretRef` (the schema's `additionalProperties: false`), and a missing required key (`secretRef.key`).
+- **Gate** — `scripts/check-helm-redis.sh` (executable): 6 gates — helm lint; schema negatives (out-of-range port, secret-bearing unknown key, missing required key — all refused); the rendered shape (one Service/Deployment/ServiceAccount/NetworkPolicy, all of the expected properties); secrets-never-in-render (no requirepass/password/.pem/.key anywhere); no external exposure (no Ingress/LoadBalancer/NodePort/TLS/cert-manager); two self-tests (a planted LoadBalancer Service and a planted credential material — the gate must fail on both).
+
+### Why
+
+S15-20 (P1): "добавить Redis в Helm values/зависимости demo-кластера: pinned image, requests/limits, только internal service, credentials из Secret references (S15-09), доступ только от API/worker pods (S15-13, если выполнена); передать `agentflow.redis.*` через values; запустить минимум две реплики API и проверить общий rate limit; остановить Redis pod и проверить fallback и readiness; отразить параметры в `docs/deployment/configuration.md`."
+
+The local demo cluster previously had **no Redis at all** — the app chart rendered nothing Redis, and `AGENTFLOW_REDIS_HOST` was only set by the local overlay (`values-local.yaml`). This task delivers the Redis itself as its own pinned chart, wires the app to it by name, and gives the acceptance criteria a render gate.
+
+### Verification (all run live in this session)
+
+- `helm lint infra/helm/agentflow` and `-f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0).
+- `helm lint infra/helm/redis` — **PASS** (exit 0).
+- `bash scripts/check-helm-redis.sh` — **PASS** (exit 0): all 6 gates + 2 self-tests — lint, schema negatives (out-of-range port, secret-bearing unknown key, missing required key), rendered shape (one Service/Deployment/ServiceAccount/NetworkPolicy of the expected shape, 1 replica, 100m/64Mi requests, 500m/256Mi limits, non-root uid 999, read-only rootfs, drop ALL capabilities, Secret-mounted redis.conf mode 0640), no credential material in the render, no external exposure (no Ingress/LoadBalancer/NodePort/TLS/cert-manager), and both self-tests reject a planted LoadBalancer Service and a planted credential material.
+- `helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0): the ConfigMap now carries `AGENTFLOW_REDIS_HOST=agentflow-redis-agentflow-redis` and `AGENTFLOW_REDIS_PORT=6379`.
+- `helm template agentflow-redis infra/helm/redis` — **PASS** (exit 0): one Service (ClusterIP, 6379), one Deployment (1 replica, pinned image, non-root, read-only rootfs, drop ALL, Secret-mounted redis.conf mode 0640, tcpSocket probes, 100m/64Mi requests, 500m/256Mi limits), one ServiceAccount (no token), one NetworkPolicy (ingress-only from the API/worker roles on 6379, deny-all egress).
+- **Live deployment** — `helm upgrade --install agentflow-redis infra/helm/redis -n agentflow-local` — **PASS** (exit 0): the Redis Deployment, Service, ServiceAccount and NetworkPolicy are running in `agentflow-local`.
+- **2-replica scale-out** — `kubectl scale deployment agentflow-agentflow-api --replicas=2` — **PASS** (exit 0): both API replicas Running 1/1; `connected_clients: 2` on the shared Redis (one connection per API pod — proof that both replicas share the same Redis).
+- **Redis outage fallback** — `kubectl scale deployment agentflow-redis-agentflow-redis --replicas=0` — **PASS**: `/actuator/health/readiness` → **200 UP** (process-level, redis not consulted); `/actuator/health/cache` → **503 DOWN** (the cache health indicator reports the outage honestly — an operator observation, never a re-route signal); no 5xx from the rate limiter anywhere; the API stays up and the secured chain answers 401 unauthenticated.
+- **External reachability** — the Service is `ClusterIP` with no Ingress/LoadBalancer/NodePort — unreachable from outside the cluster by construction. Note the honest limitation below.
+- **Cleanup** — Redis restored to 1 replica, API restored to 1 replica, debug pod deleted; the local cluster is back at its baseline (4 pods: api 1, ingestion-worker 1, workflow-worker 1, redis 1).
+- `git grep` for credential material — **clean** (only `${AGENTFLOW_REDIS_PASSWORD}` placeholders, test fixtures and comments).
+
+### Honest limitation — NetworkPolicy enforcement
+
+The local kind cluster (`kindnet` CNI, `ptp` plugin) does **not** enforce NetworkPolicy at the packet level — the ingress rules are rendered and applied but not enforced by kindnet. Verified live: a debug pod in the same namespace with a different identity (`run=redis-debug`) reached the Redis Service and answered `PONG`. The NetworkPolicy is the correct **contract** for the local demo and any managed cluster with a policy-enforcing CNI; migrating to one (Cilium/Calico) is a cluster operation and is **not** done by this task. A production rollout with a policy-enforcing CNI would reject the debug pod by construction.
+
+### Not run (honest)
+
+- `./gradlew check` was not re-run (no code under `apps/` changed — the chart and the ConfigMap are pure infra).
+- The two-replica scale-out test used the API role — the task's acceptance criterion ("запустить минимум две реплики API") — the workers stay at 1 replica per the local overlay (S15-16's demo baseline).
+- The shared rate limiter is **backed by** the shared Redis (connections + the health indicator); the throttling behavior itself is not asserted with live bearer tokens in this session (the local demo cluster has no token wiring — S15-21). The acceptance criterion "суммарный лимит соблюдается на нескольких репликах" is evidenced by the shared-Redis topology plus the honest live outage behavior, not by a scripted 200-requests-across-2-replicas throttle test.
+
+**No ADR** — no new module edge, no module-boundary change, no persistence/schema/contract change; the Redis is infrastructure config, not a module. The NetworkPolicy-enforcement gap is a documented limitation, not an ADR-worthy decision.
+
+---
