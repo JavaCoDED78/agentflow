@@ -1,12 +1,33 @@
 {{- if .Values.serviceAccount.create }}
+{{/*
+Least-privilege service accounts — one per enabled role, plus one for the migration
+Job (S15-12). The app holds no Kubernetes API token, so the token is never
+auto-mounted (automountServiceAccountToken: false); the chart grants NO RBAC at
+all — no Role / ClusterRole / RoleBinding / ClusterRoleBinding is rendered, and
+no role ever runs under the cluster-admin identity.
+*/}}
+{{- range $role, $cfg := .Values.roles }}
+{{- if $cfg.enabled }}
+---
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "agentflow.serviceAccountName" . | quote }}
+  name: {{ include "agentflow.roleServiceAccountName" (dict "root" $ "role" $role) | quote }}
   labels:
-    {{- include "agentflow.labels" . | nindent 4 }}
-# The app holds no Kubernetes API token; the SA token is never auto-mounted
-# (S15-12 tightens this further). Set to true only when a controller actually
-# needs the API.
-automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+    {{- include "agentflow.labels" $ | nindent 4 }}
+    app.kubernetes.io/role: {{ $role | quote }}
+automountServiceAccountToken: false
+{{- end }}
+{{- end }}
+{{- if .Values.migrations.enabled }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "agentflow.roleServiceAccountName" (dict "root" $ "role" "migrations") | quote }}
+  labels:
+    {{- include "agentflow.labels" $ | nindent 4 }}
+    app.kubernetes.io/role: migrations
+automountServiceAccountToken: false
+{{- end }}
 {{- end }}

@@ -16,7 +16,7 @@
 # The chart publishes exactly ONE external surface — the API ingress (S15-11, see the
 # `ingress` block) — and nothing else. The local overlay renders it disabled (the local
 # kind cluster carries no ingress controller); a prod-like profile enables TLS + a
-# placeholder-free host. The least-privilege SA is shared (S15-12 splits it per role).
+# placeholder-free host. The least-privilege SA is per-role (S15-12).
 # The migration Job is rendered by the same chart (S15-10, see the `migrations` block
 # below). Secrets never live in this file: only *references* to pre-created Secrets.
 # Create the real Secrets out of band (kubectl create secret generic agentflow-local-secrets \
@@ -94,12 +94,16 @@ roles:
 nameOverride: ""
 fullnameOverride: ""
 
-# Least-privilege service account, SHARED by all three roles. The app holds no Kubernetes API
-# token, so the token is not auto-mounted (S15-12 tightens this — separate accounts per role).
+# Least-privilege service accounts — ONE PER ROLE (S15-12), never shared. The app holds
+# no Kubernetes API token, so the SA token is never auto-mounted; the chart grants NO RBAC
+# at all — no Role / ClusterRole / RoleBinding / ClusterRoleBinding is rendered, and no
+# workload ever runs under the cluster-admin identity. The per-role SA name is derived as
+# <fullname>-<role> (the migration Job carries <fullname>-migrations) — no name override,
+# no shared escape hatch, and no automount knob — the SA token is never auto-mounted by
+# construction. `create: false` is the only switch: the chart then renders no SA
+# manifests and the workloads reference the (pre-created, external) per-role names.
 serviceAccount:
   create: true
-  name: ""                            # empty = fullname; set to reuse an existing SA
-  automountServiceAccountToken: false
 
 # Pod-level annotations. Empty by default; inject only what the orchestrator needs.
 podAnnotations: {}

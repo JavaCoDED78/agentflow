@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/JavaCoDED78/agentflow/tree/main/infra/helm/agentflow/values.schema.json",
   "title": "AgentFlow Helm values",
-  "description": "Values for the AgentFlow chart. Checked by helm lint; a typo fails the gate loudly. The chart renders the three role Deployments (api / workflow-worker / ingestion-worker) from one image. No setting anywhere in this file carries credential material — Secret references are names only.",
+  "description": "Values for the AgentFlow chart. Checked by helm lint; a typo fails the gate loudly. The chart renders the three role Deployments (api / workflow-worker / ingestion-worker) from one image — with one least-privilege ServiceAccount per role (S15-12), no RBAC, no cluster-admin. No setting anywhere in this file carries credential material — Secret references are names only.",
   "type": "object",
   "additionalProperties": false,
   "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "probes", "migrations", "ingress"],
@@ -58,10 +58,9 @@
     "serviceAccount": {
       "type": "object",
       "additionalProperties": false,
+      "required": ["create"],
       "properties": {
-        "create": { "type": "boolean" },
-        "name": { "type": "string" },
-        "automountServiceAccountToken": { "type": "boolean" }
+        "create": { "type": "boolean" }
       }
     },
     "podAnnotations": {

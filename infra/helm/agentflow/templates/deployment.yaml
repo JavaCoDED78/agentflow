@@ -30,8 +30,8 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "agentflow.serviceAccountName" $ | quote }}
-      automountServiceAccountToken: {{ $.Values.serviceAccount.automountServiceAccountToken }}
+      serviceAccountName: {{ include "agentflow.roleServiceAccountName" (dict "root" $ "role" $role) | quote }}
+      automountServiceAccountToken: false
       {{- with $.Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

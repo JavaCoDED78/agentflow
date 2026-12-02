@@ -228,6 +228,25 @@ Walks the acceptance criterion end to end:
 
 The Keycloak token endpoint is the one documented exception to "only the API": it is reached through a documented `kubectl port-forward` (local demo) or a separate ingress host owned by the Keycloak task (S15-21), never this chart's Ingress. The admin console is never published by any profile.
 
+## `check-helm-service-accounts.sh` (S15-12)
+
+The least-privilege ServiceAccount policy gate — it proves one least-privilege SA per role (never shared, never cluster-admin), token never auto-mounted, and zero RBAC in the render. It is read-only over the repository except for its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-helm-service-accounts.sh
+```
+
+Walks the acceptance criterion end to end:
+
+1. `helm lint` (default + local overlay) — the schema validates the `serviceAccount` block (no `name` override — names are derived per role);
+2. the default rendered manifests carry **one SA per enabled role** (api / workflow-worker / ingestion-worker) plus the **migrations** SA, each carrying `automountServiceAccountToken: false` and a matching `app.kubernetes.io/role` label;
+3. each Deployment references **its own** role SA (`<fullname>-<role>`) and the migration Job references its own (`<fullname>-migrations`) — no workload ever references a shared or another role's SA; every pod spec carries `automountServiceAccountToken: false`;
+4. the rendered set carries **zero RBAC** — no `Role` / `ClusterRole` / `RoleBinding` / `ClusterRoleBinding` and no `cluster-admin` anywhere — and no pod references the bare pre-S15-12 shared SA;
+5. the local overlay renders the three role SAs (no migrations SA — the Job is disabled) and no `kind: Job` at all;
+6. a self-test proves the gate fails on a planted `ClusterRoleBinding` document and on a planted `automountServiceAccountToken: true` in a Deployment — a gate that cannot fail is not a gate.
+
+The chart never renders RBAC at all: the app holds no Kubernetes API token, it never runs under the cluster-admin identity, and the SA token is never auto-mounted (the render is hard-coded `automountServiceAccountToken: false` — no knob). `serviceAccount.create: false` is the only switch — the chart then renders no SA manifests and the workloads reference pre-created external SAs.
+
 ## `kind-cluster.sh` (S15-04)
 
 The local kind cluster setup/teardown gate. Creates (or reuses) the single-node,
