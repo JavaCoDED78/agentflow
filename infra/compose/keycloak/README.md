@@ -45,10 +45,12 @@ never used.
   git-ignored local `.env`; the Compose default (`local-dev-m2m-secret-rotate-me`)
   is local-only and clearly not a production secret.
 - **`agentflow-api`** — the resource server. It validates incoming user tokens and is
-  the OIDC audience (`aud=agentflow-api`, see the `cloak.audience` value in the root
-  `.env.example`). It does not issue tokens, so it has no login flow, no service
-  accounts and no client secret. Audience matching for the Spring Resource Server is
-  configured in **S04-03**.
+  the OIDC audience (`aud=agentflow-api`). It does not issue tokens, so it has no login
+  flow, no service accounts and no client secret. The audience is the fixed
+  `agentflow.security.audience` in the app config (`application*.yml`) — it is never a
+  `.env.example` value; the only OIDC key the app reads from the environment is
+  `AGENTFLOW_KEYCLOAK_ISSUER_URI` (see the root `.env.example`). Audience matching for
+  the Spring Resource Server is configured in **S04-03**.
 
 ## Client scopes
 

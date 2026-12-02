@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-19 — Deployment guide and configuration reference (P0)](#s15-19--deployment-guide-and-configuration-reference-p0)
 - [S15-18 — Deployment/upgrade runbook (P1)](#s15-18--deploymentupgrade-runbook-p1)
 - [S15-17 — Kubernetes release smoke job (P0)](#s15-17--kubernetes-release-smoke-job-p0)
 - [S15-16 — Scale-out workflow-worker replicas on the live kind cluster (P0)](#s15-16--scale-out-workflow-worker-replicas-on-the-live-kind-cluster-p0)
@@ -113,7 +114,7 @@ The chart now carries **exactly one external surface — the API's Ingress** (`t
 - `helm template agentflow infra/helm/agentflow/ -f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0): **no Ingress**; one API Service.
 - `git diff --check` — clean.
 
-**Not run (honest).** No live `kubectl` install — the local kind cluster remains S15-16+ (the chart is rendered, not deployed); the Ingress is proven at the render level (YAML/hook annotations/schema/lint + the gate), not by a live routing or cert-manager issuance. The TLS render is proven with a placeholder Secret name (`cert-manager-prod-tls`) — cert-manager issuance and the real certificate material are the deploy's concern (S15-19/S15-21), never this chart's. The local overlay disables the Ingress by design (no ingress controller in the local kind cluster). No app code changed — `./gradlew check` was not re-run (the gate, `helm lint`/`helm template` and the secrets gate are the relevant checks for a values/chart/script/docs change). No ADR — the Ingress reuses the already-landed image/svc/values contract; no new module edge, no persistence/schema/contract change, no invariant change.
+**Not run (honest).** No live `kubectl` install — the local kind cluster remains S15-16+ (the chart is rendered, not deployed); the Ingress is proven at the render level (YAML/hook annotations/schema/lint + the gate), not by a live routing or cert-manager issuance. The TLS render is proven with a placeholder Secret name (`cert-manager-prod-tls`) — cert-manager issuance and the real certificate material are the deploy's concern (S15-21), never this chart's. The local overlay disables the Ingress by design (no ingress controller in the local kind cluster). No app code changed — `./gradlew check` was not re-run (the gate, `helm lint`/`helm template` and the secrets gate are the relevant checks for a values/chart/script/docs change). No ADR — the Ingress reuses the already-landed image/svc/values contract; no new module edge, no persistence/schema/contract change, no invariant change.
 
 ---
 
@@ -1073,3 +1074,37 @@ S15-13 (P1): "ограничить сетевые маршруты в Kubernetes
 - `bash scripts/check-helm-service-accounts.sh` — **PASS** (exit 0): one SA per role + the migrations Job.
 - `helm lint infra/helm/agentflow/` and `-f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0).
 - `helm template infra/helm/agentflow` — **PASS** (exit 0): 4 NetworkPolicies (api / workflow-worker / ingestion-worker / migrations), one per enabled workload; no ingress rule in any.
+
+---
+
+## S15-19 — Deployment guide and configuration reference (P0)
+
+### What changed
+
+No chart, image, app or script change — the surfaces this task documents already exist, are verified, and are render-gate-tested. **One template file is fixed** — `.env.example` (the stale keys are the gap between the template and the verifier: nothing read `spring.kafka.bootstrap-servers`, the `ai.provider` / `ai.chat.model` / `ai.api.key` lines or the `cloak.*` keys — the app reads `AGENTFLOW_KAFKA_BOOTSTRAP`, `AGENTFLOW_KEYCLOAK_ISSUER_URI` and `agentflow.ai.provider*`; `infra/compose/keycloak/README.md`'s pointer to the dead `cloak.audience` line is corrected to the real contract). **Two new documents under `docs/deployment/`**:
+
+- **`docs/deployment/README.md`** (new) — the deployment guide: the three deployment surfaces (Compose profiles / the Helm chart / the Argo CD GitOps manifests), the Compose profile table (`core`, `messaging`, `identity`, `ai-local`, `observability`, `full` — services, host ports, the `KAFKA_CLUSTER_ID` requirement), the one image + the three roles (`api` / `workflow-worker` / `ingestion-worker` — container env flags, consumed topics, exposure, replicas, budgets), the Helm values surface (image / roles / serviceAccount / securityContext / service / configMap / probes / migrations / ingress / networkPolicy / name overrides — schema-validated), the required environment and config keys (with what fails boot when missing), the migration Job contract (hook, bounds, exit codes, the forward-only rule), the process-level probes, the resource budgets (with the heap-sizing contract), the rollout/rollback/upgrade order (pre-flight → image update → verify → rollback/forward-fix), the local URLs (Compose/bootRun + kind cluster) and the verification commands — with the pointer to the S15-18 runbook for the operator procedure.
+- **`docs/deployment/configuration.md`** (new) — the configuration reference: the ConfigMap contents (which keys the chart renders and what the local overlay adds), the name-only secret references (`roles.<role>.secretRefs[]` + `migrations.secretRef`), the migration Job contract with its schema bounds, the full schema-validated Helm values surface (required vs optional, default, what each key does, the schema-enforced role/probe/networkPolicy/resource shapes), the fixed resource budgets, the fixed probe envelope, the local development (bootRun + Compose) env keys (with real defaults), the required-vs-optional summary per surface, and the `.env.example` contract — the stale lines are removed (`spring.kafka.bootstrap-servers=localhost:9092`, the `ai.provider` / `ai.chat.model` / `ai.api.key` lines and the whole `cloak.*` block are gone — nothing reads them) and replaced with the keys the app actually reads: `AGENTFLOW_KAFKA_BOOTSTRAP`, `AGENTFLOW_KEYCLOAK_ISSUER_URI`, `agentflow.ai.provider` / `agentflow.ai.provider.openai.{model|base-url}` + `OPENAI_API_KEY` (see the ai/provider-configuration docs).
+
+**Index updates** — `docs/README.md` (tree `deployment/` entry + two table rows — the guide and the reference), `docs/runbooks/README.md` (the deployment guide + reference named next to the deployment/upgrade runbook). `CHANGELOG.md` (Unreleased/Added entry). `.env.example` (the stale keys fixed — the reference's explicit call-out from the previous revision superseded), `infra/compose/keycloak/README.md` (the dead `cloak.audience` pointer corrected).
+
+### Why
+
+S15-19 (P0): "опубликовать deployment guide и справочник конфигурации — зафиксировать Compose profiles, Helm values, API/worker/ingestion roles, required environment/config keys, secret references, migration Job, probes, resource/readiness, rollout/rollback, local URLs и verification. Результат: `docs/deployment/README.md` и `docs/deployment/configuration.md`. Приёмка: новичок может развернуть приложение из чистого checkout без догадок." The chart, the budgets, the probes and the migration Job already carry their own render gates (S15-05…S15-18); what was missing was the onboarding entry point that connects them: one guide that answers "how do I deploy this" cold, and one reference that answers "what is each key, where does it live, what fails boot when it is missing". The two documents are written against the *verified* surfaces (schema, gates, live cluster) and never against a wish — every command in the guide was re-run in this session and passed.
+
+### Verification
+
+- `helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0).
+- `helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml > /dev/null` — **PASS** (exit 0).
+- `bash scripts/check-helm-secrets.sh` — **PASS** (exit 0): the rendered values, manifests, release artifact, Git tree and `.env.example` are clean.
+- `bash scripts/check-helm-ingress.sh` — **PASS** (exit 0): default render one Ingress → API only; local overlay no Ingress; TLS contract enforced by the schema.
+- `bash scripts/check-helm-service-accounts.sh` — **PASS** (exit 0): one SA per role + the migration Job; zero RBAC; token never auto-mounted; local overlay renders three role SAs, no Job.
+- `bash scripts/check-helm-network-policies.sh` — **PASS** (exit 0): one policy per role + the Job, deny-all ingress, bounded egress, no external host; self-tests reject a planted ipBlock and a planted worker ingress rule.
+- `docker compose --file infra/compose/docker-compose.yml --profile core config --quiet` — **PASS** (exit 0).
+- `bash scripts/smoke-k8s.sh` — **PASS** (exit 0): 9 passed / 3 skipped / 0 failed — the live cluster (kind `agentflow-local`, release `agentflow`, revision 13 = the baseline render) — migration Job SKIP (the local overlay disables it — honest skip, not a pass), DB access SKIP (no bearer token), deterministic workflow SKIP (no token/workflow id).
+- `git diff --check` — clean.
+- `bash scripts/check-helm-secrets.sh` (post-fix re-run) — **PASS** (exit 0): `.env.example` is placeholder-only and carries only the keys the app reads.
+
+**Not run (honest).** No chart / app / image change was made — `./gradlew check` was not re-run (nothing under `apps/` changed; the Gradle gate is the wrong tool for a docs-only surface). The live `smoke-k8s.sh` was run against the *existing* local cluster (baseline state, revision 13 — the post-S15-18 restored baseline); no new deployment was performed and no live `helm upgrade` was executed. No ADR — no new module edge, no persistence/schema/contract change, no invariant change, no outbound tool contract change. No Argo CD sync was attempted (manifests-only by design, S15-14).
+
+---

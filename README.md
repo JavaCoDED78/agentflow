@@ -125,6 +125,8 @@ profile for `DEBUG` logging:
 
 [`kind`](https://kind.sigs.k8s.io/) (v0.33.0, pinned) is the local Kubernetes tool (`S15-04`) — the smallest option that runs on the existing Docker Desktop / Docker Engine, with no driver plumbing (`minikube` is the heavier alternative, `k3d` the other valid one). The cluster is a single control-plane node — Kubernetes 1.37.0, digest-pinned to `kindest/node:v1.37.0` — named `agentflow-local`, and is created and deleted entirely by the script; there are no imperative commands:
 
+**Deploying and configuring.** The deployment guide — Compose profiles, the one image, the API / workflow-worker / ingestion-worker roles, the secret references, the migration Job, probes, resource budgets, rollout/rollback and local URLs — is [`docs/deployment/README.md`](docs/deployment/README.md); the per-key configuration reference is [`docs/deployment/configuration.md`](docs/deployment/configuration.md). The operator procedure (image update, migration ordering, rollback limitations) is the [deployment/upgrade runbook](docs/runbooks/deployment.md) (S15-18).
+
 ```bash
 bash scripts/kind-cluster.sh up       # create the cluster and wait for the node to become Ready
 bash scripts/kind-cluster.sh status   # print the cluster list and nodes
