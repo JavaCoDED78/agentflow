@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-17 — Kubernetes release smoke job (P0)](#s15-17--kubernetes-release-smoke-job-p0)
 - [S15-16 — Scale-out workflow-worker replicas on the live kind cluster (P0)](#s15-16--scale-out-workflow-worker-replicas-on-the-live-kind-cluster-p0)
 - [S15-15 — Verify rollout/rollback (P0)](#s15-15--verify-rolloutrollback-p0)
 - [S15-14 — Argo CD GitOps: least-privilege project, pinned Application, sync-safety contract](#s15-14--argo-cd-gitops-least-privilege-project-pinned-application-sync-safety-contract)
@@ -821,6 +822,52 @@ The S15-01 image scan (and the dependency scan) blocked its first gate run on 24
 
 - `docs/adr/ADR-027-dependency-cve-fixes.md` (new) + `docs/adr/README.md` register row.
 - `docs/security/scan-policy.md` (current state: gate passes, registry empty), `docs/architecture/dependency-management.md` (verified matrix + CVE-fix section), `docs/devlog/sprint-14-resilience.md` (S14-11 follow-up section), `CHANGELOG.md`, this entry.
+
+---
+
+## S15-17 — Kubernetes release smoke job (P0)
+
+### What changed
+
+No chart, image or app change was needed — the live local cluster already carries the three roles, the probes and the startup markers a smoke gate needs. **This section is the live release-smoke verification: a new `scripts/smoke-k8s.sh` (executable) that proves a deployed release actually works before a release is allowed to proceed, and blocks the release with diagnostics when it does not.**
+
+### What the script checks
+
+Two input groups, honestly skipped rather than faked, and one hard gate per role:
+
+- **gate (always):** the release exists and is deployed (`helm status`), **every role Deployment is Ready** (`kubectl rollout status`, bounded by `--timeout`), the **API serves the process-level probes** (readiness and liveness → 200, via a bounded port-forward), the **API answers through the secured chain** (`401` unauthenticated), every **worker pod is up and past the application startup marker** (`Started AgentflowApplication` in the logs, `poll loop started` when present), and a **migration Job** — when the release carries one — completed (`kubectl wait --for=condition=complete`; absent → SKIP, reported, never faked).
+- **evidence (only when the environment carries a database and a bearer token):** **DB access** — the authenticated `GET /api/v1/workflows` answers 200 (skipped honestly when `AGENTFLOW_SMOKE_TOKEN` is absent); and a **simple deterministic workflow** — create (202) → drive to a terminal state within a bounded budget → end SUCCEEDED (skipped honestly when the token / pinned workflow id is absent). Both activate when the environment provides the token (`AGENTFLOW_SMOKE_TOKEN`) and a pinned workflow id (`AGENTFLOW_SMOKE_WORKFLOW_ID`) — the Keycloak token wiring for the smoke job is S15-21, so the local demo cluster skips them.
+
+**Failure handling (the point of the gate):** on any failure the script collects the failing workload's pod logs (current and `--previous`), pod state and namespace events, prints them, and exits 1. **A deployment that is not ready within the timeout is a failed release** — and the service/pod-level checks for that role are skipped, never fake-passed, because a stale ReplicaSet may still be serving (helm does not roll a revision back by itself) so their result would be misleading about the new release. The deployment-readiness check is the discriminator; everything else is supporting evidence. Diagnostics are also collected for the api role when the release is not deployed.
+
+### Environment
+
+- kind cluster `agentflow-local` (S15-04), Helm 4.3.2, chart 0.9.0, namespace `agentflow-local`, release `agentflow` — baseline at S15-16's final deployed state (revision 7, image tag `local-2`), restored before the evidence below.
+
+### Evidence (S15-17)
+
+1. **Healthy baseline** — `bash scripts/smoke-k8s.sh` → **PASS** (exit 0): 9 passed / 3 skipped / 0 failed:
+   `release deployed`, `deployment api ready`, `deployment workflow-worker ready`, `deployment ingestion-worker ready`, `api readiness probe (200)`, `api liveness probe (200)`, `api secured (401 unauthenticated)`, `worker workflow-worker started`, `worker ingestion-worker started`; skipped: `migration Job` (not present — the local overlay disables it), `DB access` (no bearer token), `deterministic workflow` (no bearer token / workflow id).
+2. **Blocked broken release (the acceptance check)** — `helm upgrade agentflow infra/helm/agentflow -n agentflow-local -f infra/helm/agentflow/values-local.yaml --set image.tag=broken` → **revision 10**, deployed (helm never rolls back by itself). `bash scripts/smoke-k8s.sh --timeout 60` → **FAIL** (exit 1): 3 failed — `deployment api not ready`, `deployment workflow-worker not ready`, `deployment ingestion-worker not ready` — with the pod logs / state / namespace events printed for each failing role; the API probes and secured chain were **skipped** (deployment not ready — service may route to stale pods), the workers were **skipped** (stale pod logs would pass trivially), and `SMOKE TEST: FAIL — checks: 1 passed, 6 skipped, 3 failed`. Two sabotage runs were done (revisions 8 and 10 — the first run with the pre-fix script false-passed the stale pods, which is why the skip semantics now exists); the second (60 s timeout) is the captured evidence above.
+3. **Recovery** — `helm rollback agentflow 7 -n agentflow-local` → deployed; all Deployments 1/1 → `bash scripts/smoke-k8s.sh` → **PASS** (exit 0, 9 passed / 3 skipped / 0 failed).
+
+The revisions 8–11 (two sabotage upgrades + the rollbacks) remain visible in `helm history` and are deliberately not deleted, same convention as S15-16 — the final deployed state is revision 11 (`Rollback to 7`, identical rendered content to revision 7: image tag `local-2`).
+
+### Why
+
+S15-17 (P0): "проверить API, readiness, DB access, worker startup и простое deterministic workflow; при failure собирать pod logs/events. Результат: smoke script/CI stage. Приёмка: smoke test блокирует продвижение неисправного релиза." The gate is the release's last word before a release proceeds: the **deployment-readiness check is the discriminator** (it fails a broken release even though the stale pods keep serving the service — the S15-15 failure mode), and every downstream check is honestly skipped or reported rather than faked — a gate that cannot fail is not a gate, and a gate that green-lights a broken release is worse than no gate.
+
+### Honest boundaries
+
+- **No CI stage in this change.** `.github/workflows/` carries only the security render gates; a CI job that runs this script needs a cluster in the runner (kind + kubectl + docker) and is deliberately not wired here — it would be an unverifiable file in this repo today. The script is the self-contained deliverable; wiring it into a release pipeline is a follow-up (and it is the natural home for S15-21's token wiring).
+- **Authenticated DB access / deterministic workflow checks** — skipped honestly in the local demo cluster (no database by design). They activate with `AGENTFLOW_SMOKE_TOKEN` + `AGENTFLOW_SMOKE_WORKFLOW_ID`; the token acquisition itself is S15-21's contract.
+- **Migration Job completion** — the local overlay disables it, so the check is SKIP here; the wait path (`kubectl wait --for=condition=complete`) is exercised when a release carries a Job (default overlay).
+- **No re-tune of the resource envelopes** — S15-16 and S15-07 leave the budgets as starting envelopes; this smoke gate does not measure or re-tune them. S15-16's "re-tune pending S15-17" note is superseded — S15-17 owns the gate, not the re-tune.
+- No `./gradlew check` — no source, chart, config or gate change was made; the live helm/kubectl procedure and the negative/positive evidence above are the relevant checks.
+
+### Docs
+
+- `scripts/smoke-k8s.sh` (new, executable), `scripts/README.md` (new section), `README.md` (§4), `infra/helm/README.md` (new subsection), `CHANGELOG.md` (this entry), this devlog section.
 
 ---
 
