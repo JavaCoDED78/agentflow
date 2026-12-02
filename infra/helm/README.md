@@ -67,7 +67,7 @@ limit — the `MaxRAMPercentage=50.0` pin (below) leaves the heap at 50 % of the
 The `ingestion-worker` role carries headroom rather than an invented-small number: Tika/PDFBox
 and the embedding path are not measured yet, so it declares `250m / 768Mi` request and
 `1000m / 1.5Gi` limit until the first build against this chart is measured. These are
-starting envelopes, not SLOs — S15-17 will re-tune them from real measurements.
+starting envelopes, not SLOs — re-tune them from real measurements once a live database-backed deployment exists.
 
 Heap sizing is the image's contract, not the chart's: `infra/docker/Dockerfile` pins
 `-XX:MaxRAMPercentage=50.0`, so the JVM sizes its heap from the container's memory limit
@@ -217,6 +217,15 @@ The ingress rule exists only when `networkPolicy.ingress.allowedFrom` is set —
 
 The whole surface is gated by `scripts/check-helm-network-policies.sh` (below): lint, one policy per workload + the migrations Job, deny-all ingress by default, bounded namespace+port egress (no ipBlock/host/external; the API carries the full default set, the workers carry no Keycloak, the Job carries only postgres), the prod-like `allowedFrom` render carries exactly ONE api ingress rule from the declared identity (workers stay deny-all), the local overlay stays deny-all, and self-tests prove the gate fails on a planted ipBlock rule and a planted worker ingress rule.
 
+### Release smoke gate (S15-17)
+
+One live-cluster gate that proves a deployed release actually works — the last check before a release is allowed to proceed. `scripts/smoke-k8s.sh` (executable) is the deliverable; it is **not** a CI job in this repo (the release pipeline does not exist yet — a CI wiring would be an unverifiable file, so the script stands alone). It checks, in order:
+
+- **gate (always):** the release exists and is deployed (`helm status`); **every role Deployment is Ready** (`kubectl rollout status`, bounded by `--timeout`); the **API serves the process-level probes** (readiness and liveness → 200, via a bounded port-forward); the **API answers through the secured chain** (`401` unauthenticated); every **worker pod is up and past the application startup marker** (`Started AgentflowApplication` in the logs — `poll loop started` when present); and a **migration Job** (when the release carries one) completed (`kubectl wait --for=condition=complete`; absent → SKIP — reported, never faked).
+- **evidence (only with a database and a bearer token):** **DB access** (authenticated `GET /api/v1/workflows` → 200) and a **simple deterministic workflow** (create → 202, drive to a terminal state within a bounded budget, end SUCCEEDED). Both are skipped honestly unless `AGENTFLOW_SMOKE_TOKEN` and `AGENTFLOW_SMOKE_WORKFLOW_ID` are set — the local demo cluster (no database by design) reports exactly those skips; the token wiring is S15-21's contract.
+
+On any failure the script collects the failing workload's pod logs (current and `--previous`), pod state and namespace events, prints them, and exits 1. A deployment that is not ready within the timeout is a **failed release** — the service/pod-level checks for that role are skipped, never fake-passed: a stale ReplicaSet may still be serving (helm does not roll a revision back by itself), so their result would be misleading about the new release. The deployment-readiness check is the discriminator; everything else is supporting evidence.
+
 ### Verify
 
 ```bash
@@ -261,6 +270,13 @@ helm template agentflow infra/helm/agentflow | grep -A12 "kind: Job"
 # outage window, asserts the probes stay 200 while the aggregate reports the outage
 # (503), the container stays up, and the aggregate recovers to 200 once Redis is back.
 bash scripts/smoke-probes.sh
+
+# The live release smoke gate (S15-17) — the last word before a release proceeds:
+# verifies a deployed release (helm status, every role Deployment Ready, API probes,
+# the secured chain, worker startup markers, the migration Job when present, DB access
+# and a deterministic workflow when the environment carries a database + bearer token).
+# On failure it prints the failing workload's pod logs/state/events and exits 1.
+bash scripts/smoke-k8s.sh
 ```
 
 `helm lint` enforces `values.schema.json`; `helm template` renders the manifests

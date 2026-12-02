@@ -154,7 +154,7 @@ JVM sizes its heap from the container limit — not the host's — at runtime.
 **Not run (honest).** The ingestion-worker role is verified at the render level only — it
 needs the messaging profile to exercise; it is not smoke-run here. The held memory caps
 are a single-sample bound, not an SLO — the per-role budgets are starting envelopes
-(S15-07), re-tuned from real measurements in S15-16/S15-17. The image is built in the
+(S15-07), re-tuned from real measurements once a live database-backed deployment exists. The image is built in the
 normal way (`docker build -f infra/docker/Dockerfile .`) unless `--image` is passed.
 
 ## `smoke-probes.sh` (S15-08)
@@ -316,3 +316,42 @@ the pinned binary once (see `README.md`). If the cluster fails to come up with a
 unhealthy-kubelet error, Docker Desktop exposes cgroup v1 — the remedy is the
 `cgroup v2` WSL2 kernel command line in `README.md` §4. Requires a host where the
 Docker daemon reports `Cgroup Version: 2`.
+
+## `smoke-k8s.sh` (S15-17)
+
+The live Kubernetes release smoke gate — the last check before a release is allowed
+to proceed. It proves a deployed release actually works, and blocks the release with
+diagnostics when it does not. It needs a deployed release (a kind/local cluster —
+`scripts/kind-cluster.sh up`, then the Helm install — or a prod-like cluster), and
+`kubectl` + `helm` + `curl` on PATH.
+
+```bash
+bash scripts/smoke-k8s.sh                                   # release=agentflow, namespace=agentflow-local
+bash scripts/smoke-k8s.sh --namespace agentflow-prod --release agentflow
+bash scripts/smoke-k8s.sh --token $AGENTFLOW_SMOKE_TOKEN --workflow $AGENTFLOW_SMOKE_WORKFLOW_ID
+bash scripts/smoke-k8s.sh --help
+```
+
+Walks the acceptance criterion end to end:
+
+1. the release exists and is deployed (`helm status`);
+2. **every role Deployment is Ready** (`kubectl rollout status`, bounded by `--timeout`) — this is the discriminator: a deployment that is not ready within the timeout is a **failed release**, and the service/pod-level checks for that role are skipped, never fake-passed (a stale ReplicaSet may still be serving — helm does not roll a revision back by itself);
+3. the **API serves the process-level probes** (readiness and liveness → 200, via a bounded port-forward);
+4. the **API answers through the secured chain** (`401` unauthenticated);
+5. every **worker pod is up and past the application startup marker** (`Started AgentflowApplication` in the logs, `poll loop started` when present);
+6. a **migration Job** (when the release carries one) completed (`kubectl wait --for=condition=complete`; absent → SKIP — reported, never faked);
+7. **DB access** — only with a bearer token: the authenticated `GET /api/v1/workflows` answers 200 (skipped honestly when `AGENTFLOW_SMOKE_TOKEN` is absent);
+8. a **simple deterministic workflow** — only with a bearer token and a pinned workflow id: create (202) → drive to a terminal state within a bounded budget → end SUCCEEDED (skipped honestly when `AGENTFLOW_SMOKE_TOKEN` / `AGENTFLOW_SMOKE_WORKFLOW_ID` is absent).
+
+On any failure the script prints the failing workload's pod logs (current and
+`--previous`), pod state and namespace events, and exits 1. `--token` / `--workflow`
+read `AGENTFLOW_SMOKE_TOKEN` / `AGENTFLOW_SMOKE_WORKFLOW_ID` from the environment; the
+token value is never printed (the run header reports only "present"/"absent").
+
+**Not run (honest).** This gate is not a CI job — the release pipeline does not exist
+in this repository yet, so the script is the deliverable and a CI wiring is a follow-up
+(the local demo cluster — no database, no broker by design — reports the DB access and
+deterministic-workflow checks as SKIP, and the absent migration Job as SKIP). The
+migration Job's `kubectl wait` path is exercised when a release carries a Job (default
+overlay); the local overlay disables it. No resource-envelope re-tune — the budgets stay
+as rendered.
