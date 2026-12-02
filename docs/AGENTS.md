@@ -15,6 +15,7 @@ Documentation as code: current, verifiable, one owner per topic. General rules a
 | `tools/`, `ai/`, `rag/`, `evaluation/` | tool registry, provider configuration, RAG pipeline, eval sets |
 | `observability/` | standards, metric catalogue, SLOs |
 | `storage/` | Garage adapter developer guide (`garage-s3.md`, S07-06J + S10-02H) |
+| `deployment/` | the deployment guide (`README.md`) + the configuration reference (`configuration.md`) |
 | `runbooks/` | operator actions for alerts and failures |
 | `load-tests/` | k6 scenarios, reports and environment description |
 | `testing/` | test strategy (`README.md`) + the failure matrix (outage scenarios) |

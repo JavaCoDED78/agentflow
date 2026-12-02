@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-19 — Deployment guide and configuration reference** (incl. `.env.example` stale-key correction) — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-19--deployment-guide-and-configuration-reference-p0)
 - **S15-18 — Deployment/upgrade runbook** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-18--deploymentupgrade-runbook-p1)
 - **S15-17 — Kubernetes release smoke job** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-17--kubernetes-release-smoke-job-p0)
 - **S15-16 — Scale-out workflow-worker replicas on the live kind cluster** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-16--scale-out-workflow-worker-replicas-on-the-live-kind-cluster-p0)

@@ -1,0 +1,195 @@
+# AgentFlow configuration reference
+
+> **Status:** Accepted
+> **Owner:** engineering
+> **Task:** `S15-19`
+> **Upstream reference:** `AGENTFLOW_ARCHITECTURE_AND_PLAN.md` (Sprint 15, `S15-19`) ·
+> `infra/helm/README.md` · `infra/helm/agentflow/values.yaml` · `infra/helm/agentflow/values.schema.json` ·
+> `infra/compose/docker-compose.yml` · `.env.example` · `apps/agentflow-app/src/main/resources/application.yml` /
+> `application-kubernetes.yml` / `application-local.yml`
+> **Purpose:** every configuration key the deployment surface reads — required vs optional, where it lives
+> (ConfigMap / Secret / environment), what the safe default is, and what fails boot when it is missing.
+> The Helm chart's schema-validated values surface is the enforcement boundary: a missing, extra or
+> mistyped key fails `helm lint`/`helm template` **before** the pod ever starts.
+
+---
+
+## Kubernetes / Helm — what the chart renders
+
+The chart (`infra/helm/agentflow/`) renders, per enablement: three role Deployments + one
+ClusterIP Service (API only) + one ConfigMap + one least-privilege ServiceAccount per role + one
+NetworkPolicy per workload + one migration Job + one Ingress (API only). The chart never renders a
+`PersistentVolumeClaim`, a `StatefulSet` or any data plane — PostgreSQL, Kafka, Redis, Garage and
+Keycloak are external to the chart and are never rendered by it.
+
+### ConfigMap (chart-rendered, non-secret)
+
+`infra/helm/agentflow/templates/configmap.yaml` — the app reads these **env vars** through `envFrom`
+(the app reads `AGENTFLOW_KEYCLOAK_ISSUER_URI` as an explicit `${...}` placeholder; `AGENTFLOW_KAFKA_PRODUCER_ENABLED` is
+relaxed-bound onto the typed `agentflow.kafka.producer` — both arrive via the same `envFrom`). Values live in `values.yaml` (`configMap.data`), overridden by the overlay;
+the schema makes `configMap.data` an object of string values and the default is exactly two keys.
+
+| Key | Default (`values.yaml`) | Overlay (`values-local.yaml`) | Required | Notes |
+|---|---|---|---|---|
+| `SPRING_PROFILES_ACTIVE` | `kubernetes` | (unchanged) | **yes** | Selects the `kubernetes` profile — never `local`, never `prod`-like |
+| `AGENTFLOW_DEPLOYMENT_ENVIRONMENT` | `kubernetes` | (unchanged) | **yes** | Deployment tagging / telemetry environment |
+| `AGENTFLOW_KEYCLOAK_ISSUER_URI` | (absent — the kubernetes profile renders it via the overlay, or nowhere) | `http://localhost:8083/realms/agentflow` | **yes — no default in the kubernetes profile** | The realm URL that signs tokens; missing → **boot fails loudly**, for every deployment, not just the local demo |
+| `AGENTFLOW_KAFKA_PRODUCER_ENABLED` | (absent — the kubernetes profile defaults the producer to `true`) | `"false"` | no | Relaxed binding on the typed `agentflow.kafka.producer.enabled` — the local demo has no broker, so the overlay disables the publisher bean; **a real deployment never sets this** |
+
+Secrets never ride in a ConfigMap. They arrive via `envFrom` secretRef (see [Secrets](#secrets-envfrom-secretref--name-only)).
+
+### Secrets (envFrom secretRef — name only)
+
+The chart wires secrets **name-only** — no credential field is ever committed, rendered or logged:
+
+| Secret | Rendered where | Contents it is expected to carry | Never committed |
+|---|---|---|---|
+| `roles.<role>.secretRefs[]` | each role Deployment's `envFrom` | `AGENTFLOW_REDIS_PASSWORD` (required — no default), and anything else the role needs | values, ConfigMap, Git, logs, metrics, traces |
+| `migrations.secretRef` | the migration Job's `envFrom` | `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` — all three required by the Job | same |
+
+The local overlay renders `agentflow-local-secrets` into **every** role — the local-only demo idiom;
+a production profile gives each role its **own** secret (name only), never a shared one. A role that
+declares no `secretRefs` renders no `envFrom` block at all — the workload boots against the ConfigMap
+and a default.
+
+| SecretRef | Shape | Notes |
+|---|---|---|
+| `roles.<role>.secretRefs[]` | `{name, optional}` (string, `optional?` default `false`) | Per-role — additive, no shared scope. An absent `secretRefs` list = no `envFrom` |
+| `migrations.secretRef` | string (name only) — `optional` | The Job's secret — absence renders no `envFrom` and the Job fails loudly at runtime with the exact missing-key message |
+
+### Migrations Job — the Kubernetes contract
+
+The controlled, one-shot migration step (`templates/job.yaml`). Its bound block:
+
+| Value | Default | Validation (schema) |
+|---|---|---|
+| `migrations.enabled` | `true` | boolean — the local overlay sets `false` (no database in the local demo) |
+| `migrations.secretRef` | `null` (name only) | string — no reference to a secret file path |
+| `migrations.ttlSecondsAfterFinished` | `86400` | integer, ≥ 1 — measured in seconds (the schema rejects `-1` with a misleading message, so it is bounded) |
+| `migrations.backoffLimit` | `2` | integer, 0–10 |
+| `migrations.activeDeadlineSeconds` | `600` | integer, 1–3600 — a bound in minutes, never an ever-running Job |
+| `migrations.resources` | `250m / 512Mi` request, `1000m / 1Gi` limit | required shape (`requests`/`limits`, millicores or `"1000m"`, memory `Mi"`/`Gi"`) — the schema rejects a typo like `1000Gi` |
+
+The Job is `batch/v1`, `pre-install,pre-upgrade` hook, `hook-weight: "-10"` (runs **before** any
+Deployment is created or updated), `hook-delete-policy: before-hook-creation`, wired to the in-repo
+`com.example.agentflow.tooling.FlywayMigrate` entry point. It exits `1` on a failed migration or `2`
+on a missing `FLYWAY_*` connection — both are visible in the pod log and in `kubectl get jobs -n <ns>`.
+
+### Helm values surface (schema-validated)
+
+`values.schema.json` is an **additionalProperties: false** contract — a missing, extra or mistyped
+key **fails `helm lint` / `helm template`**, before the pod ever starts. The gate is the lint, not a
+runtime check: the chart knows nothing about your values at `helm lint` time.
+
+| Value | Required | Default | What it does |
+|---|---|---|---|
+| `image.repository` | **required** | — | The OCI image (the one AgentFlow artifact — no per-role image) |
+| `image.tag` | **required** | — | The image tag — pin it or **the digest** (`image.digest` — wins over the tag), never `latest` |
+| `image.digest` | optional | `""` | sha256 pin — preferred for production |
+| `image.pullPolicy` | optional | `IfNotPresent` | never `Always` in production (no extra pulls per rollout) |
+| `image.pullSecrets` | optional | `[]` | e.g. private-registry credentials — **names only, never bodies** |
+| `nameOverride` / `fullnameOverride` | optional | `""` (→ deterministic `fullname`) | Name-override knobs — empty means no override |
+| `serviceAccount.create` | optional | `true` | One least-privilege SA per role (+ one for the Job). With `false`, no SA manifests render and workloads reference the pre-created per-role names — the missing-ServiceAccount fail-fast check (`check-helm-service-accounts.sh`) reports `SA(<role>)` loud, never a pod stuck in `ContainerCreating` |
+| `roles.<role>` | **required** (validated — `replicaCount` ≥ 1, `resources` shape) | see [the default `values.yaml`](../../infra/helm/agentflow/values.yaml) | `enabled`, `replicaCount` (1–50), `env` (the role flags — additive), `secretRefs` (per-role), `resources` (required) |
+| `podAnnotations` | optional | `{}` | e.g. a CI stamp — labels never carry tenant/user/run ids |
+| `podSecurityContext` | optional | `runAsNonRoot`, uid 10001, `fsGroup` 10001, `seccompProfile: RuntimeDefault` | Never `runAsUser: 0`, never `privileged: true` |
+| `containerSecurityContext` | optional | `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, `capabilities.drop: [ALL]` | Never `needsPrivileges`/`allowPrivilegeEscalation: true` |
+| `service` | optional | `port: 8080`, `targetPort: http` | The API's ClusterIP Service — `type: ClusterIP`, never `LoadBalancer` |
+| `configMap` | optional | `create: true` + the two defaults | `create` (default `true`), `name` (override), `data` (the two defaults) |
+| `probes` | optional | see the [deployment guide](README.md#probes--process-level-only) | `startup` / `readiness` / `liveness` — `httpGet` at the actuator health groups |
+| `migrations` | see [above](#migrations-job--the-kubernetes-contract) | `enabled: true` | The migration Job block |
+| `ingress` | optional | `enabled: true` (`className: kubernetes.io/ingress-nginx`, placeholder host, TLS disabled) | One Ingress — API only — `enabled`, `className`, `annotations`, `hosts[]` (required), `tls` (`enabled` + `secret` — name only) |
+| `networkPolicy` | optional | `enabled: true`; `dns: true` (a single flat DNS egress block); `ingress.allowedFrom: null` (deny-all ingress); `egress.destinations[]` (additive — default: postgres + redis + kafka + keycloak) | `enabled`, `dns` (boolean), `ingress.allowedFrom` (null = deny-all ingress; a `{namespaceSelector, podSelector}` pair to permit), `egress.destinations[]` (`{name, ports, roles, podSelector?}` — additive) |
+| `emptyDirSizeLimit` | optional | `"200Mi"` | The bounded `/app/tmp` tmpfs — never unbounded |
+| `nodeSelector` / `tolerations` / `affinity` | optional | `{}` / `[]` / `{}` | Per-role scheduling — never secrets, never node pinning in values |
+| `podSecurityContext.fsGroup` / `runAsUser` | optional | — | Carried from the pod template — never mutating the default |
+
+### Resource budgets — the fixed contract
+
+Every role carries `resources` (required — the schema rejects a missing one). `api` and
+`workflow-worker` share `250m / 512Mi` → `1000m / 1Gi`; `ingestion-worker` carries the headroom
+`250m / 768Mi` → `1000m / 1.5Gi` (Tika/PDFBox not measured yet). The Job shares the api envelope
+(`250m / 512Mi` → `1000m / 1Gi`). The heap contract is `-XX:MaxRAMPercentage=50.0` in
+`infra/docker/Dockerfile` — the heap max **tracks the limit**, so a 1 Gi limit ⇒ 512 MiB heap max.
+
+### Probes — the fixed contract
+
+Process-level, **never provider-dependent** (S15-08): a transient Redis/Garage/Keycloak outage never
+restarts an otherwise healthy pod.
+
+| Probe | Path | Delay / period / timeout / failureThreshold |
+|---|---|---|
+| Startup | `/actuator/health/liveness` | 10 s / 5 s / 3 s / 30 |
+| Readiness | `/actuator/health/readiness` | 5 s / 5 s / 3 s / 3 |
+| Liveness | `/actuator/health/liveness` | 15 s / 10 s / 3 s / 3 |
+
+The full per-probe table is in the [deployment guide](README.md#probes--process-level-only). The chart
+defaults are the fixed envelope in `values.yaml` — change them only with a measurement.
+
+## Local development — bootRun + Compose profile
+
+`bootRun --spring.profiles.active=local` (or the Compose `full` profile) reads the local profile
+(`application-local.yml`) — active local-development defaults for everything. The git-ignored
+`.env` (copied from `.env.example`) is the developer's input, never the repo's.
+
+| Key | Required | Local default | Notes |
+|---|---|---|---|
+| `SPRING_PROFILES_ACTIVE` | **yes** | `local` | Set by `bootRun`/compose, never committed |
+| `spring.datasource.url` | **yes for the local profile** | — | Re-enabled by the local profile (DataSourceAutoConfiguration is not excluded) — Hikari wires from `spring.datasource.url` / `.username` / `.password` |
+| `spring.datasource.username` / `spring.datasource.password` | **yes for the local profile** | — | Never committed — local defaults live only in `.env` |
+| `AGENTFLOW_KEYCLOAK_ISSUER_URI` | no | `http://localhost:8083/realms/agentflow` | The local Keycloak realm (identity profile) |
+| `AGENTFLOW_SERVICE_CLIENT_SECRET` | **yes** — only for an M2M worker path (the `ServiceAccountClientSecret` adapter, the role assigner) | — | The M2M client secret — never in Git, the image, logs or telemetry |
+| `AGENTFLOW_KAFKA_BOOTSTRAP` | no | `localhost:9092` | The local broker (messaging/full profile) — bound by the `agentflow.kafka.producer.bootstrap-servers` key |
+| `AGENTFLOW_REDIS_HOST` / `AGENTFLOW_REDIS_PORT` | no | `localhost` / `6379` | The local Redis service |
+| `AGENTFLOW_REDIS_PASSWORD` | no | (empty) | The local profile ignores a missing password — production always sets it |
+| `AGENTFLOW_OBJECT_STORAGE_ENDPOINT` | no | `http://localhost:3900` | The local Garage S3 API |
+| `AGENTFLOW_OBJECT_STORAGE_BUCKET` | no | `agentflow` | The private bucket |
+| `AGENTFLOW_OBJECT_STORAGE_REGION` | no | `garage` | The Garage region |
+| `AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `AGENTFLOW_OBJECT_STORAGE_SECRET_KEY` | **yes** — only when a storage consumer is wired (`agentflow.storage.enabled=true`) | — | Environment-only credentials, never bound by the typed `agentflow.storage.*` group (it carries no credential field) |
+| `AGENTFLOW_OTLP_ENDPOINT` | no | `http://localhost:4318` | The local collector HTTP port (OTLP gRPC at 4317) |
+| `agentflow.ai.provider` | no | unset = no provider | `fake` for the CI/local-demo idiom; `openai` for the real provider — **never** in production with `fake` |
+| `agentflow.ai.provider.openai.api-key` | required for `openai` | (unset) | or the `OPENAI_API_KEY` env var — never committed |
+| `agentflow.ai.provider.openai.model` / `.base-url` | no | `gpt-4o-mini` / OpenAI public endpoint | The `openai` provider's model and endpoint |
+| `agentflow.ai.provider.fake.mode` | no | `valid-plan` | The fake fixture's behaviour — local/CI only, never a production provider |
+
+**`.env` placeholder ≠ a value to copy.** `.env.example` is a **template** — every value is a
+placeholder (`CHANGEME`, `<...>`), never a working credential. `.env` itself is git-ignored and never
+committed (`.gitignore`). Every key the template carries is one the app actually reads — verified
+against `application-local.yml` / `application-kubernetes.yml` / `application.yml` and the
+`agentflow.*` property groups:
+
+- `AGENTFLOW_KAFKA_BOOTSTRAP` — the local profile binds it onto
+  `agentflow.kafka.producer.bootstrap-servers` (nothing reads `spring.kafka.bootstrap-servers`);
+- `AGENTFLOW_KEYCLOAK_ISSUER_URI` — bound onto `agentflow.security.issuer-uri` (no default in the
+  kubernetes profile) — nothing reads `cloak.issuer` / `cloak.audience`;
+- `agentflow.ai.provider` / `agentflow.ai.provider.openai.{model|base-url}` + `OPENAI_API_KEY` — the
+  AI provider wiring (`fake` local/CI | `openai` production) — nothing reads `ai.provider` /
+  `ai.chat.model` / `ai.api.key`;
+- `AGENTFLOW_REDIS_HOST` / `AGENTFLOW_REDIS_PORT` / `AGENTFLOW_REDIS_PASSWORD`,
+  `AGENTFLOW_OBJECT_STORAGE_*`, `AGENTFLOW_SERVICE_CLIENT_SECRET`, `AGENTFLOW_OTLP_ENDPOINT` — the
+  local-profile values (the local profile and the S3 client read them directly);
+- `spring.datasource.*` — wired by the local profile (no default; never committed).
+
+## Required vs optional — the summary
+
+| Surface | Required at boot | Required at migrate | Optional (with a safe default) |
+|---|---|---|---|
+| Kubernetes (chart) | `image.repository`, `image.tag` (or `image.digest`); `SPRING_PROFILES_ACTIVE`, `AGENTFLOW_DEPLOYMENT_ENVIRONMENT`; `AGENTFLOW_KEYCLOAK_ISSUER_URI` (no default — every deployment) | `migrations.secretRef` + `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` in the referenced Secret | `image.digest`, `image.pullSecrets`, `image.pullPolicy`; `service*`; `probes`; `networkPolicy`; `ingress`; `emptyDirSizeLimit`; `nodeSelector`/`tolerations`/`affinity`; `podAnnotations` |
+| Local (bootRun + Compose) | `SPRING_PROFILES_ACTIVE`; `spring.datasource.*` | (none — Flyway is never run by bootRun) | `AGENTFLOW_KEYCLOAK_ISSUER_URI`, `AGENTFLOW_KAFKA_BOOTSTRAP`, `AGENTFLOW_REDIS_*`, `AGENTFLOW_OBJECT_STORAGE_*`, `AGENTFLOW_OTLP_ENDPOINT`, `agentflow.ai.provider` + `agentflow.ai.provider.openai.*` |
+
+> **Never committed:** `FLYWAY_PASSWORD`, `AGENTFLOW_REDIS_PASSWORD`, `AGENTFLOW_SERVICE_CLIENT_SECRET`,
+> `AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `..._SECRET_KEY`, Keycloak realm credentials, any
+> Garage/Keycloak/admin credentials. The chart renders secret references by name only; a secret
+> that is missing is a **runtime**, not a **render**, failure — the Pod is created with no
+> `envFrom` and fails with the exact missing-key message, never booting against a missing database.
+
+## References
+
+- [`README.md`](README.md) — the deployment guide: Compose profiles, roles, budgets, rollout/rollback, local URLs, verification
+- [`../runbooks/deployment.md`](../runbooks/deployment.md) — the operator procedure for deploying and rolling back (S15-18)
+- `infra/helm/README.md` — the chart contract
+- `infra/helm/agentflow/values.yaml` — the defaults (schema-validated)
+- `.env.example` — the local `.env` template
+- `docs/security/secrets.md` — the secrets policy and the per-role secret gate
+- `docs/storage/garage-s3.md` — the Garage adapter guide (object storage credentials)
+- `docs/runbooks/deployment.md` — deploy/upgrade/rollback runbook (S15-18)

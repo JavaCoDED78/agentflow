@@ -26,7 +26,10 @@ The durable-execution **model** (run/step lease, fencing, recovery) lives in
   flush) and when recovery is complete.
 - **`deployment.md`** (S15-18) — the deployment/upgrade runbook: image update, migration
   ordering (the controlled Job), rollback limitations and forward fixes, the never-do list.
-  Verified live on the kind cluster (baseline → tag bump → rollback).
+  Verified live on the kind cluster (baseline → tag bump → rollback). The onboarding entry point —
+  Compose profiles, the one image, roles, budgets, probes, the migration Job, rollout/rollback and
+  local URLs — is the [deployment guide](../deployment/README.md) (S15-19); the full configuration
+  reference lives in [`../deployment/configuration.md`](../deployment/configuration.md).
 - **The nine observability alert runbooks** (S13): **`observability-scrape-target-down.md`** (S13-06) and the eight operational runbooks — **`api-error-rate.md`**, **`db-saturation.md`**, **`outbox-age.md`**, **`kafka-lag.md`**, **`expired-leases.md`**, **`provider-failures.md`**, **`ingestion-failures.md`** (S13-17) and **`redis-outage.md`** (S13-22). Every runbook carries the impact, the diagnostic queries, the probable causes, the safe mitigations, the recovery criterion and an idempotency-aware redrive/rollback note (standardized in **S13-18**); every rule is provisioned from Git with a `runbook_url` annotation and every runbook links back to its rule and the upstream docs.
 
 Scaffolded in **S01-03**. Durable execution design (`durable-execution.md`) and
