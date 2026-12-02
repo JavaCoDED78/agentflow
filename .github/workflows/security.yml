@@ -25,6 +25,9 @@
 # deny-all ingress, bounded namespace+port egress, the prod-like allowedFrom ingress
 # rule, no ipBlock/host/external, the local overlay staying deny-all) is gated by the
 # `helm-network-policies-gate` job.
+# S15-14: the GitOps surface (Argo CD manifests pinned to a full SHA, the least-privilege
+# project, the sync-safety contract, the whitelist coverage, no secrets rendered) is
+# gated by the `argocd-gitops-gate` job.
 name: security
 
 on:
@@ -40,7 +43,11 @@ env:
   # re-run (see docs/security/scan-policy.md).
   TRIVY_VERSION: "0.76.2"
   GITLEAKS_VERSION: "8.30.1"
-  HELM_VERSION: "3.12.3"
+  # Pinned Helm 4 — the render line Argo CD 3.5+/3.6.x uses (see infra/argocd/README.md).
+  # Helm 3 is EOL upstream (security fixes ended 2026-11-11). All four helm gates are
+  # verified to pass under Helm 4.3.2 (render parity with Helm 3.12.3 confirmed by
+  # parsed-YAML comparison of the default and local-overlay renders).
+  HELM_VERSION: "4.3.2"
 
 jobs:
   secret-scan:
@@ -149,6 +156,32 @@ jobs:
         # the local overlay stays deny-all. The gate is the local S15-13
         # acceptance check; see scripts/check-helm-network-policies.sh.
         run: bash scripts/check-helm-network-policies.sh
+
+  argocd-gitops-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. Helm is pinned (HELM_VERSION) and the gate script
+    # is read-only over the checkout. The checkout carries full history so the
+    # pinned targetRevision resolves (git cat-file).
+    name: argocd gitops gate (S15-14)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install helm
+        run: |
+          set -euo pipefail
+          curl -sSfL -o helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tar.gz linux-amd64/helm
+          chmod +x linux-amd64/helm
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+      - name: GitOps (Argo CD) gate
+        # The GitOps manifests pin the source to a full SHA, the sync-safety
+        # contract is explicit (selfHeal on, prune/allowEmpty off), the
+        # whitelist covers exactly the stateless kinds the chart renders and no
+        # secrets are rendered anywhere. The gate is the local S15-14 acceptance
+        # check; see scripts/check-argocd-gitops.sh.
+        run: bash scripts/check-argocd-gitops.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

@@ -1,0 +1,59 @@
+# Argo CD ApplicationProject — the AgentFlow local kind-cluster profile (S15-14).
+#
+# One project, one namespace, one source repository — a least-privilege boundary for the
+# agentflow-local Application:
+#   * source: only this repository. No other repo can sync into the agentflow-local namespace.
+#   * destination: only the in-cluster API server, namespace agentflow-local — never any
+#     other server, never any other namespace, never the cluster-admin identity.
+#   * resources: only the stateless kinds this chart renders (plus the Namespace resource
+#     needed for `CreateNamespace=true`). No StatefulSet, DaemonSet, PVC, PV, RBAC, CRD,
+#     Secret or any other stateful/sensitive kind is permitted by construction — a chart
+#     that grows a stateful workload must first get an explicit, recorded approval and a
+#     whitelist change, never a silent one.
+#
+# Applied to the Argo CD namespace (argocd) BEFORE the Application that references it:
+#   kubectl apply -n argocd -f infra/argocd/agentflow-project.yaml
+#
+# The finalizer keeps the project alive as long as any Application references it.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: agentflow
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  description: "AgentFlow — local kind-cluster profile (S15-14). Stateless renders only; secrets are never rendered."
+  sourceRepos:
+    - "https://github.com/JavaCoDED78/agentflow.git"
+  destinations:
+    - server: "https://kubernetes.default.svc"
+      namespace: "agentflow-local"
+  clusterResourceWhitelist:
+    # The Namespace resource the `CreateNamespace=true` sync option creates on first sync.
+    - group: ""
+      kind: "Namespace"
+  namespaceResourceWhitelist:
+    # Exactly the stateless kinds the chart renders (see infra/helm/agentflow/templates/),
+    # plus nothing else:
+    #   templates/configmap.yaml  -> core/ConfigMap
+    #   templates/sa.yaml         -> core/ServiceAccount
+    #   templates/service.yaml    -> core/Service
+    #   templates/deployment.yaml -> apps/Deployment
+    #   templates/job.yaml        -> batch/Job
+    #   templates/ingress.yaml    -> networking.k8s.io/Ingress
+    #   templates/networkpolicy.yaml -> networking.k8s.io/NetworkPolicy
+    - group: ""
+      kind: "ConfigMap"
+    - group: ""
+      kind: "ServiceAccount"
+    - group: ""
+      kind: "Service"
+    - group: "apps"
+      kind: "Deployment"
+    - group: "batch"
+      kind: "Job"
+    - group: "networking.k8s.io"
+      kind: "Ingress"
+    - group: "networking.k8s.io"
+      kind: "NetworkPolicy"

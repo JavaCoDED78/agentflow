@@ -268,6 +268,27 @@ Walks the acceptance criterion end to end:
 
 Every NetworkPolicy the chart renders is fail-closed by construction: `policyTypes: [Ingress, Egress]` on every workload, no ingress rule by default, and the egress rules are additive on top of the default set — `networkPolicy.egress.destinations` is the only knob, declaring extra in-namespace destinations (e.g. an internal S3 endpoint), never a CIDR or a host.
 
+## `check-argocd-gitops.sh` (S15-14)
+
+The GitOps gate — it proves the Argo CD manifests carry the desired state from Git, pinned versions, the least-privilege boundary and the sync-safety contract. It is read-only over the repository except for its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-argocd-gitops.sh
+```
+
+Walks the acceptance criterion end to end:
+
+1. `helm lint` + `helm template` (default + local overlay) — the manifest-selectable chart is still clean;
+2. manifest shape — both manifests parse as YAML, carry `argoproj.io/v1alpha1`, the right kinds, the name/namespace pairing, and the Application references the AppProject;
+3. source pinning — the canonical repo URL, a full 40-hex `targetRevision` that must resolve in the repo (`git cat-file -t`), `path: infra/helm/agentflow`, `releaseName: agentflow` (keeps the rendered resource names), `valueFiles: [values-local.yaml]` (the local environment, selected in the Application), destination in-cluster + `agentflow-local`;
+4. sync safety — `automated.enabled` + `selfHeal` on, `prune` **explicitly** `false` (never auto-delete resources), `allowEmpty` `false`, and the only sync option `CreateNamespace=true`;
+5. whitelist — the AppProject's `namespaceResourceWhitelist` covers every kind the chart renders in both overlays and every whitelisted kind is in the stateless allowlist (ConfigMap / ServiceAccount / Service / Deployment / Job / Ingress / NetworkPolicy) — no StatefulSet, no PVC, no RBAC, no Secret;
+6. version pins — `infra/argocd/README.md` pins Argo CD `v3.6.4` and Helm `4.3.2` (the render line Argo CD 3.5+/3.6.x uses), the install command references the pinned tag, and `.github/workflows/security.yml` carries `HELM_VERSION: "4.3.2"`;
+7. secrets hygiene — no credential-like key and no PEM material anywhere in the manifests;
+8. self-tests prove the gate fails on a planted `prune: true`, a planted `targetRevision: main` and a planted `PersistentVolumeClaim` in the whitelist — a gate that cannot fail is not a gate.
+
+The same gate runs in the CI `argocd-gitops-gate` job (`.github/workflows/security.yml`).
+
 ## `kind-cluster.sh` (S15-04)
 
 The local kind cluster setup/teardown gate. Creates (or reuses) the single-node,
