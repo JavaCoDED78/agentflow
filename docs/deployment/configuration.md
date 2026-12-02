@@ -240,6 +240,78 @@ expected shape, no credential material in the render, no external exposure, and 
 self-tests (a planted LoadBalancer Service and a planted credential material — the gate
 must fail on both).
 
+## Local demo-cluster Keycloak — `infra/helm/keycloak` (S15-21)
+
+The Kubernetes demo cluster carries its own internal Keycloak — **not** a sidecar, not a
+Helm subchart of the app chart: an independently rendered Helm chart at
+`infra/helm/keycloak` in the same shape as the app chart (pinned image, non-root Pod, HTTP
+health probes, no PVC, no external exposure).
+
+### What it renders
+
+| Resource | What it is |
+|---|---|
+| `Deployment` (1 replica) | `quay.io/keycloak/keycloak:26.8.2`, non-root (`uid 1000`), **not** read-only rootfs (the in-image `start-dev` bytecode build requires a writable `/opt/keycloak/lib/quarkus`), `drop: ["ALL"]`, `seccompProfile: RuntimeDefault`, `args: ["start-dev", "--import-realm"]` — the H2 database is ephemeral (`emptyDir`, bounded 512Mi), so every boot re-imports the realm from the in-chart Git file |
+| `Service` (`ClusterIP`, port 8080) | the only Service — no Ingress, no LoadBalancer/NodePort, no TLS |
+| `ServiceAccount` | the Pod's, never auto-mounted (`automountServiceAccountToken: false`) — Keycloak dials no Kubernetes API |
+| `NetworkPolicy` | `ingress-only` from the API role (`app.kubernetes.io/role: api`, release namespace selector, port 8080), deny-all egress |
+| `ConfigMap` (realm) | the canonical `infra/compose/keycloak/realm-agentflow.json` (Git single source of truth) rendered **byte-identical** and mounted read-only at `/opt/keycloak/data/import` — the realm is imported at boot, never edited at rest |
+
+### Issuer/audience wiring
+
+The app chart's ConfigMap renders `AGENTFLOW_KEYCLOAK_ISSUER_URI` (`<hostname>/realms/agentflow` —
+the in-cluster realm URL, `values-local.yaml`'s `keycloak.issuerUri`) and
+`AGENTFLOW_SECURITY_AUDIENCE` (`agentflow-api` — the realm's fixed-audience contract). The API
+validates the in-cluster Keycloak's tokens — signature, issuer, audience, expiry — against the
+same `agentflow-api` audience.
+
+### Secrets
+
+The chart references the Secret **by name only**: `secretRef.name` + `secretRef.key`. The
+Secret is created out of band (never in Git) and never rendered here:
+
+```bash
+kubectl --namespace agentflow-local create secret generic agentflow-keycloak-secret   --from-literal=AGENTFLOW_SERVICE_CLIENT_SECRET=<local-m2m-secret>   --from-literal=KEYCLOAK_ADMIN_PASSWORD=<admin-password>
+```
+
+The realm carries only the `${AGENTFLOW_SERVICE_CLIENT_SECRET}` placeholder — the value
+resolves from the Secret-mounted env at `--import-realm` time, never in the chart, the
+ConfigMap or Git.
+
+### Smoke-job token
+
+`scripts/get-service-token.sh` port-forwards the Keycloak Service, posts the `client_credentials`
+grant with the m2m secret from the environment (`AGENTFLOW_SERVICE_CLIENT_SECRET`), decodes
+the token's `iss`/`aud` to the stderr log, and prints the token to stdout for callers to
+capture. `scripts/smoke-k8s.sh --acquire-token` uses it — the token is never printed.
+
+### The gate
+
+```bash
+bash scripts/check-helm-keycloak.sh
+```
+
+Verifies: lint, schema negatives (out-of-range port, hostname without a scheme, missing
+required `secretRef.name`, unknown key), the default render (one ConfigMap realm
+byte-identical to the Git file, one Service ClusterIP, one Deployment non-root pinned image
+emptyDir-only data mount, one ServiceAccount no token, one NetworkPolicy ingress from the API
+role only), no credential material in the render or the chart, no external exposure (no
+Ingress / LoadBalancer / NodePort / TLS / admin-console path), and self-tests (a planted
+LoadBalancer Service, a planted credential material, a planted admin-console Ingress).
+
+### Honest limits
+
+- The realm's service account (`agentflow-service`) carries **no catalogue roles** — the realm
+  convergence is an acknowledged S04-04 follow-up. A token still validates (the API validates
+  signature, issuer, audience, expiry) but holds no `workflow:read`/`ops:*` claims, so an
+  authenticated call returns an honest **403** at the controller layer. The authenticated
+  CRUD half of the acceptance is blocked until the realm is converged.
+- The local kind cluster cannot enforce NetworkPolicy at the packet level (kindnet CNI) — the
+  ingress rules are rendered and applied but not enforced locally (same honest limitation as
+  the Redis chart).
+- The demo cluster has **no database** — the smoke gate's migration-Job / DB-access /
+  deterministic-workflow checks honestly skip.
+
 ## Required vs optional — the summary
 
 | Surface | Required at boot | Required at migrate | Optional (with a safe default) |

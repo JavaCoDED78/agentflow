@@ -1,0 +1,22 @@
+{{- /*
+Keycloak Service (S15-21) — one internal ClusterIP, never published externally.
+External exposure belongs to a prod-like profile (the ingress block); the admin
+console is never published by ANY profile. The API role egresses to this ClusterIP
+for JWKS + client_credentials.
+*/}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "agentflow-keycloak.serviceName" . | quote }}
+  labels:
+{{ include "agentflow-keycloak.labels" . | nindent 4 }}
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - name: http
+      port: {{ .Values.service.port }}
+      targetPort: http
+      protocol: TCP
+  selector:
+{{ include "agentflow-keycloak.selectorLabels" . | nindent 4 }}

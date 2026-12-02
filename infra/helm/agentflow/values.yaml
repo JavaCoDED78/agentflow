@@ -205,6 +205,21 @@ redis:
   host: "agentflow-redis-agentflow-redis"
   port: 6379
 
+# Keycloak (S15-21) — the app connects to the demo-cluster OIDC identity provider
+# (infra/helm/keycloak). This chart does not render the Keycloak service itself (a sibling
+# chart does); it only renders the non-secret wiring the kubernetes profile reads:
+# AGENTFLOW_KEYCLOAK_ISSUER_URI (required — the profile fails boot loudly without it)
+# and AGENTFLOW_SECURITY_AUDIENCE (the fixed resource-server audience, the realm's
+# contract, never a .env.example value). The issuer must match the Keycloak chart's
+# realm issuer — the same <hostname>/realms/<realm> contract as the Compose profile.
+keycloak:
+  enabled: false
+  # issuerUri is REQUIRED when enabled=true (the schema enforces it — the kubernetes
+  # profile has no default issuer, S01-17 fail-loud). Set it to the Keycloak chart's
+  # realm issuer: <hostname>/realms/<realm>. Example:
+  #   http://agentflow-keycloak-agentflow-keycloak:8080/realms/agentflow
+  audience: "agentflow-api"
+
 # Probes against the actuator health groups (S15-08). Startup proves the app is up and
 # listening — it hits the same process-level availability group as the liveness probe, so a
 # slow boot (and a transient provider outage) never fails it. Readiness reports the same

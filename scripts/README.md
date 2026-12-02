@@ -226,7 +226,7 @@ Walks the acceptance criterion end to end:
 5. the local overlay renders **no Ingress at all** (the local kind cluster carries no ingress controller) while the API Service still renders;
 6. a self-test proves the gate fails on a tampered render carrying a second host (a planted Keycloak admin host) — a gate that cannot fail is not a gate.
 
-The Keycloak token endpoint is the one documented exception to "only the API": it is reached through a documented `kubectl port-forward` (local demo) or a separate ingress host owned by the Keycloak task (S15-21), never this chart's Ingress. The admin console is never published by any profile.
+The Keycloak token endpoint is the one documented exception to "only the API": it is reached through a documented `kubectl port-forward` (local demo) or a separate ingress host owned by the Keycloak chart (S15-21, `infra/helm/keycloak`) — never this chart's Ingress. The admin console is never published by any profile, in any chart.
 
 ## `check-helm-service-accounts.sh` (S15-12)
 
@@ -329,8 +329,14 @@ diagnostics when it does not. It needs a deployed release (a kind/local cluster 
 bash scripts/smoke-k8s.sh                                   # release=agentflow, namespace=agentflow-local
 bash scripts/smoke-k8s.sh --namespace agentflow-prod --release agentflow
 bash scripts/smoke-k8s.sh --token $AGENTFLOW_SMOKE_TOKEN --workflow $AGENTFLOW_SMOKE_WORKFLOW_ID
+bash scripts/smoke-k8s.sh --acquire-token                   # fetch the m2m token from the in-cluster Keycloak first
 bash scripts/smoke-k8s.sh --help
 ```
+
+`--acquire-token` fetches the machine-to-machine token from the in-cluster Keycloak
+(via `scripts/get-service-token.sh`) before any check — `AGENTFLOW_SERVICE_CLIENT_SECRET`
+comes from the environment (never from kubectl, never from Git). The token is never
+printed; the run header reports only "present"/"absent".
 
 Walks the acceptance criterion end to end:
 
@@ -355,3 +361,42 @@ deterministic-workflow checks as SKIP, and the absent migration Job as SKIP). Th
 migration Job's `kubectl wait` path is exercised when a release carries a Job (default
 overlay); the local overlay disables it. No resource-envelope re-tune — the budgets stay
 as rendered.
+
+## `get-service-token.sh` (S15-21)
+
+Fetch a machine-to-machine access token from the in-cluster Keycloak — the smoke
+job's identity (`agentflow-service`, confidential service-account client,
+`aud=agentflow-api`). It is the **only** token source for the smoke gate: it
+port-forwards the Keycloak Service, posts the `client_credentials` grant with the
+m2m secret from the environment (`AGENTFLOW_SERVICE_CLIENT_SECRET` — never from
+kubectl, never from Git), decodes the token's `iss`/`aud` to the stderr log, and
+prints the token to stdout for the caller to capture. The secret is never printed,
+never echoed, never logged.
+
+```bash
+bash scripts/get-service-token.sh [--namespace agentflow-local] [--release agentflow-keycloak] [--realm agentflow] [--port 18443] [--timeout 90]
+```
+
+Exit 0 — token on stdout. Exit 1 — a check failed (bad input, port-forward timeout,
+token endpoint error). Exit 2 — usage error or a missing tool.
+
+## `check-helm-keycloak.sh` (S15-21)
+
+The demo-cluster Keycloak chart gate — lint plus schema negatives plus the default
+render plus the prod-like escape hatch, with self-tests. It is read-only over the
+repository except for its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-helm-keycloak.sh
+```
+
+The gate verifies: `helm lint` (chart + values schema); schema negatives (out-of-range
+port, hostname without a scheme, missing required `secretRef.name`, unknown key — all
+refused); the default render (one ConfigMap realm **byte-identical** to the canonical
+`infra/compose/keycloak/realm-agentflow.json`, one Service ClusterIP, one Deployment
+non-root pinned image with an emptyDir-only data mount, one ServiceAccount with no
+auto-mounted token, one NetworkPolicy ingress from the API role only); no credential
+material in the render or the chart; **no external exposure** (no Ingress /
+LoadBalancer / NodePort / TLS / admin-console path); and self-tests proving the gate
+fails on planted external exposure, planted credential material and a planted
+admin-console Ingress — a gate that cannot fail is not a gate.

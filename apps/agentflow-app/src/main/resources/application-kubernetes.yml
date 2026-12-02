@@ -23,9 +23,10 @@ agentflow:
     # REQUIRED in Kubernetes: the Keycloak issuer URI (the realm URL) that signs the access
     # tokens. No default is given on purpose — a missing AGENTFLOW_KEYCLOAK_ISSUER_URI fails boot
     # loudly instead of silently validating against the base-profile placeholder. The audience is
-    # the `aud` the API expects (the agentflow-api OIDC client).
+    # the `aud` the API expects (the agentflow-api OIDC client — the realm's fixed-audience contract);
+    # overridable via AGENTFLOW_SECURITY_AUDIENCE so a prod-like profile can pin its own audience.
     issuer-uri: ${AGENTFLOW_KEYCLOAK_ISSUER_URI}
-    audience: agentflow-api
+    audience: ${AGENTFLOW_SECURITY_AUDIENCE:agentflow-api}
   # Kafka outbound producer (S06-09). Enabled in Kubernetes; bootstrap-servers come from the
   # AGENTFLOW_KAFKA_BOOTSTRAP Secret (the kafka service DNS). The reliability settings match
   # AgentFlowProperties.Kafka.Producer. The producer is disabled in the base/test profiles so the

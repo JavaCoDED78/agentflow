@@ -1,0 +1,37 @@
+{{- /*
+Keycloak NetworkPolicy (S15-21) — ingress only from the API role of the app chart
+(appName=agentflow, appReleaseName=agentflow, role=api) on the Keycloak port. Workers/
+confusion-ingestion are NEVER granted Keycloak access (they have no JWKS path), and
+egress is deny-all (Keycloak dials nothing out — the realm import and the H2 database
+are in-process). The admin console is never published externally (S15-11's contract).
+*/}}
+{{- if .Values.networkPolicy.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agentflow-keycloak.networkPolicyName" . | quote }}
+  labels:
+{{ include "agentflow-keycloak.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+{{ include "agentflow-keycloak.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Release.Namespace | quote }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ .Values.appName }}
+              app.kubernetes.io/instance: {{ .Values.appReleaseName }}
+              app.kubernetes.io/role: api
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.port }}
+  egress: []
+{{- end }}

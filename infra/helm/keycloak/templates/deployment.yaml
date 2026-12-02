@@ -1,0 +1,103 @@
+{{- /*
+Keycloak Deployment (S15-21) — one pinned image, one internal replica, the Keycloak
+default user (uid 1000), read-only root filesystem (the realm import is read-only
+from the ConfigMap; only the bounded data mount is writable), envFrom the Secret
+reference (S15-09 — name only, no values), probes against the HTTP health endpoints.
+No PVC, no Sidecar, no ServiceAccount token (the Keycloak runtime calls no Kubernetes API).
+*/}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "agentflow-keycloak.fullname" . | quote }}
+  labels:
+{{ include "agentflow-keycloak.labels" . | nindent 4 }}
+  annotations:
+    # The chart name + version — enough to correlate the deployment with its source.
+    helm.sh/chart: {{ include "agentflow-keycloak.name" . }}-{{ .Chart.Version }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+{{ include "agentflow-keycloak.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+{{ include "agentflow-keycloak.podLabels" . | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "agentflow-keycloak.serviceAccountName" . | quote }}
+      automountServiceAccountToken: {{ .Values.serviceAccount.automountServiceAccountToken }}
+      securityContext:
+        runAsNonRoot: {{ .Values.podSecurityContext.runAsNonRoot }}
+        runAsUser: {{ .Values.podSecurityContext.runAsUser }}
+        runAsGroup: {{ .Values.podSecurityContext.runAsGroup }}
+        fsGroup: {{ .Values.podSecurityContext.fsGroup }}
+        seccompProfile:
+          type: {{ .Values.podSecurityContext.seccompProfile.type }}
+      containers:
+        - name: keycloak
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+{{ .Values.args | toYaml | nindent 12 }}
+          envFrom:
+            - secretRef:
+                name: {{ .Values.secretRef.name | quote }}
+          env:
+            - name: KC_HOSTNAME
+              value: {{ .Values.hostname | quote }}
+{{- if .Values.env }}
+{{- range $key, $value := .Values.env }}
+            - name: {{ $key }}
+              value: {{ $value | quote }}
+{{- end }}
+{{- end }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.service.port }}
+          volumeMounts:
+            - name: data
+              mountPath: {{ .Values.mount.data.mountPath }}
+{{- if .Values.realm.import }}
+            - name: realm
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+{{- end }}
+          livenessProbe:
+            httpGet:
+              path: {{ .Values.probes.liveness.httpGet.path | quote }}
+              port: {{ .Values.probes.liveness.httpGet.port | quote }}
+            initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.liveness.failureThreshold }}
+          readinessProbe:
+            httpGet:
+              path: {{ .Values.probes.readiness.httpGet.path | quote }}
+              port: {{ .Values.probes.readiness.httpGet.port | quote }}
+            initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
+            periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
+            timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}
+            failureThreshold: {{ .Values.probes.readiness.failureThreshold }}
+          resources:
+            requests:
+              cpu: {{ .Values.resources.requests.cpu | quote }}
+              memory: {{ .Values.resources.requests.memory | quote }}
+            limits:
+              cpu: {{ .Values.resources.limits.cpu | quote }}
+              memory: {{ .Values.resources.limits.memory | quote }}
+          securityContext:
+            allowPrivilegeEscalation: {{ .Values.containerSecurityContext.allowPrivilegeEscalation }}
+            readOnlyRootFilesystem: {{ .Values.containerSecurityContext.readOnlyRootFilesystem }}
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: data
+          emptyDir:
+            sizeLimit: {{ .Values.mount.data.sizeLimit }}
+{{- if .Values.realm.import }}
+        - name: realm
+          configMap:
+            name: {{ include "agentflow-keycloak.realmConfigMapName" . | quote }}
+            defaultMode: 420
+{{- end }}

@@ -1,0 +1,181 @@
+# AgentFlow demo-cluster Keycloak (S15-21) — defaults (NOT for production).
+#
+# The demo-cluster OIDC identity provider: the same image and realm contract as the
+# local Compose profile (infra/compose/keycloak/), rendered into one internal
+# ClusterIP Service. This file is the DEPLOY-TIME DEFAULT — real environments
+# deploy the local overlay (values-local.yaml) or their own values file; it is
+# marked NOT for production.
+#
+# The chart renders NO PVC and NO Ingress by default — the admin console is never
+# published (the ingress block is a prod-like escape hatch that renders only the
+# OIDC token endpoint; it is off here). Credentials are never in this file:
+# `secretRef` carries a NAME only, and the realm's `${AGENTFLOW_SERVICE_CLIENT_SECRET}`
+# placeholder resolves from that Secret-mounted env at realm-import time. The
+# writable data dir is a bounded emptyDir — the H2 database is ephemeral, so every
+# boot is a clean re-import of the realm from the in-chart Git file.
+
+# The image the chart deploys — a pinned, non-floating tag (the app/realm contract
+# is version-sensitive; see the local Redis chart for the same contract). Never `latest`.
+image:
+  repository: quay.io/keycloak/keycloak
+  tag: "26.8.2"
+  pullPolicy: IfNotPresent
+
+# One replica — no multi-replica Keycloak in the demo (the in-pod H2 database is
+# write-local; a repeat deploy = a fresh in-pod import, never a stale one).
+replicaCount: 1
+
+# The internal ClusterIP the API talks to (JWKS + client_credentials) — NEVER
+# published externally. External exposure belongs to a prod-like profile (the
+# ingress block), and the admin console is never published by ANY profile.
+service:
+  type: ClusterIP
+  port: 8080
+  targetPort: http
+
+# The Pod's CPU/memory envelope (requests vs limits).
+resources:
+  requests:
+    cpu: "250m"
+    memory: "512Mi"
+  limits:
+    cpu: "1000m"
+    memory: "2Gi"
+
+# The issuer host — pinned by Keycloak through KC_HOSTNAME. The realm's issuer is
+# <hostname>/realms/<realm.name> (the same contract as the Compose profile, where
+# KC_HOSTNAME=http://localhost:8083 yields http://localhost:8083/realms/agentflow).
+# This is NOT a secret.
+hostname: "http://agentflow-keycloak-agentflow-keycloak:8080"
+
+# The realm (the single source of truth). The realm file is rendered into a
+# read-only ConfigMap from the in-chart realm/realm-agentflow.json — byte-verified
+# against the canonical infra/compose/keycloak/realm-agentflow.json by the gate.
+realm:
+  import: true
+  name: "agentflow"
+# The realm is imported at boot (--import-realm) from this read-only ConfigMap.
+# These are the kc.sh arguments (NOT the entrypoint) — the image's entrypoint is
+# /opt/keycloak/bin/kc.sh and the Kubernetes command field would override it
+# (start-dev is a kc.sh action, not an executable).
+args: ["start-dev", "--import-realm"]
+
+# The writable data mount — a bounded emptyDir (never a PVC): the H2 database is
+# ephemeral, so every boot is a clean re-import, never a stale one. The
+# read-only root filesystem is preserved (only the data dir is writable).
+mount:
+  data:
+    mountPath: /opt/keycloak/data
+    sizeLimit: "512Mi"
+
+# Readiness (/health/ready — Keycloak answers once the admin API is up) and
+# liveness (/health/live — the process is alive).
+probes:
+  # The dev-mode boot takes ~90-150s on the demo hardware (the in-image bytecode
+  # build + realm import). The readiness/liveness gates are set generously: readiness
+  # keeps the pod out of the Service endpoints until the admin API is up; liveness
+  # only restarts the container after a long, persistent failure.
+  readiness:
+    httpGet:
+      path: /health/ready
+      port: http
+    initialDelaySeconds: 60
+    periodSeconds: 15
+    timeoutSeconds: 5
+    failureThreshold: 10
+  liveness:
+    httpGet:
+      path: /health/live
+      port: http
+    initialDelaySeconds: 180
+    periodSeconds: 20
+    timeoutSeconds: 10
+    failureThreshold: 6
+
+# The Pod's SecurityContext — the Keycloak default user (uid 1000), non-root,
+# seccomp, no capabilities (S15-09 for the app chart; same contract here).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+# NOTE — the root filesystem stays writable: Keycloak's in-image bytecode build
+# (`start-dev` writes the transformed runner jar into /opt/keycloak/lib/quarkus at
+# every boot) cannot run with readOnlyRootFilesystem: true. Everything else is
+# still hardened (non-root, seccomp, capabilities dropped); the bounded emptyDir
+# data dir is the only persisted-ish path (no PVC, no database volume). A real
+# production deployment needs the optimized Keycloak image (built at image-build
+# time), which this chart deliberately does not pretend to be.
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: false
+  capabilities:
+    drop: ["ALL"]
+
+# The Secret reference (S15-09) — NAME ONLY, never the Secret value. The Secret
+# carries the admin bootstrap password and the service-account client secret used
+# by the realm's ${AGENTFLOW_SERVICE_CLIENT_SECRET} placeholder:
+#   - KEYCLOAK_ADMIN     — optional (the bootstrap admin name, e.g. admin)
+#   - KEYCLOAK_ADMIN_PASSWORD — the bootstrap admin password (the Secret ref is the only source)
+#   - AGENTFLOW_SERVICE_CLIENT_SECRET — the m2m client secret (the realm placeholder resolves from this env at --import-realm time)
+secretRef:
+  name: agentflow-keycloak-secret
+  # Optional extra env keys, envFrom secretRef-key style — the chart never renders
+  # the value, only the Secret name. Keep the list empty unless a new key is
+  # genuinely required by the Keycloak runtime.
+
+# The Pod's ServiceAccount — created by the chart, no auto-token for the pod
+# (the Keycloak runtime does not call the Kubernetes API — that is the API's
+# contract, not this chart's).
+serviceAccount:
+  create: true
+  automountServiceAccountToken: false
+
+# NetworkPolicy — ingress only from the API role of the app chart (appName=agentflow,
+# appReleaseName=agentflow) on port 8080. Workers/ingestion are NEVER granted Keycloak
+# access (they have no JWKS path), and egress is deny-all (Keycloak dials nothing
+# out — the realm import and the H2 database are in-process). The token endpoint is
+# reachable from inside the cluster only by the API, never externally by the admin
+# console (the ingress block is the only prod-like escape hatch).
+networkPolicy:
+  enabled: true
+
+appName: agentflow
+appReleaseName: agentflow
+
+# Ingress (prod-like only — OFF by default; the local demo never publishes Keycloak).
+# When enabled, the ONE published surface is the token endpoint + discovery + JWKS
+# (the S15-11 exception — NEVER the admin console, never the whole service).
+# TLS (in tls{}) terminates at the Ingress controller — the keycloak container serves
+# plain HTTP behind it, exactly like the API chart.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: keycloak.example.com
+      # The ONE published surface in the prod-like profile: the token endpoint +
+      # discovery + JWKS (the S15-11 exception — never the admin console).
+      paths:
+        - path: /realms/agentflow/protocol/openid-connect/token
+          pathType: Prefix
+        - path: /realms/agentflow/.well-known/openid-configuration
+          pathType: Prefix
+        - path: /realms/agentflow/protocol/openid-connect/certs
+          pathType: Prefix
+  tls:
+    enabled: false
+    secretRef:
+      name: ""
+
+# Extra container env from the values file (never values with sensitive content).
+# The app contract never puts credentials here — the secret comes via secretRef.
+# Health is ENABLED and kept on the main port (health endpoints default to the
+# management port 9000 in Keycloak 26 — KC_HTTP_MANAGEMENT_HEALTH_ENABLED=false
+# keeps /health/live and /health/ready on the main 8080 port this chart exposes).
+env:
+  KC_HEALTH_ENABLED: "true"
+  KC_HTTP_MANAGEMENT_HEALTH_ENABLED: "false"

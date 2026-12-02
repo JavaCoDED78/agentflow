@@ -19,4 +19,13 @@ data:
   AGENTFLOW_REDIS_HOST: {{ .Values.redis.host | quote }}
   AGENTFLOW_REDIS_PORT: {{ .Values.redis.port | quote }}
 {{- end }}
+# The keycloak wiring rendered from the dedicated keycloak block (S15-21): the issuer URI
+# the kubernetes profile reads (AGENTFLOW_KEYCLOAK_ISSUER_URI — required, S01-17 fail-loud)
+# and the resource-server audience (AGENTFLOW_SECURITY_AUDIENCE). Credentials never ride in
+# this block — the m2m client secret and admin bootstrap password are delivered via envFrom
+# secretRef to the Keycloak chart (S15-09).
+{{- if .Values.keycloak.enabled }}
+  AGENTFLOW_KEYCLOAK_ISSUER_URI: {{ .Values.keycloak.issuerUri | quote }}
+  AGENTFLOW_SECURITY_AUDIENCE: {{ .Values.keycloak.audience | quote }}
+{{- end }}
 {{- end }}

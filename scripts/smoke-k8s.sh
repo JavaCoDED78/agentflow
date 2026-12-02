@@ -28,11 +28,15 @@
 #   bash scripts/smoke-k8s.sh                                  # release=agentflow, namespace=agentflow-local
 #   bash scripts/smoke-k8s.sh --namespace prod --release agentflow
 #   bash scripts/smoke-k8s.sh --token $AGENTFLOW_SMOKE_TOKEN --workflow $AGENTFLOW_SMOKE_WORKFLOW_ID
+#   bash scripts/smoke-k8s.sh --acquire-token --workflow $AGENTFLOW_SMOKE_WORKFLOW_ID
+#     (fetches the m2m token from the in-cluster Keycloak first — needs
+#      AGENTFLOW_SERVICE_CLIENT_SECRET in the environment)
 #   bash scripts/smoke-k8s.sh --help
 #
 # Environment:
 #   AGENTFLOW_SMOKE_TOKEN      bearer token for the secured checks (check 7 and 8); never printed
 #   AGENTFLOW_SMOKE_WORKFLOW_ID  workflow id for the deterministic-run check (check 8)
+#   AGENTFLOW_SERVICE_CLIENT_SECRET  m2m client secret for --acquire-token (never in Git)
 #
 # Exit 0 — all checks passed (skipped checks are reported, never faked).
 # Exit 1 — any check failed; diagnostics (logs/events) were printed.
@@ -48,6 +52,7 @@ TIMEOUT=300
 PF_PORT=18080
 TOKEN="${AGENTFLOW_SMOKE_TOKEN:-}"
 WORKFLOW_ID="${AGENTFLOW_SMOKE_WORKFLOW_ID:-}"
+ACQUIRE_TOKEN=false
 MAX_RUN_BUDGET=120
 
 PASS=0
@@ -77,6 +82,7 @@ while (($#)); do
     --token=*) TOKEN="${1#*=}"; shift ;;
     --workflow) WORKFLOW_ID="${2:?--workflow needs a value}"; shift 2 ;;
     --workflow=*) WORKFLOW_ID="${1#*=}"; shift ;;
+    --acquire-token) ACQUIRE_TOKEN=true; shift ;;
     --help|-h) usage ;;
     *) echo "error: unknown argument '$1' (use --help)" >&2; exit 2 ;;
   esac
@@ -179,6 +185,13 @@ collect_diagnostics() {
 # ------------------------------------------------------------------------------
 
 main() {
+  if [[ "$ACQUIRE_TOKEN" == "true" && -z "$TOKEN" ]]; then
+    TOKEN="$(bash "$SCRIPT_DIR/get-service-token.sh" --namespace "$NAMESPACE" 2>/tmp/smoke-keycloak-token.log)"       || { echo "ERROR: failed to fetch the machine-to-machine token (see stderr):" >&2
+           tail -n 5 /tmp/smoke-keycloak-token.log >&2
+           exit 2; }
+    rm -f /tmp/smoke-keycloak-token.log
+  fi
+
   echo "==> AgentFlow Kubernetes release smoke gate (S15-17)"
   echo "    release=$RELEASE  namespace=$NAMESPACE  timeout=${TIMEOUT}s  token=$(if [[ -n "$TOKEN" ]]; then echo present; else echo absent; fi)"
   [[ -n "$WORKFLOW_ID" ]] && echo "    workflow=$WORKFLOW_ID"
@@ -245,9 +258,13 @@ main() {
     fi
 
     # 4) the API answers through the secured chain (401 unauthenticated)
+    # This check is UNCONDITIONALLY tokenless: it proves the chain is CLOSED for an
+    # unauthenticated caller. A token attached here (e.g. --acquire-token) would answer
+    # as a valid, role-less principal and could never honestly report the unauthenticated
+    # answer, so the token is never used in this check.
     if [[ -n "$PORT_FORWARD_PID" ]]; then
       local code
-      code=$(api_status "/api/v1/workflows" 10)
+      code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${PF_PORT}/api/v1/workflows" 2>/dev/null)
       if [[ "$code" == "401" ]]; then
         pass "api secured (401 unauthenticated)"
       else
@@ -302,8 +319,14 @@ main() {
   fi
 
   # 7) DB access — only when the release carries a database AND a bearer token
-  # and the api Deployment is ready
-  if [[ "${READY_api:-false}" == "true" ]] && [[ -n "$TOKEN" ]] && [[ -n "$PORT_FORWARD_PID" ]]; then
+  # and the api Deployment is ready. The release carries a database when it
+  # renders the migration Job (check 6): the Job is the release-time migration
+  # step, and a release with no Job renders no Flyway run — the local overlay
+  # disables it. Without that evidence the persistence path cannot be exercised
+  # honestly, so the check is SKIPPED (never faked) rather than faked FAIL.
+  if [[ -z "$job" ]]; then
+    skip "DB access — release carries no database (no migration Job — local overlay disables it)"
+  elif [[ "${READY_api:-false}" == "true" ]] && [[ -n "$TOKEN" ]] && [[ -n "$PORT_FORWARD_PID" ]]; then
     local code
     code=$(api_status "/api/v1/workflows" 30)
     if [[ "$code" == "200" ]]; then
@@ -313,13 +336,18 @@ main() {
       kubectl get pods -n "$NAMESPACE" -l app.kubernetes.io/role=api 2>&1 | sed 's/^/  /'
       collect_diagnostics api
     fi
+  elif [[ -z "$TOKEN" ]]; then
+    skip "DB access — no bearer token (set AGENTFLOW_SMOKE_TOKEN)"
   else
-    skip "DB access — no bearer token (set AGENTFLOW_SMOKE_TOKEN) and no database in this environment"
+    skip "DB access — deployment 'api' not ready or port-forward unavailable"
   fi
 
   # 8) a simple deterministic workflow — only with token + pinned workflow
-  # and api / workflow-worker ready
-  if [[ "${READY_api:-false}" == "true" ]] && [[ "${READY_workflow_worker:-false}" == "true" ]] && [[ -n "$TOKEN" ]] && [[ -n "$WORKFLOW_ID" ]] && [[ -n "$PORT_FORWARD_PID" ]]; then
+  # and api / workflow-worker ready, and only on a release that carries a database
+  # (no migration Job -> no database -> skip honestly)
+  if [[ -z "$job" ]]; then
+    skip "deterministic workflow — release carries no database (no migration Job — local overlay disables it)"
+  elif [[ "${READY_api:-false}" == "true" ]] && [[ "${READY_workflow_worker:-false}" == "true" ]] && [[ -n "$TOKEN" ]] && [[ -n "$WORKFLOW_ID" ]] && [[ -n "$PORT_FORWARD_PID" ]]; then
     run_deterministic_workflow
   else
     skip "deterministic workflow — no bearer token / workflow id / not ready (set AGENTFLOW_SMOKE_TOKEN and AGENTFLOW_SMOKE_WORKFLOW_ID)"
