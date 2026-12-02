@@ -19,7 +19,7 @@
 | Surface | What it is | Where it is | When it is used |
 |---|---|---|---|
 | **Compose profiles** | Local infrastructure stack (PostgreSQL+pgvector, Redis, Garage, Kafka, Keycloak, Ollama, observability) | `infra/compose/docker-compose.yml` | Local development and verification — `core` for the minimum, `full` for everything |
-| **Kubernetes (Helm)** | The one image rendered as three role Deployments + a migration Job + an API-only Ingress; plus the demo-cluster Redis and Keycloak charts (S15-20, S15-21) | `infra/helm/agentflow/`, `infra/helm/redis/`, `infra/helm/keycloak/` | The local kind cluster (`agentflow-local`) and the demo/prod-like profiles |
+| **Kubernetes (Helm)** | The one image rendered as three role Deployments + a migration Job + an API-only Ingress; plus the demo-cluster Redis, Keycloak and Garage charts (S15-20, S15-21, S15-22) | `infra/helm/agentflow/`, `infra/helm/redis/`, `infra/helm/keycloak/`, `infra/helm/garage/` | The local kind cluster (`agentflow-local`) and the demo/prod-like profiles |
 | **GitOps (Argo CD)** | The desired-state manifests for the local profile — one least-privilege `AppProject` + one pinned `Application` | `infra/argocd/` | Manifests only today — no Argo CD instance is installed or synced (S15-14) |
 
 The chart ships **one image** built from `infra/docker/Dockerfile` (multi-stage, non-root uid 10001,
@@ -254,7 +254,7 @@ Every command in this guide is runnable — the Helm gates and the Compose valid
 cluster, and the smoke gate runs against the live cluster:
 
 ```bash
-# The Helm render gates (no cluster needed) — lint + template + the secret/ingress/SA/networkPolicy/keycloak gates
+# The Helm render gates (no cluster needed) — lint + template + the secret/ingress/SA/networkPolicy/keycloak/garage gates
 helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
 helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml > /dev/null
 bash scripts/check-helm-secrets.sh
@@ -262,6 +262,7 @@ bash scripts/check-helm-ingress.sh
 bash scripts/check-helm-service-accounts.sh
 bash scripts/check-helm-network-policies.sh
 helm lint infra/helm/keycloak && bash scripts/check-helm-keycloak.sh
+helm lint infra/helm/garage && bash scripts/check-helm-garage.sh
 
 # The Compose validation (no stack needed)
 docker compose --file infra/compose/docker-compose.yml --profile core config --quiet
@@ -282,6 +283,7 @@ smoke.
 - [`configuration.md`](configuration.md) — the full configuration reference: required keys, defaults, secret fields, Helm values surface
 - [`infra/helm/README.md`](../../infra/helm/README.md) — the chart contract: roles, budgets, probes, secrets, ingress, service accounts, network policies, the migration Job
 - [`infra/helm/keycloak/README.md`](../../infra/helm/keycloak/README.md) — the demo-cluster Keycloak chart contract (S15-21): the realm import, the Secret surface, the NetworkPolicy, the prod-like escape hatch
+- [`infra/helm/garage/README.md`](../../infra/helm/garage/README.md) — the demo-cluster Garage chart contract (S15-22): the single-node profile, the PVC envelopes, the probes, the Secret-name-only reference, the NetworkPolicy
 - [`infra/argocd/README.md`](../../infra/argocd/README.md) — the GitOps manifests (S15-14): pins, apply order, sync safety
 - [`infra/compose/README.md`](../../infra/compose/README.md) — per-service compose detail
 - [`../runbooks/redis-outage.md`](../runbooks/redis-outage.md), [`../runbooks/workflow-recovery.md`](../runbooks/workflow-recovery.md) — operational runbooks the deployment surface depends on

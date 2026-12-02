@@ -1,0 +1,34 @@
+# AgentFlow demo-cluster Garage (S15-22).
+#
+# One internal, single-node S3-compatible object store — the data plane that
+# holds the app's document payloads and checkpoint objects (ADR-013, ADR-024).
+# Pinned image (dxflrs/garage:v2.4.1, digest sha256:9c96... — the same image the
+# Compose core profile runs — never `latest`), one StatefulSet with
+# volumeClaimTemplates for the metadata and data stores (persist across pod
+# restarts), one internal ClusterIP Service (S3 API only — the admin API is not
+# bound by the rendered garage.toml, so the admin endpoint does not exist by
+# construction), one least-privilege ServiceAccount (token never auto-mounted,
+# no RBAC), one read-only ConfigMap carrying the non-secret garage.toml, probes
+# against the bundled CLI (`/garage health` — the image ships no shell), and a
+# NetworkPolicy with ingress only from the API/worker pods (the app chart
+# renders the egress side) — fail-closed by construction.
+#
+# Honest limitation: a single-node StatefulSet with replication_factor = 1 is
+# a LOCAL demo profile by design, never a HA production deployment — no
+# replication, no backup, no SLO. Production uses a real multi-node Garage
+# (or another S3-compatible store) with explicit layout management; that is
+# not what this chart renders. This chart exists to make the local kind
+# cluster carry the same object-storage contract as the Compose core profile.
+apiVersion: v2
+name: agentflow-garage
+version: 0.1.0
+# Application version the chart targets; bump with the app/image, never floats on `latest`.
+appVersion: "2.4.1"
+description: AgentFlow demo-cluster Garage — single-node StatefulSet, pinned image, PVC-backed metadata/data, internal ClusterIP Service (S3 API only, admin endpoint not bound), Secret-referenced RPC secret, probes against the bundled CLI, NetworkPolicy from API/worker pods only.
+keywords:
+  - agentflow
+  - kubernetes
+  - garage
+  - s3
+  - storage
+type: application
