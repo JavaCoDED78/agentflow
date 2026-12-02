@@ -26,9 +26,10 @@ configMap:
   data:
     SPRING_PROFILES_ACTIVE: "kubernetes"
     AGENTFLOW_DEPLOYMENT_ENVIRONMENT: "kubernetes"
-    # Local Compose Keycloak — local-only value, never production-appropriate. The
-    # kubernetes profile has NO default issuer (missing key fails boot loudly, S01-17).
-    AGENTFLOW_KEYCLOAK_ISSUER_URI: "http://localhost:8083/realms/agentflow"
+    # The in-cluster Keycloak (S15-21) — the issuer, audience and the Keycloak chart are
+    # wired through the `keycloak` block below (AGENTFLOW_KEYCLOAK_ISSUER_URI is rendered
+    # from it — the kubernetes profile has NO default issuer, missing key fails boot loudly,
+    # S01-17).
     # The local kind cluster carries NO Kafka (the chart renders infrastructure services
     # never — S15-05+). The kubernetes profile enables the Kafka outbound producer, and a
     # producer that cannot resolve a bootstrap server fails the context at boot
@@ -53,6 +54,15 @@ roles:
     secretRefs:
       - name: agentflow-local-secrets
         optional: false
+
+# Keycloak (S15-21) — the in-cluster Keycloak chart (infra/helm/keycloak). The issuer
+# URI is the Keycloak chart's realm issuer: <hostname>/realms/agentflow, where hostname
+# is the in-cluster Service (agentflow-keycloak-agentflow-keycloak, port 8080). The audience
+# is the realm's fixed-audience contract (agentflow-api — never a .env.example value).
+keycloak:
+  enabled: true
+  issuerUri: "http://agentflow-keycloak-agentflow-keycloak:8080/realms/agentflow"
+  audience: "agentflow-api"
 
 # Migrations — the LOCAL demo has no database (the compose stack starts none), so the
 # Job is disabled here. The default chart (values.yaml) renders it enabled: point it at the

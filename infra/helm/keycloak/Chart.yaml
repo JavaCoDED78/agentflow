@@ -1,0 +1,28 @@
+# AgentFlow demo-cluster Keycloak (S15-21).
+#
+# The demo-cluster OIDC identity provider: one pinned image, one internal ClusterIP
+# Service, one least-privilege ServiceAccount, one NetworkPolicy, one realm ConfigMap
+# rendered from the in-repo realm file (byte-verified against the canonical
+# infra/compose/keycloak/realm-agentflow.json by the gate), one emptyDir writable
+# data mount, and NO PVC, NO Ingress, NO admin console, NO public exposure — the
+# admin console is never published by any profile (the ingress block is a prod-like
+# escape hatch that renders only the OIDC token endpoint + discovery + JWKS).
+#
+# Credentials are never in this chart — only name-only references. The realm's
+# ${AGENTFLOW_SERVICE_CLIENT_SECRET} placeholder resolves from the Secret-mounted
+# env (AGENTFLOW_SERVICE_CLIENT_SECRET), and the admin bootstrap password arrives
+# through the same name-only Secret. The realm import is a controlled step: every
+# boot re-imports the realm from the in-chart (Git) file — the H2 database is
+# ephemeral (emptyDir), so a fresh boot is a clean-room import, not a stale one.
+apiVersion: v2
+name: agentflow-keycloak
+version: 0.1.0
+# Application version the chart targets; bump with the app/image, never floats on `latest`.
+appVersion: "26.8.2"
+description: AgentFlow demo-cluster Keycloak — pinned image, internal ClusterIP Service, Secret-mounted admin/m2m credentials, Git realm import, no external exposure.
+keywords:
+  - agentflow
+  - kubernetes
+  - keycloak
+  - oidc
+type: application

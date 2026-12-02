@@ -1,0 +1,19 @@
+{{- /*
+The realm ConfigMap (S15-21) — the realm import is a controlled step: the in-repo
+realm file (infra/compose/keycloak/realm-agentflow.json — the single source of truth)
+is rendered into a read-only ConfigMap here, byte-verified by the gate. It carries
+the ${AGENTFLOW_SERVICE_CLIENT_SECRET} placeholder, NEVER the value — the value
+reaches Keycloak through the Secret-mounted env at --import-realm time.
+*/}}
+{{- if .Values.realm.import }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "agentflow-keycloak.realmConfigMapName" . | quote }}
+  labels:
+{{ include "agentflow-keycloak.labels" . | nindent 4 }}
+data:
+  realm.json: |-
+{{- $.Files.Get "realm/realm-agentflow.json" | nindent 4 }}
+{{- end }}

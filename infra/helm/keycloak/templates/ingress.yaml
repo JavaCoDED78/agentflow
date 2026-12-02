@@ -1,0 +1,52 @@
+{{- /*
+Keycloak Ingress (S15-21) — the prod-like escape hatch. DISABLED BY DEFAULT — the local demo never publishes Keycloak.
+When enabled, the ONE published surface is the OIDC token endpoint + discovery +
+JWKS (the S15-11 exception — never the admin console, never the whole service). The
+admin console path is never listed here — the admin console has no published route.
+TLS (in tls.secretRef) terminates at the Ingress controller — the keycloak container
+serves plain HTTP behind it, exactly like the API chart.
+*/}}
+{{- if .Values.ingress.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "agentflow-keycloak.ingressName" . | quote }}
+  labels:
+{{ include "agentflow-keycloak.labels" . | nindent 4 }}
+  annotations:
+{{- with .Values.ingress.annotations }}
+{{ toYaml . | nindent 4 }}
+{{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  {{- if .Values.ingress.tls.enabled }}
+  tls:
+    - hosts:
+{{- range .Values.ingress.hosts }}
+        - {{ .host | quote }}
+{{- end }}
+      secretName: {{ .Values.ingress.tls.secretRef.name | quote }}
+  {{- end }}
+  rules:
+{{- range .Values.ingress.hosts }}
+    - host: {{ .host | quote }}
+      http:
+        paths:
+{{- range .paths }}
+          - path: {{ .path | quote }}
+            {{- if .pathType }}
+            pathType: {{ .pathType }}
+            {{- else }}
+            pathType: Prefix
+            {{- end }}
+            backend:
+              service:
+                name: {{ include "agentflow-keycloak.serviceName" $ | quote }}
+                port:
+                  number: {{ $.Values.service.port }}
+{{- end }}
+{{- end }}
+{{- end }}

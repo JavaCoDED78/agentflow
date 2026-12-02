@@ -28,6 +28,9 @@
 # S15-14: the GitOps surface (Argo CD manifests pinned to a full SHA, the least-privilege
 # project, the sync-safety contract, the whitelist coverage, no secrets rendered) is
 # gated by the `argocd-gitops-gate` job.
+# S15-21: the Keycloak surface (default/prod-like render, schema-negatives, name-only
+# Secret reference, byte-identical realm import from Git, no external exposure, no admin
+# console, NetworkPolicy from api only) is gated by the `helm-keycloak-gate` job.
 name: security
 
 on:
@@ -156,6 +159,31 @@ jobs:
         # the local overlay stays deny-all. The gate is the local S15-13
         # acceptance check; see scripts/check-helm-network-policies.sh.
         run: bash scripts/check-helm-network-policies.sh
+
+  helm-keycloak-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. Helm is pinned (HELM_VERSION) and the gate script
+    # is read-only over the checkout.
+    name: helm keycloak gate (S15-21)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install helm
+        run: |
+          set -euo pipefail
+          curl -sSfL -o helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tar.gz linux-amd64/helm
+          chmod +x linux-amd64/helm
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+      - name: Keycloak chart gate
+        # The demo-cluster Keycloak (infra/helm/keycloak): lint, schema-negatives,
+        # default render (one ConfigMap realm byte-identical to the canonical Git
+        # file, one Service ClusterIP, one Deployment pinned image non-root emptyDir
+        # data mount, one SA no token, one NetworkPolicy ingress from role=api only),
+        # no credential material, no external exposure, no admin console, and
+        # self-tests. The gate is the local S15-21 acceptance check; see
+        # scripts/check-helm-keycloak.sh.
+        run: bash scripts/check-helm-keycloak.sh
 
   argocd-gitops-gate:
     # No ${{ github.event.* }} input anywhere in this job — nothing untrusted

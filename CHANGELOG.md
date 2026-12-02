@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-21 — Keycloak in the demo cluster** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-21--keycloak-in-the-demo-cluster-p0)
 - **S15-20 — Local-cluster Redis chart** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-20--local-cluster-redis-chart-p1)
 - **S15-19 — Deployment guide and configuration reference** (incl. `.env.example` stale-key correction) — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-19--deployment-guide-and-configuration-reference-p0)
 - **S15-18 — Deployment/upgrade runbook** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-18--deploymentupgrade-runbook-p1)

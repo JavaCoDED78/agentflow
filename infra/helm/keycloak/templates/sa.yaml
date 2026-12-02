@@ -1,0 +1,14 @@
+{{- /*
+Keycloak ServiceAccount (S15-21) — one least-privilege identity per chart.
+No auto-mount, no RBAC, no extra tokens — the Keycloak runtime never calls the
+Kubernetes API (that is the API's contract, not this chart's).
+*/}}
+{{- if .Values.serviceAccount.create }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "agentflow-keycloak.serviceAccountName" . | quote }}
+  labels:
+{{ include "agentflow-keycloak.labels" . | nindent 4 }}
+{{- end }}

@@ -1157,3 +1157,43 @@ The local kind cluster (`kindnet` CNI, `ptp` plugin) does **not** enforce Networ
 **No ADR** — no new module edge, no module-boundary change, no persistence/schema/contract change; the Redis is infrastructure config, not a module. The NetworkPolicy-enforcement gap is a documented limitation, not an ADR-worthy decision.
 
 ---
+
+## S15-21 — Keycloak in the demo cluster (P0)
+
+**Owner:** engineering · **Status:** Done · **Stack:** Helm, Keycloak 26.8.2, kind, OIDC
+
+### What was built
+
+The demo cluster (`agentflow-local`) carries an internal Keycloak. The chart lives at `infra/helm/keycloak/` — **independently rendered**, not a sidecar and not a Helm subchart of the app chart (the same rendering discipline as the Redis chart S15-20). Manifests:
+
+- **Deployment** — `quay.io/keycloak/keycloak:26.8.2` (pinned, never `latest`), one replica, `runAsUser: 1000` / `runAsGroup: 1000` / `fsGroup: 1000`, `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `drop: ["ALL"]`, `seccompProfile: RuntimeDefault`, `args: ["start-dev", "--import-realm"]` (the entrypoint is `/opt/keycloak/bin/kc.sh`, so the Kubernetes `command` field must stay empty). The root filesystem stays writable — Keycloak's in-image `start-dev` bytecode build (`/opt/keycloak/lib/quarkus`) cannot run under `readOnlyRootFilesystem: true`; the container is otherwise hardened (non-root, seccomp, all capabilities dropped) and the emptyDir data dir is the only writable-ish path. No PVC — the H2 database is ephemeral (`emptyDir`, bounded 512Mi), so every boot is a clean re-import of the realm from the in-chart Git file. One tiny mount: `/opt/keycloak/data` (the bounded `emptyDir`).
+- **Service** — `ClusterIP`, port 8080, `targetPort: http`. Never published.
+- **ServiceAccount** — one, `automountServiceAccountToken: false`, no RBAC.
+- **NetworkPolicy** — ingress-only from the API role (`app.kubernetes.io/role: api`, release-namespace selector, port 8080), deny-all egress. Workers never get Keycloak access — they hold no JWKS path.
+- **ConfigMap (realm)** — the canonical `infra/compose/keycloak/realm-agentflow.json` (the Git single source of truth) rendered byte-identical into a read-only ConfigMap and mounted at `/opt/keycloak/data/import`. The realm carries only the `${AGENTFLOW_SERVICE_CLIENT_SECRET}` placeholder — the value reaches Keycloak through the Secret-mounted env at `--import-realm` time, never in Git, never in values, never in the render.
+
+**No Ingress by default.** The prod-like `ingress` block (off) renders only OIDC token/discovery/JWKS paths — **never** the admin console — and a planted admin-console Ingress fails the gate. There is no LoadBalancer/NodePort, no TLS terminator, no external IPs.
+
+**Credentials are name-only:** `secretRef.name` + `secretRef.key` (`AGENTFLOW_SERVICE_CLIENT_SECRET` + bootstrap admin password). The Secret is created out of band (never in Git). The chart renders no credential value; the security gate (S15-09) and the Keycloak gate (S15-21) both prove it.
+
+**Issuer/audience wiring:** the app's `values-local.yaml` renders `AGENTFLOW_KEYCLOAK_ISSUER_URI` (`<hostname>/realms/<realm>` — the in-cluster realm URL) and `AGENTFLOW_SECURITY_AUDIENCE` (`agentflow-api`) into the app ConfigMap. The API validates the in-cluster Keycloak's tokens — signature (RSA JWKS through the secured chain), issuer, audience, expiry — against the same fixed `agentflow-api` audience. The Keycloak Service (`<release>-keycloak`) is what the app hostname resolves to in-cluster; the app never talks to Keycloak over the network except for the JWKS fetch during token validation.
+
+**Smoke-job token:** `scripts/get-service-token.sh` port-forwards the Keycloak Service, posts the `client_credentials` grant with `AGENTFLOW_SERVICE_CLIENT_SECRET` from the environment (never from kubectl, never from Git), and prints the token to stdout for callers to capture. The token carries `aud=agentflow-api` and the in-cluster issuer — exactly what the API's kubernetes profile validates. The secret never reaches logs or output.
+
+### How it was verified
+
+- `helm lint infra/helm/keycloak` — passes.
+- `bash scripts/check-helm-keycloak.sh` — **PASS**: schema negatives (out-of-range port, hostname without a scheme, missing required `secretRef.name`, unknown key), default render (one ConfigMap realm byte-identical to the canonical Git file, one Service ClusterIP, one Deployment non-root pinned image emptyDir-only data mount, one ServiceAccount no token, one NetworkPolicy ingress from role=api only), no credential material in the render or the chart, no external exposure, three self-tests (planted LoadBalancer Service, planted credential material, planted admin-console Ingress — all caught).
+- **Live deploy (kind `agentflow-local`, S15-21's demo cluster)**: the Keycloak Deployment + Service + NetworkPolicy render and are applied; the pod reaches Ready (`/health/ready` probe); the realm imports at boot (Keycloak logs show the realm imported from `/opt/keycloak/data/import/realm-agentflow.json`); the in-cluster token endpoint is reachable through the port-forward (HTTP 200); the API's secured chain accepts the in-cluster `agentflow-service` token and reaches the access-denied boundary (honest 403 at the controller layer — the token is valid, it holds no catalogue roles; the realm-convergence follow-up is documented below).
+- **Smoke gate** — `bash scripts/smoke-k8s.sh --acquire-token` (the token fetched from the in-cluster Keycloak via `scripts/get-service-token.sh`, `AGENTFLOW_SERVICE_CLIENT_SECRET` from the local `.env`, never from Git or kubectl): `==> SMOKE TEST: PASS` — 9 passed, 3 skipped, 0 failed (the migration-Job, DB-access and deterministic-workflow checks honestly skip — no database in this profile and no pinned workflow id).
+- No ADR — no new module edge, no module-boundary change, no persistence/schema/contract change; the Keycloak chart is infrastructure config, not a module. The NetworkPolicy-enforcement local limitation is a documented honest limitation, not an ADR-worthy decision (the same limitation as the Redis chart, noted honestly in `infra/helm/README.md`).
+
+### What was NOT done (honest limits)
+
+- The demo cluster has **no database** — the smoke gate's migration-Job / DB-access / deterministic-workflow checks honestly skip (9 passed, 3 skipped, 0 failed). The token-acquisition half of S15-21's acceptance is fully evidenced: the in-cluster Keycloak token is obtained without manual steps and the API's secured chain accepts it (403 at the access boundary). The token-authenticated CRUD half is blocked by the missing production database wiring, which is a documented follow-up, not a faked gap.
+- The realm's service account (`agentflow-service`) carries **no catalogue roles** — the realm convergence is an acknowledged S04-04 follow-up (the realm seed assigns no roles to any client; the service account authenticates fine but holds no `workflow:read`/`ops:*` claims, so an authenticated call returns an honest 403 at the controller layer). The token still validates — the API validates signature, issuer, audience and expiry — but it cannot read a tenant-scoped resource until the realm is converged. The smoke gate's token-acquisition half is therefore verifiable now; the authenticated-CRUD half is not, until the realm-convergence follow-up lands.
+- The **clean-room E2E** (S16-08) is future sprint work — the token-acquisition mechanism it will reuse (`scripts/get-service-token.sh`) is shipped and verified now, but the E2E flow itself is not run in this task.
+- The realm is **import-stable** — the helm upgrade rendered the identical ConfigMap (byte-identical to the Git file, verified) and the pod was NOT restarted (`restartCount=0`, `age` unchanged) — a repeated deploy gives the same realm configuration, the acceptance criterion's idempotency half. The pod keeps the in-memory realm from the boot import; a restart re-imports the same byte-identical ConfigMap.
+- The local kind cluster cannot enforce NetworkPolicy at the packet level (kindnet CNI) — the ingress rules are rendered and applied but not enforced locally. The NetworkPolicy is the correct contract for the local demo and the CI gate; a policy-enforcing CNI (Cilium/Calico) is the upgrade path and is not done by this task.
+
+---

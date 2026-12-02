@@ -19,7 +19,7 @@
 | Surface | What it is | Where it is | When it is used |
 |---|---|---|---|
 | **Compose profiles** | Local infrastructure stack (PostgreSQL+pgvector, Redis, Garage, Kafka, Keycloak, Ollama, observability) | `infra/compose/docker-compose.yml` | Local development and verification — `core` for the minimum, `full` for everything |
-| **Kubernetes (Helm)** | The one image rendered as three role Deployments + a migration Job + an API-only Ingress | `infra/helm/agentflow/` | The local kind cluster (`agentflow-local`) and the demo/prod-like profiles |
+| **Kubernetes (Helm)** | The one image rendered as three role Deployments + a migration Job + an API-only Ingress; plus the demo-cluster Redis and Keycloak charts (S15-20, S15-21) | `infra/helm/agentflow/`, `infra/helm/redis/`, `infra/helm/keycloak/` | The local kind cluster (`agentflow-local`) and the demo/prod-like profiles |
 | **GitOps (Argo CD)** | The desired-state manifests for the local profile — one least-privilege `AppProject` + one pinned `Application` | `infra/argocd/` | Manifests only today — no Argo CD instance is installed or synced (S15-14) |
 
 The chart ships **one image** built from `infra/docker/Dockerfile` (multi-stage, non-root uid 10001,
@@ -245,8 +245,8 @@ Local kind cluster (`agentflow-local`) — no ingress controller by design, no T
 
 | Surface | Command | Notes |
 |---|---|---|
-| API | `kubectl port-forward svc/agentflow-agentflow 8080:8080 -n agentflow-local` → `http://localhost:8080` | Unauthenticated → `401` (the secured chain — the token wiring is S15-21's contract) |
-| Keycloak token endpoint | `kubectl port-forward` to the Keycloak Service | Local demo only — the chart never renders Keycloak; the token endpoint is the one documented exception to "only the API"; never an admin console route; TLS/prod-like ingress is S15-21's surface |
+| API | `kubectl port-forward svc/agentflow-agentflow 8080:8080 -n agentflow-local` → `http://localhost:8080` | Unauthenticated → `401` (the secured chain); authenticated → `403` on a role-less m2m token (the realm-convergence follow-up is documented in the devlog) |
+| Keycloak token endpoint | `kubectl port-forward` to the Keycloak Service (S15-21's chart, `infra/helm/keycloak`) | Local demo only — the Keycloak token endpoint is the one documented exception to "only the API"; never an admin console route; the Keycloak chart never renders an Ingress by default (a prod-like profile renders only token/discovery/JWKS) |
 
 ## Verification from a clean checkout
 
@@ -254,13 +254,14 @@ Every command in this guide is runnable — the Helm gates and the Compose valid
 cluster, and the smoke gate runs against the live cluster:
 
 ```bash
-# The Helm render gates (no cluster needed) — lint + template + the secret/ingress/SA/networkPolicy gates
+# The Helm render gates (no cluster needed) — lint + template + the secret/ingress/SA/networkPolicy/keycloak gates
 helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
 helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml > /dev/null
 bash scripts/check-helm-secrets.sh
 bash scripts/check-helm-ingress.sh
 bash scripts/check-helm-service-accounts.sh
 bash scripts/check-helm-network-policies.sh
+helm lint infra/helm/keycloak && bash scripts/check-helm-keycloak.sh
 
 # The Compose validation (no stack needed)
 docker compose --file infra/compose/docker-compose.yml --profile core config --quiet
@@ -280,6 +281,7 @@ smoke.
 - [`../runbooks/deployment.md`](../runbooks/deployment.md) — the deployment/upgrade runbook (S15-18): image update, migration ordering, rollback limitations, forward fixes, never-do list
 - [`configuration.md`](configuration.md) — the full configuration reference: required keys, defaults, secret fields, Helm values surface
 - [`infra/helm/README.md`](../../infra/helm/README.md) — the chart contract: roles, budgets, probes, secrets, ingress, service accounts, network policies, the migration Job
+- [`infra/helm/keycloak/README.md`](../../infra/helm/keycloak/README.md) — the demo-cluster Keycloak chart contract (S15-21): the realm import, the Secret surface, the NetworkPolicy, the prod-like escape hatch
 - [`infra/argocd/README.md`](../../infra/argocd/README.md) — the GitOps manifests (S15-14): pins, apply order, sync safety
 - [`infra/compose/README.md`](../../infra/compose/README.md) — per-service compose detail
 - [`../runbooks/redis-outage.md`](../runbooks/redis-outage.md), [`../runbooks/workflow-recovery.md`](../runbooks/workflow-recovery.md) — operational runbooks the deployment surface depends on

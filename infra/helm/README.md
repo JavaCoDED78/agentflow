@@ -159,8 +159,8 @@ artifact always carries the controlled migration step.
 The chart publishes **exactly one external surface — the API's Ingress** (`templates/ingress.yaml`). Nothing else is exposed:
 
 - **Workers** carry no Service and no ingress — no external address, only kubelet probes.
-- **Infrastructure services** (PostgreSQL, Kafka, Redis, Garage, Keycloak) are never rendered by this chart — there is no Service, no Deployment and no Ingress to reach them, so they are unreachable from outside regardless of the cluster topology.
-- **The Keycloak admin console** is never published by any profile. The **Keycloak token endpoint** is the one documented exception to "only the API": for the local demo it is reached through a documented `kubectl port-forward` (below); a prod-like profile would publish it as a **separate ingress host owned by the Keycloak task (S15-21)**, never this chart.
+- **Infrastructure services** (PostgreSQL, Kafka, Redis, Garage, Keycloak) are never rendered by this chart — there is no Service, no Deployment and no Ingress to reach them, so they are unreachable from outside regardless of the cluster topology. Keycloak is the exception in a **different** sense: it is deployed by its **own** independently rendered chart (`infra/helm/keycloak`, S15-21 — see below), not by this chart.
+- **The Keycloak admin console** is never published by any profile — the Keycloak chart renders no Ingress at all by default (the prod-like `ingress` block, off here, renders only the OIDC token endpoint + discovery + JWKS). The **Keycloak token endpoint** is the one documented exception to "only the API": for the local demo it is reached through a documented `kubectl port-forward` (below); a prod-like profile would publish it as a **separate ingress host owned by the Keycloak chart (S15-21)**, never by this chart.
 - The Ingress routes **only** the API Service (`agentflow-agentflow`, port 8080 — the api role's ClusterIP Service) — one host, one path (`/`, Prefix). No worker path, no healthz, no actuator surface.
 
 TLS handling is per-profile:
@@ -268,25 +268,64 @@ re-route signal. The `cache` group is reachable via `/actuator/health/cache`.
 `agentflow-redis-agentflow-redis:6379`. Two API replicas share one Redis — the shared
 rate-limit counter — by design (the acceptance criterion of S15-20).
 
+### Keycloak chart (S15-21)
+
+The local demo cluster carries an internal Keycloak — an **independently rendered** Helm
+chart at `infra/helm/keycloak`, the same rendering discipline as the Redis chart (pinned
+image, non-root Pod, HTTP health probes, no PVC, no external exposure) but its own render.
+It is **not** a sidecar of the app chart and **not** a Helm dependency: the two charts are
+deployed together (same namespace, same local kind cluster) but are independently versioned.
+
+What it renders (one Deployment, one Service, one ServiceAccount, one NetworkPolicy, one
+read-only realm ConfigMap):
+
+- **Deployment** — `quay.io/keycloak/keycloak:26.8.2` (pinned), 1 replica, `runAsUser: 1000`
+  / `runAsGroup: 1000` / `fsGroup: 1000`, `runAsNonRoot`, `allowPrivilegeEscalation: false`,
+  `drop: ["ALL"]`, `seccompProfile: RuntimeDefault`, `args: ["start-dev", "--import-realm"]`
+  (the entrypoint is `/opt/keycloak/bin/kc.sh` — the Kubernetes command field would override
+  it). The root filesystem stays writable — Keycloak's in-image `start-dev` bytecode build
+  (`/opt/keycloak/lib/quarkus`) cannot run under `readOnlyRootFilesystem: true` — the
+  hardening difference is documented in `values.yaml` and the devlog. No PVC — the H2
+  database is ephemeral (`emptyDir`, bounded 512Mi), so every boot is a clean re-import of
+  the realm from the in-chart Git file.
+- **Service** — `ClusterIP` only, port 8080, `targetPort: http`. Never LoadBalancer/NodePort.
+- **ServiceAccount** — the Pod's, never auto-mounted (`automountServiceAccountToken: false`).
+  Keycloak dials no Kubernetes API.
+- **NetworkPolicy** — ingress-only from the API role (`app.kubernetes.io/role: api`, release
+  namespace selector, port 8080), deny-all egress. Workers never get Keycloak access — they
+  have no JWKS path.
+- **ConfigMap (realm)** — the canonical `infra/compose/keycloak/realm-agentflow.json` (the Git
+  single source of truth) rendered byte-identical into a read-only ConfigMap and mounted at
+  `/opt/keycloak/data/import` — the realm is imported at boot, not edited at rest. The realm
+  carries only the `${AGENTFLOW_SERVICE_CLIENT_SECRET}` placeholder — the value reaches
+  Keycloak through the Secret-mounted env at `--import-realm` time.
+
+**Credentials are name-only**: `secretRef.name` + `secretRef.key`. The Secret is created out
+of band (never in Git, never in values) and never rendered by the chart. The default render
+carries no Ingress at all; the prod-like `ingress` block (off — the ingress block is the one
+prod-like escape hatch) renders only the OIDC token endpoint + discovery + JWKS paths — never
+the admin console. The admin console is never published by any profile.
+
+**Issuer wiring**: the app chart's ConfigMap renders `AGENTFLOW_KEYCLOAK_ISSUER_URI` from
+`infra/helm/agentflow/values-local.yaml`'s `keycloak.issuerUri` block (the in-cluster realm
+URL — `<hostname>/realms/<realm>`), and `AGENTFLOW_SECURITY_AUDIENCE` from `keycloak.audience`
+(the realm's fixed-audience contract, `agentflow-api`). The API validates the in-cluster
+Keycloak's tokens — signature, issuer, audience, expiry — against the same `agentflow-api`
+audience.
+
+**Smoke job token** — `scripts/get-service-token.sh` (the machine-to-machine client
+`agentflow-service`) port-forwards the Keycloak Service, posts the `client_credentials`
+grant with `AGENTFLOW_SERVICE_CLIENT_SECRET` from the environment (never from kubectl, never
+from Git), and prints the token to stdout for callers to capture — the smoke gate's
+`--acquire-token` flag uses it. The token carries `aud=agentflow-api` and the in-cluster
+issuer, exactly what the API's kubernetes profile validates. The secret is never printed.
+
 **Honest limitation**: the local kind cluster (`kindnet` CNI) does **not** enforce
 NetworkPolicy at the packet level — the ingress rules are rendered and applied but not
 enforced by kindnet. The NetworkPolicy is the correct contract for the local demo and the
 CI gate (it fails closed on any managed cluster with a policy-enforcing CNI); the local
 kind cluster cannot prove enforcement by itself. Migrating to a policy-enforcing CNI
 (Cilium/Calico) is the upgrade path and is **not** done by this task.
-
-### Verify the redis chart
-
-```bash
-helm lint infra/helm/redis
-bash scripts/check-helm-redis.sh
-```
-
-The gate verifies: schema negatives (out-of-range port, secret-bearing unknown key,
-missing required key — all refused), one Service/Deployment/ServiceAccount/NetworkPolicy
-of the expected shape, no credential material in the render, no external exposure, and
-two self-tests that prove the gate fails on planted external exposure and planted
-credential material.
 
 ### Verify
 
@@ -317,6 +356,16 @@ bash scripts/check-helm-ingress.sh
 # expected shape, no credential material in the render, no external exposure, and two self-tests
 # proving the gate fails on a planted LoadBalancer Service and a planted credential material.
 bash scripts/check-helm-redis.sh
+
+# The Keycloak chart gate (S15-21): lint, schema negatives (out-of-range port, hostname
+# without a scheme, missing required secretRef.name, unknown key — all refused), the default
+# render (one ConfigMap realm byte-identical to the canonical Git file, one Service ClusterIP,
+# one Deployment non-root pinned image emptyDir-only data mount, one ServiceAccount no token,
+# one NetworkPolicy ingress from role=api only), no credential material in the render or the
+# chart, no external exposure (no Ingress/LoadBalancer/NodePort/TLS/admin-console), and
+# self-tests proving the gate fails on a planted LoadBalancer Service, a planted credential
+# material and a planted admin-console Ingress.
+bash scripts/check-helm-keycloak.sh
 
 # The network-policies gate (S15-13): lint, one NetworkPolicy per workload + the
 # migration Job, deny-all ingress by default, bounded namespace+port egress (no ipBlock,
