@@ -109,6 +109,10 @@ SAFE_KEYS = {  # keys whose VALUE is a name by design — never scanned for a sh
     'name', 'fullnameoverride', 'nameoverride',
     # k8s flags whose name contains "token"/"secret" but whose value is a boolean
     'automountserviceaccounttoken',
+    # the Ingress TLS Secret reference (S15-11) — a rendered Ingress must carry
+    # the literal `secretName:` field; its value is by design the NAME of the
+    # cert-manager-issued Secret, never the certificate material.
+    'secretname',
 }
 # .env.example is the one sanctioned place for a local-only default: the
 # compose-file keycloak admin password (clearly marked as local-only in the file).

@@ -127,6 +127,12 @@ closes it end to end:
   or the local hand-created `kubectl create secret generic` (never committed, never rendered,
   never logged). No credential may ride in values, ConfigMap, the repository, CI artifacts
   or logs.
+- **The Ingress TLS Secret (S15-11).** The chart's one external surface (`templates/ingress.yaml`)
+  renders a `tls:` block carrying the **name only** of the cert-manager-issued Secret
+  (`secretName:`), never the certificate material — the schema enforces that a `tls.enabled: true`
+  render carries a name-only `secretRef`, and the secret gate exempts that one shape by design.
+  A prod-like profile sets the real host and `className`; the cert is issued by cert-manager,
+  never by this chart.
 
 ## Redact the whole value of prompt / document fields (S09-13)
 

@@ -10,8 +10,8 @@ image (`S15-05` + `S15-06` + `S15-10`).
 Renders **three role workloads** from one image — one Deployment per enabled role
 (`api` / `workflow-worker` / `ingestion-worker`), one ClusterIP Service for the API only,
 one ConfigMap (non-secret config), one ServiceAccount (least-privilege, token not
-auto-mounted), and one controlled migration Job (`pre-install,pre-upgrade` hook,
-S15-10). The three roles carry the app's `@ConditionalOnProperty` flags as container
+auto-mounted), one controlled migration Job (`pre-install,pre-upgrade` hook,
+S15-10) and one Ingress publishing ONLY the API Service (S15-11). The three roles carry the app's `@ConditionalOnProperty` flags as container
 env; the API role carries **no** consumer flag, so it never starts a worker. Secrets are
 **never** in values, ConfigMap, Git or rendered artifacts: the chart renders per-role
 `envFrom: secretRef` entries by **name only**, pointing at a pre-created Secret (S15-09).
@@ -19,16 +19,15 @@ env; the API role carries **no** consumer flag, so it never starts a worker. Sec
 ```text
 Chart.yaml          chart metadata (apiVersion v2)
 values.yaml         defaults — per-role flags/replicas/resources/secretRefs, no secrets
-values-local.yaml   local kind-cluster overlay (image tag local, one name-only secretRef per role)
+values-local.yaml   local kind-cluster overlay (image tag local, one name-only secretRef per role, ingress and migration Job disabled)
 values.schema.json  JSON schema for the values — helm lint fails on any missing/extra/mistyped key
-templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, job.yaml, _helpers.tpl
+templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, job.yaml, ingress.yaml, _helpers.tpl
 ```
 
 The chart is **rendered, not deployed**, by the acceptance gate — `helm lint` and
 `helm template` against the local overlay, no cluster required. It is intentionally narrower
-than the full deployment: external exposure is `S15-11` (ingress), per-role
-least-privilege tightening is `S15-12`, and GitOps in `infra/argocd/` comes after the
-deployment lands. Resource requests/limits are
+than the full deployment: per-role least-privilege tightening is `S15-12` and GitOps in
+`infra/argocd/` comes after the deployment lands. Resource requests/limits are
 **S15-07** and probes are **S15-08** — both are filled in and enforced by the schema and
 the render gate. Do not describe this chart as "the deployment" — it is the base the
 deployment is built on.
@@ -42,7 +41,7 @@ deployment is built on.
 | `ingestion-worker` | `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED=true` | `agentflow.document.ingestion-requested.v1` | no Service (kubelet probes) | `roles.ingestion-worker.replicaCount` (default 1) | `250m / 768Mi` / `1000m / 1.5Gi` |
 
 One image, one shared ConfigMap, one shared least-privilege ServiceAccount. Workers are
-never exposed — no Service, no ingress (S15-11). Scaling one role independently is a
+never exposed — no Service, no ingress (S15-11). The chart renders exactly one externally addressable surface — the API's Ingress (see "External exposure (S15-11)" below). Scaling one role independently is a
 per-role `roles.<role>.replicaCount` override (`--set roles.workflow-worker.replicaCount=3`).
 The chart renders each role at the default scale today (scale-out and autoscaling are
 later tasks, S15-16).
@@ -141,6 +140,24 @@ The local overlay (`values-local.yaml`) disables the Job (`migrations.enabled: f
 the local demo has no database; the default chart renders it enabled, so the release
 artifact always carries the controlled migration step.
 
+### External exposure (S15-11)
+
+The chart publishes **exactly one external surface — the API's Ingress** (`templates/ingress.yaml`). Nothing else is exposed:
+
+- **Workers** carry no Service and no ingress — no external address, only kubelet probes.
+- **Infrastructure services** (PostgreSQL, Kafka, Redis, Garage, Keycloak) are never rendered by this chart — there is no Service, no Deployment and no Ingress to reach them, so they are unreachable from outside regardless of the cluster topology.
+- **The Keycloak admin console** is never published by any profile. The **Keycloak token endpoint** is the one documented exception to "only the API": for the local demo it is reached through a documented `kubectl port-forward` (below); a prod-like profile would publish it as a **separate ingress host owned by the Keycloak task (S15-21)**, never this chart.
+- The Ingress routes **only** the API Service (`agentflow-agentflow`, port 8080 — the api role's ClusterIP Service) — one host, one path (`/`, Prefix). No worker path, no healthz, no actuator surface.
+
+TLS handling is per-profile:
+
+- **Local / demo** — plain HTTP. The local overlay (`values-local.yaml`) disables the Ingress entirely (`ingress.enabled: false`): the local kind cluster carries no ingress controller, so nothing could be published through one anyway. The local demo is reached through `kubectl port-forward` — the API (`kubectl port-forward svc/<release>-agentflow 8080:8080`) and the Keycloak token endpoint (`kubectl port-forward` to the Keycloak Service — never an admin console route).
+- **Prod-like** — `ingress.enabled: true` + `ingress.tls.enabled: true` + `ingress.tls.secretRef.name: <cert-manager Secret — name only, never a value>`. TLS is terminated at the ingress controller by cert-manager issuing the certificate into the named Secret; this chart only references it by name (never renders the certificate material), and the cert must cover every host in `hosts`. A prod-like profile also sets the real host and `className` (e.g. `nginx` / `traefik` / `envoy`) — the default renders a placeholder host (`agentflow.example.com`) so the render gate exercises the Ingress. The app serves plain HTTP behind the terminator.
+
+The schema enforces the TLS contract: `ingress.tls.enabled: true` without a `tls.secretRef` **fails `helm lint`/`helm template`** — a prod-like deploy can never ship a TLS block with no cert Secret. The default renders the Ingress (placeholder host) so the gate exercises it; a prod-like profile replaces the host.
+
+The whole surface is gated by `scripts/check-helm-ingress.sh` (below): lint, one-Ingress/one-host/one-path, the backend Service and port match the API Service (no worker Service, no infra host anywhere in the rendered docs), the prod-like TLS render carries the TLS block with the named Secret (and a missing secretRef fails loudly), the local overlay renders **no** Ingress, and a self-test proves the gate fails on a planted Keycloak admin host.
+
 ### Verify
 
 ```bash
@@ -151,6 +168,13 @@ helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-loca
 # release artifact, .env.example and the tracked .env files carry no credential
 # material (placeholders and the pinned sha256 digest only).
 bash scripts/check-helm-secrets.sh
+
+# The ingress-exposure gate (S15-11): lint, one Ingress routed to the API Service only
+# (one host, one path, no worker Service, no infra host), the prod-like TLS render
+# carries the tls block with the named Secret (and a missing secretRef fails loudly),
+# the local overlay renders no Ingress, and a self-test proves the gate fails on a
+# planted Keycloak admin host.
+bash scripts/check-helm-ingress.sh
 
 # The container-level resource-budget probe (S15-07):
 # builds the image, boots api + workflow-worker under the declared limits,
@@ -168,7 +192,7 @@ bash scripts/smoke-probes.sh
 ```
 
 `helm lint` enforces `values.schema.json`; `helm template` renders the manifests
-(ServiceAccount, ConfigMap, Service, 3 Deployments — one per enabled role). Default
+(ServiceAccount, ConfigMap, Service, Ingress, 3 Deployments — one per enabled role). Default
 `values.yaml` (no override) renders the same chart with no `secretRefs` and a `local` tag —
 use `values-local.yaml` for the local kind cluster.
 

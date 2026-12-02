@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-11 — Publish only the API through the ingress](#s15-11--publish-only-the-api-through-the-ingress)
 - [S15-10 — One controlled migration Job](#s15-10--one-controlled-migration-job)
 - [S15-09 — Per-role secret refs and the deployment-config secret gate](#s15-09--per-role-secret-refs-and-the-deployment-config-secret-gate)
 - [S15-08 — Process-level startup, readiness and liveness probes](#s15-08--process-level-startup-readiness-and-liveness-probes)
@@ -15,6 +16,49 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 - [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-11 — Publish only the API through the ingress
+
+### What changed
+
+The chart now carries **exactly one external surface — the API's Ingress** (`templates/ingress.yaml`), enforced by the schema, the local overlay and a dependency-free acceptance gate. Nothing else is published:
+
+- **`infra/helm/agentflow/templates/ingress.yaml`** (new) — one `Networking.k8s.io/v1` Ingress, gated on `ingress.enabled`. It routes the API Service only (`<fullname>` — the api role's ClusterIP Service, port `service.port`), emitting one host from `hosts[]` and one path per host; both loops are rendered from the same values, so a host can never ship with a different backend. `ingressClassName` / `annotations` render only when set; the TLS block renders only when `ingress.tls.enabled`, carrying every host and the name-only `tls.secretRef.name` (cert-manager issues the certificate into that Secret — the chart never renders the material). No worker path, no healthz, no actuator surface.
+- **`infra/helm/agentflow/values.yaml`** — new `ingress` block (`enabled: true`, `className: ""` (cluster default — a prod-like profile sets it), `annotations: {}`, one placeholder host `agentflow.example.com` with one `/` Prefix path, `tls: { enabled: false }`) with comments spelling out the contract: the single external surface, the workers/infrastructure/admin-console exclusions, the Keycloak token-endpoint exception (documented port-forward / separate host owned by S15-21, never this chart), and the per-profile TLS story (local = plain HTTP, prod-like = the name-only cert-manager Secret reference). The default renders the Ingress (placeholder host) so the render gate exercises it.
+- **`infra/helm/agentflow/values-local.yaml`** — `ingress.enabled: false` (the local kind cluster carries no ingress controller — nothing could be published, and the external surface stays fail-closed there). The local demo is reached through `kubectl port-forward` — the API and the Keycloak token endpoint — never an Ingress.
+- **`infra/helm/agentflow/values.schema.json`** — new `ingress` block: `enabled` (bool), `className` (string, `additionalProperties: false`), `annotations` (object, ingress-controller tuning only — never a value), `hosts` (required, one-or-more, each `host` (DNS-1123, `minLength: 1`) with `paths` (required, non-empty, each `path` (must start with `/`) + `pathType` (enum `Prefix`/`Exact`/`ImplementationSpecific`))); the `tls` block (`enabled` required, `secretRef` optional but **required when `tls.enabled: true`** — enforced with an `allOf`/`if`/`then` so `helm lint`/`helm template` fails loudly without it) — `secretRef.name` pattern-validated (DNS-1123), `optional` boolean. A prod-like deploy can never ship a TLS block with no cert Secret, and the local overlay can never carry an unroutable Ingress.
+- **`infra/helm/agentflow/Chart.yaml`** — `version` 0.6.0 → 0.7.0; the header comment records the S15-11 contract (one Ingress, API only, TLS by name-only reference, local overlay disabled).
+- **`scripts/check-helm-secrets.sh`** — the secrets gate's `SAFE_KEYS` gains `secretname` (a rendered Ingress must carry the literal `secretName:` field — its value is by design the NAME of the cert-manager Secret, never the certificate material; this is the one name-only `secretName` shape the gate exempts).
+- **`scripts/check-helm-ingress.sh`** (new) — the acceptance gate (python3 + helm, read-only over the repo except its own temp dir), six checks:
+  1. `helm lint` (default + local overlay) — the schema validates the ingress block;
+  2. the default render carries exactly one Ingress — one host (the placeholder API host), one path (`/`, Prefix), the backend Service **and** port are the API Service's (the api role's ClusterIP Service); the host is not infra-flavoured;
+  3. the rendered set carries exactly one Service (the API, `role: api`) — the chart renders no worker Service at all — and no rendered document carries an infra-flavoured host (kafka / redis / postgres / garage / keycloak / admin / console / …);
+  4. the prod-like TLS render (`tls.enabled=true` + a secretRef) carries a `tls:` block with every host and the named Secret — and a render with `tls.enabled=true` but no `secretRef` fails loudly (the schema refuses it);
+  5. the local overlay renders **no Ingress** at all (no ingress controller) while the API Service still renders;
+  6. a self-test proves the checker fails on a planted extra host (a Keycloak admin host) — a gate that cannot fail is not a gate.
+- **`infra/helm/README.md`** — chart intro + file tree + the narrowing paragraphs + the roles-table line + new "External exposure (S15-11)" section (the exclusions, the Keycloak token-endpoint exception, the per-profile TLS story, the schema enforcement, the gate) + the Verify section gains the gate command.
+- **`README.md`** — the §4 chart paragraph names the Ingress, the verify block gains the ingress gate, the "no ingress" line is corrected (the chart renders the Ingress; the local cluster still has none).
+- **`scripts/README.md`** — new `check-helm-ingress.sh` section; the kind section's "carries no ingress" line corrected.
+- **`.github/workflows/security.yml`** — new `helm-ingress-gate` job (pinned helm, no untrusted input), mirroring the `helm-secret-gate` job.
+- **`CHANGELOG.md`** — Unreleased/Added entry.
+
+### Why
+
+`S15-11` (P0): "открыть наружу только API. Действия: публиковать API через ingress; DB/Kafka/Redis/Garage и worker endpoints оставить internal; определить исключение для Keycloak: token endpoint доступен клиентам, получающим токен (отдельный ingress host либо документированный port-forward для demo), admin console остаётся internal; определить TLS handling для local/prod-like profiles. Приёмка: infrastructure services не доступны через внешний ingress; наружу открыты только API и явно разрешённый token endpoint Keycloak (если выбран ingress); admin console недоступна снаружи." The chart's previous render was outbound-only and published nothing — the Dockerfiles and values were production-ready but there was no external surface at all, and the question of what is reachable from outside was unanswered. The fix is the smallest complete contract: **one Ingress, API Service only**, infrastructure services never rendered at all (the strongest form of "internal" — no Service, no Deployment, no Ingress to reach them), workers never exposed (no Service, no Ingress), the Keycloak admin console never published, the Keycloak token endpoint as the one documented exception (port-forward for the local demo, a separate host owned by S15-21 in prod), and per-profile TLS (plain HTTP local, cert-manager name-only Secret reference prod-like). The schema enforces the TLS contract, and the gate makes the exposure model a verifiable fact rather than a doc line — including a self-test, because a gate that cannot fail is not a gate.
+
+### Verification
+
+- `bash scripts/check-helm-ingress.sh` — **PASS** (exit 0, all 6 gates): lint (default + overlay) clean; default render carries exactly one Ingress (one host, one path, backend = the api Service — `agentflow-agentflow:8080`); rendered set carries exactly one Service (api, no worker Service) and no infra host anywhere; prod-like TLS render carries the `tls:` block with every host and the named Secret, and a missing secretRef fails the schema loudly; local overlay carries no Ingress while the API Service still renders; self-test rejects a planted Keycloak admin host.
+- `bash scripts/check-helm-secrets.sh` — **PASS** (exit 0, all 6 gates) after the `secretname` `SAFE_KEYS` addition: the whole rendered set (Ingress included) still passes the credential-material scan — the rendered Ingress carries only the name-only cert Secret reference, never the material.
+- `helm lint infra/helm/agentflow/` and `-f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0).
+- `helm template agentflow infra/helm/agentflow/ --set ingress.tls.enabled=true --set ingress.tls.secretRef.name=cert-manager-prod-tls` — **PASS** (exit 0): the prod-like TLS render carries the `tls:` block (every host + the named Secret).
+- `helm template agentflow infra/helm/agentflow/ --set ingress.tls.enabled=true` (no secretRef) — **FAILS** as designed (exit 1, schema refusal mentioning the missing `secretRef`).
+- `helm template agentflow infra/helm/agentflow/ -f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0): **no Ingress**; one API Service.
+- `git diff --check` — clean.
+
+**Not run (honest).** No live `kubectl` install — the local kind cluster remains S15-16+ (the chart is rendered, not deployed); the Ingress is proven at the render level (YAML/hook annotations/schema/lint + the gate), not by a live routing or cert-manager issuance. The TLS render is proven with a placeholder Secret name (`cert-manager-prod-tls`) — cert-manager issuance and the real certificate material are the deploy's concern (S15-19/S15-21), never this chart's. The local overlay disables the Ingress by design (no ingress controller in the local kind cluster). No app code changed — `./gradlew check` was not re-run (the gate, `helm lint`/`helm template` and the secrets gate are the relevant checks for a values/chart/script/docs change). No ADR — the Ingress reuses the already-landed image/svc/values contract; no new module edge, no persistence/schema/contract change, no invariant change.
 
 ---
 
