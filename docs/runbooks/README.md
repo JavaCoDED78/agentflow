@@ -24,10 +24,14 @@ The durable-execution **model** (run/step lease, fencing, recovery) lives in
 - **`redis-outage.md`** (S12-21) — what a Redis outage looks like, how to confirm it (health
   groups, fail-open limiter), what is safe to do (restart Redis, leave the app running, never
   flush) and when recovery is complete.
+- **`deployment.md`** (S15-18) — the deployment/upgrade runbook: image update, migration
+  ordering (the controlled Job), rollback limitations and forward fixes, the never-do list.
+  Verified live on the kind cluster (baseline → tag bump → rollback).
 - **The nine observability alert runbooks** (S13): **`observability-scrape-target-down.md`** (S13-06) and the eight operational runbooks — **`api-error-rate.md`**, **`db-saturation.md`**, **`outbox-age.md`**, **`kafka-lag.md`**, **`expired-leases.md`**, **`provider-failures.md`**, **`ingestion-failures.md`** (S13-17) and **`redis-outage.md`** (S13-22). Every runbook carries the impact, the diagnostic queries, the probable causes, the safe mitigations, the recovery criterion and an idempotency-aware redrive/rollback note (standardized in **S13-18**); every rule is provisioned from Git with a `runbook_url` annotation and every runbook links back to its rule and the upstream docs.
 
 Scaffolded in **S01-03**. Durable execution design (`durable-execution.md`) and
 the recovery runbook (`workflow-recovery.md`) are added in **S07-17**;
 the DLQ redrive runbook (`dlq-redrive.md`) in **S12-12**;
 the Redis outage runbook (`redis-outage.md`) in **S12-21**;
-observability runbooks in **S13**.
+observability runbooks in **S13**;
+the deployment/upgrade runbook (`deployment.md`) in **S15-18**.

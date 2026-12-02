@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-18 — Deployment/upgrade runbook (P1)](#s15-18--deploymentupgrade-runbook-p1)
 - [S15-17 — Kubernetes release smoke job (P0)](#s15-17--kubernetes-release-smoke-job-p0)
 - [S15-16 — Scale-out workflow-worker replicas on the live kind cluster (P0)](#s15-16--scale-out-workflow-worker-replicas-on-the-live-kind-cluster-p0)
 - [S15-15 — Verify rollout/rollback (P0)](#s15-15--verify-rolloutrollback-p0)
@@ -822,6 +823,39 @@ The S15-01 image scan (and the dependency scan) blocked its first gate run on 24
 
 - `docs/adr/ADR-027-dependency-cve-fixes.md` (new) + `docs/adr/README.md` register row.
 - `docs/security/scan-policy.md` (current state: gate passes, registry empty), `docs/architecture/dependency-management.md` (verified matrix + CVE-fix section), `docs/devlog/sprint-14-resilience.md` (S14-11 follow-up section), `CHANGELOG.md`, this entry.
+
+---
+
+## S15-18 — Deployment/upgrade runbook (P1)
+
+### What changed
+
+The **deployment/upgrade runbook** — `docs/runbooks/deployment.md` (new) — is the operator procedure for the AgentFlow Helm release: image update, migration ordering, rollback limitations and forward fixes. The chart is stateless (no `PersistentVolumeClaim`, no `StatefulSet`, no `volumeClaimTemplates`; the data plane is external — PostgreSQL, Kafka, Redis, Garage, Keycloak). The runbook covers: pre-flight (the image tagged/retagged, the kind node carrying the image, the secrets present by name only, the smoke gate present), the image-update path (`docker tag` → `kind load` → `helm upgrade` → `kubectl rollout status` → `bash scripts/smoke-k8s.sh`), the migration-ordering contract (one controlled Job per release, `pre-install,pre-upgrade` hook, weight `-10`, `before-hook-creation`, bounded with the same image and non-root/read-only-rootfs contract, never in the app startup path and never per-replica; a failed migration aborts the rollout; no `--skip-hooks`, no `migrations.enabled=false` flip), what `helm rollback` does and does NOT do (restores the rendered revision — never reverses migrations (Flyway is forward-only), never restores data, never un-syncs Argo CD, and does not make stale pods leave: readiness + the smoke gate are the discriminator, never the Helm report), the forward-fix procedure (fix the cause → retag → `kind load` → upgrade → rollout status → smoke) and the never-do list (never delete stateful volumes to "fix" a deployment, never roll back the schema, never loosen probes/limits or skip the gate to make a rollout look healthy).
+
+### Why
+
+S15-18 (P1): "написать deployment/upgrade runbook — описать image update, migration ordering, rollback limitations и forward fixes; не предлагать удаление stateful volumes как стандартный fix. Результат: `docs/runbooks/deployment.md`. Приёмка: runbook проверен на тестовом rollout." The rollout/rollback verification landed in S15-15 (live: baseline → tag bump → failed revision → rollback, with the chart fixes it surfaced) and the smoke gate in S15-17; the runbook is the operator surface on top of both.
+
+### Verification (live test rollout — kind cluster `agentflow-local`, release `agentflow`, namespace `agentflow-local`)
+
+**Baseline (revision 11, image tag `local-2`)** — `bash scripts/smoke-k8s.sh` → **PASS**: 9 passed / 3 skipped / 0 failed.
+
+**Upgrade (revision 12, tag `local-3` — a benign retag of the same built image, `docker tag agentflow:local-2 agentflow:local-3`)** — the hiccup and its recovery are recorded, not hidden, because they are the reason the runbook's `kind load` step exists:
+
+1. `helm upgrade agentflow infra/helm/agentflow -n agentflow-local -f infra/helm/agentflow/values-local.yaml --set image.tag=local-3` → revision 12, `deployed` — **but** the retag does not reach the kind node's containerd: the new pods entered `ErrImagePull` / `ImagePullBackOff` (3+ minutes of retries) while the old ReplicaSets kept serving, and `kubectl rollout status deploy/... --timeout=180s` timed out. This is exactly the failure mode the runbook calls out — stale old pods + a green helm report ≠ a healthy release — and the release was NOT treated as healthy by the gate.
+2. `kind load docker-image agentflow:local-3 --name agentflow-local` → the tag registered on the node; the workflow-worker pod recovered on its own (its in-flight pull retried and succeeded); the api and ingestion-worker pods (whose pull attempts had already expired) were re-created (`kubectl delete pod` of the two stuck NEW pods — the old pods kept serving throughout). All three new pods reached `Running 1/1`.
+3. `kubectl rollout status` on all three Deployments → `successfully rolled out`; `bash scripts/smoke-k8s.sh` → **PASS**: 9 passed / 3 skipped / 0 failed.
+
+**Rollback (revision 13 → revision 11, `helm rollback agentflow 11 -n agentflow-local`)** — all three Deployments reported `successfully rolled out` with the baseline image (`agentflow:local-2`, new pods `api-9b649c96f-6hqcr`, `workflow-worker-764c6b4f6f-x8899`, `ingestion-worker-7df8c6cf8c-cvfxt`, all `Running` 1/1); `bash scripts/smoke-k8s.sh` → **PASS**: 9 passed / 3 skipped / 0 failed. `helm history` shows revision 12 (`Upgrade complete`, superseded) and revision 13 (`Rollback to 11`, deployed) — revisions stay in history by design. The cluster was left at the baseline state (revision 13 = the rendered content of revision 11).
+
+**Honest notes:**
+
+- The benign test rollout exercised the app-image path — the local overlay disables the migration Job (no database by design), so the migration-ordering section is verified at the render/contract level (S15-10: hook annotations, `command:` override, bounds, schema gate) and never live; the smoke gate's `migration Job — not present in namespace` SKIP is reported, never faked. The Job's live exercise belongs to the default profile, which the local demo never carries.
+- The benign rollout needed the kind registry re-load (step 2 above) — on a registry-backed environment the retag is irrelevant; the digest-pin path is what the default overlay's `image.digest` supports. The runbook documents the local kind path explicitly.
+
+### Docs
+
+- `docs/runbooks/deployment.md` (new), `docs/runbooks/README.md` (index + footer), `docs/README.md` (tree + table rows), `README.md` §4 (runbook pointer), `infra/helm/README.md` (the stale "actual install/sync evidence lands with S15-18" line — corrected: the runbook landed, Argo CD sync remains un-landed), `infra/argocd/README.md` (the same stale citation — corrected; the runbook path named), `CHANGELOG.md` (this entry), this devlog section.
 
 ---
 
