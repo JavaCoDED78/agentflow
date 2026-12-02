@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-15 — Verify rollout/rollback (P0)](#s15-15--verify-rolloutrollback-p0)
 - [S15-14 — Argo CD GitOps: least-privilege project, pinned Application, sync-safety contract](#s15-14--argo-cd-gitops-least-privilege-project-pinned-application-sync-safety-contract)
 - [S15-13 — NetworkPolicies: one per workload, fail-closed deny-all ingress, bounded namespace+port egress](#s15-13--networkpolicies-one-per-workload-fail-closed-deny-all-ingress-bounded-namespaceport-egress)
 - [S15-12 — Per-role least-privilege ServiceAccounts](#s15-12--per-role-least-privilege-serviceaccounts)
@@ -822,7 +823,37 @@ The S15-01 image scan (and the dependency scan) blocked its first gate run on 24
 
 ---
 
-*End of Sprint 15 devlog (S15-01 … S15-05; the S14-11 follow-up).*
+## S15-15 — Verify rollout/rollback (P0)
+
+### What changed
+
+The **first live deploy** of the chart on the local kind cluster (S15-15) surfaced two chart defects that the render gates could not see — both fixed in the same change:
+
+- **`infra/helm/agentflow/values.yaml` + `values.schema.json` + `templates/deployment.yaml` + `templates/job.yaml` — `readOnlyRootFilesystem` moved from the pod-level security context to the container-level one.** The values schema declared `podSecurityContext.readOnlyRootFilesystem` and the templates rendered it directly into `spec.template.spec.securityContext` — **Kubernetes silently ignores that key** (it is not a valid pod-level field; the live install printed `unknown field "spec.template.spec.securityContext.readOnlyRootFilesystem"` on every refresh, and the workloads started with a **writable root filesystem** — weaker than the S15-02 container-level contract the chart is documented to enforce). The key is now rendered **only** in the container `securityContext` (where the runtime actually honors it), and the schema/defaults carry it on the container-level block too. Verified rendered: the container securityContext carries `readOnlyRootFilesystem: true` while the pod spec carries only `fsGroup` / `runAsUser` / `runAsNonRoot` / `seccompProfile`, and `helm lint` + all four helm gates pass under Helm 4.3.2.
+- **`infra/helm/agentflow/values-local.yaml` — the local overlay disables the Kafka producer.** The kubernetes profile wires `agentflow.kafka.producer.enabled=true` by default (the API never consumes worker topics, but the outbox publisher bean still exists), and the local kind cluster carries **no broker** — the API crash-looped at boot (`IllegalStateException` on `kafkaTemplate` → `ConfigException`, container restarted). The local overlay now sets `AGENTFLOW_KAFKA_PRODUCER_ENABLED=false` (and `AGENTFLOW_KAFKA_ENABLED=false`) so the app boots without a broker. Kafka delivery is the S15-18 / S15-22 live-deployment evidence, not a local-overlay requirement — the local overlay is a demo environment.
+
+Two live-deploy-only findings did **not** need code changes (honest notes, not fixes):
+- The local-overlay secret is a **demo-only placeholder** Secret created out-of-band (name-only reference, no values, documented in `values-local.yaml`) — acceptable for the local demo cluster and never copied into the chart or the rendered manifests (the S15-09 gate enforces no secret material).
+- The API is reached through `kubectl port-forward` (no ingress controller in the local cluster) — a session convenience, not a chart feature.
+
+### Why
+
+S15-15 (P0): "проверить rollout/rollback в локальном kind-кластере". Every prior helm task gated the chart's **render**; this task brings the chart up against a real cluster and proves the rollout/rollback lifecycle end to end: a baseline deploy is healthy; a tag-bump upgrade is healthy; a deliberately failed revision is **not** counted as success by Helm; and a rollback restores a healthy release.
+
+### Verification
+
+Live kind cluster (`bash scripts/kind-cluster.sh up` → `agentflow-local`, one control-plane node, `agentflow:local` re-tagged as `local-2`; the image is the S15-01 build, 714 MB, non-root, `/app/tmp` + `emptyDir`):
+
+- **Baseline** — `helm install agentflow infra/helm/agentflow --namespace agentflow-local -f infra/helm/agentflow/values-local.yaml` → **revision 1, deployed**. Pods `api` / `workflow-worker` / `ingestion-worker` 1/1. `readiness` **200**, `liveness` **200**, `/api/v1/workflows` **401** (secured chain, unauthenticated — the API never answers anonymously).
+- **Upgrade** — tag bump `local → local-2` (retag of the same built image): `helm upgrade --set image.tag=local-2` → **revision 2, deployed**, new pods 1/1, `readiness` **200**, `/api/v1/workflows` **401**.
+- **Failed rollout** — `helm upgrade --set image.tag=broken` (a sabotaged image that never serves the health endpoints) → **revision 3 `failed`** in `helm history` ("Upgrade failed: context deadline exceeded" — the new ReplicaSet never became ready, NOT counted as success; the old ReplicaSet kept serving throughout). `helm history agentflow -n agentflow-local` shows exactly this as `failed`.
+- **Rollback** — `helm rollback agentflow 2` → **revision 4, deployed** ("Rollback to 2"); the cluster now serves the good image again: `readiness` **200**, `liveness` **200**, `/api/v1/workflows` **401**, only the good pods remain.
+- **Honest limitation** — the aggregate `/actuator/health` reports DOWN for Redis/Keycloak, which are intentionally absent from the local demo cluster (the app is not required to render a 200 aggregate in this demo environment; what is verified is that the process serves, the process-level probes pass and the API answers 401 unauthenticated). The Kafka producer is disabled in the local overlay (no broker); Kafka delivery is the S15-18/S15-22 live-deployment evidence, not this task.
+- `helm lint` + all four helm gates (`check-helm-secrets.sh`, `check-helm-ingress.sh`, `check-helm-service-accounts.sh`, `check-helm-network-policies.sh`, `check-argocd-gitops.sh`) pass under Helm 4.3.2 after the securityContext change.
+
+Out of scope (honest): the **rollback / forward-fix runbook** (`docs/runbooks/deployment.md`) and the **Argo CD sync** remain S15-18; this task verifies the rollout/rollback lifecycle and the chart fixes it surfaced, not the runbook or the GitOps sync.
+
+---
 
 ## S15-14 — Argo CD GitOps: least-privilege project, pinned Application, sync-safety contract
 
