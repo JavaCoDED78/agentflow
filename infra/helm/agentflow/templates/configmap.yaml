@@ -12,4 +12,11 @@ data:
 {{- range $key, $value := .Values.configMap.data }}
   {{ $key }}: {{ $value | quote }}
 {{- end }}
+# The redis wiring rendered from the dedicated redis block (S15-20): the host/port the
+# kubernetes profile reads (AGENTFLOW_REDIS_HOST / AGENTFLOW_REDIS_PORT). Credentials never
+# ride in this block — the password is delivered via envFrom secretRef (S15-09).
+{{- if .Values.redis.enabled }}
+  AGENTFLOW_REDIS_HOST: {{ .Values.redis.host | quote }}
+  AGENTFLOW_REDIS_PORT: {{ .Values.redis.port | quote }}
+{{- end }}
 {{- end }}

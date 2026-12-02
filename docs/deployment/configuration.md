@@ -170,6 +170,76 @@ against `application-local.yml` / `application-kubernetes.yml` / `application.ym
   local-profile values (the local profile and the S3 client read them directly);
 - `spring.datasource.*` — wired by the local profile (no default; never committed).
 
+## Local demo-cluster Redis — `infra/helm/redis` (S15-20)
+
+The Kubernetes demo cluster carries its own internal Redis — **not** a sidecar, not a hosted
+service: an independently rendered Helm chart at `infra/helm/redis` in the same shape as the
+app chart (pinned image, non-root Pod, health probe, no PVC, no external exposure).
+
+### What it renders
+
+| Resource | What it is |
+|---|---|
+| `Deployment` (1 replica) | `redis:8.10.2`, non-root (`uid 999`), `runAsNonRoot`, `readOnlyRootFilesystem`, `drop: ["ALL"]`, `no-priv-escalation`, a `command` overriding the entrypoint to pass a Secret-mounted `/etc/redis/redis.conf` (mode 0640) to `redis-server` |
+| `Service` (`ClusterIP`, port 6379) | the only Service — no Ingress, no LoadBalancer/NodePort, no TLS, no cert-manager |
+| `ServiceAccount` | the Pod's, never auto-mounted (`automountServiceAccountToken: false`) — the Redis never dials out and holds no token |
+| `NetworkPolicy` | `ingress-only` from the API/worker pods (release namespace + matching `app.kubernetes.io/role`) on port 6379, deny-all egress |
+
+No PVC — the demo cache is stateless by design (a run never depends on Redis, ADR-021). No
+Ingress — Redis is internal-only by construction. No `ServiceAccount` token is mounted.
+
+### Secrets
+
+The chart references the credentials Secret **by name only**: `secretRef.name` + `secretRef.key`.
+The Secret is created out of band and never rendered here:
+
+```bash
+kubectl create secret generic agentflow-redis-secret   --from-file=redis.conf=<local redis.conf>   # demo/local only — the file is not committed
+```
+
+A missing key or an unknown key in `secretRef` fails `helm lint` (the schema refuses it) —
+the failure is visible at render time, never a runtime-only surprise. No password value
+lives in `values.yaml`, in `values.schema.json` or in Git — the Secret carries the
+credentials from the operator's `.env` or a real secret store (S15-21).
+
+### Readiness — redis down is not "not ready"
+
+`/actuator/health/readiness` is process-level (liveness requires the JVM to answer) —
+it does **not** consult Redis. A Redis outage leaves the Pod ready and the rate
+limiter degrades gracefully (Redis-backed limiter fails **open**, the app stays up and
+ably serves). `/actuator/health/cache` is the non-critical group that carries the Redis
+contributor and is honest about the outage when Redis is down (`503`) — an operator
+observation, never a re-route signal.
+
+### Shared across replicas
+
+The API (and each worker) points at `agentflow-redis-agentflow-redis:6379`. Two API replicas
+share one Redis — a shared rate-limit counter is the acceptance criterion (the
+documented two-replica scale-out test; see the devlog). The health indicator is per-replica
+and per-pod (`connected_clients` in Redis is evidence that both replicas are attached).
+
+### Honest limitation — NetworkPolicy enforcement
+
+The local kind cluster (`kindnet` CNI) does **not** enforce NetworkPolicy — the ingress
+rules are rendered and applied but not enforced at the packet level (verified: a pod with a
+label-different identity still reaches the Service). The NetworkPolicy is the correct
+**contract** for the local demo and the CI gate — it fails closed on any managed cluster
+with a policy-enforcing CNI — but the local kind cluster cannot prove the enforcement
+by itself. A policy-enforcing CNI (Cilium/Calico) is the upgrade path; changing it is a
+cluster operation and is **not** done by this task.
+
+### The gate
+
+```bash
+bash scripts/check-helm-redis.sh
+```
+
+Verifies: schema negatives (bad port, unknown key with a secret-bearing field, missing
+required key — all refused), one Service/Deployment/ServiceAccount/NetworkPolicy of the
+expected shape, no credential material in the render, no external exposure, and two
+self-tests (a planted LoadBalancer Service and a planted credential material — the gate
+must fail on both).
+
 ## Required vs optional — the summary
 
 | Surface | Required at boot | Required at migrate | Optional (with a safe default) |

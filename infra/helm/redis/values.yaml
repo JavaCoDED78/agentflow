@@ -1,0 +1,124 @@
+# AgentFlow demo-cluster Redis (S15-20) — one internal, stateless cache.
+#
+# The app's distributed rate limiter (S12-19) and the non-critical cache health
+# indicator (S12-17) both read from this Redis. The chart is deliberately small and
+# ephemeral: no PVC, no StatefulSet, no migration step, one replica. A Pod restart
+# resets the fixed rate-limit window — the app fails open to the in-memory limiter in the
+# same window (ADR-021), so the worst case is a bounded per-JVM throttle, never an error.
+#
+# Secrets are never in this file — only name-only references. The redis.conf that carries
+# `requirepass` is mounted read-only from a pre-created Secret (see `secretRef`); the chart
+# never creates it and never renders the password. The Compose stack keeps the same password
+# in the app's Secret (AGENTFLOW_REDIS_PASSWORD) — the local overlay gives each consumer its
+# own Secret surface via the two refs below.
+
+# The one image — pinned to the same immutable tag the Compose core profile uses
+# (redis:8.10.2). Never floats on `latest`; a digest pin is preferred in production.
+image:
+  repository: redis
+  tag: "8.10.2"
+  pullPolicy: IfNotPresent
+  # digest: ""   # optional sha256 pin — when set, the tag is ignored
+
+# A single-node demo cache — one replica, no persistence. A multi-replica / stateful
+# Redis is a deliberate, later decision (S15-22/S15-24-shaped), never this chart.
+replicaCount: 1
+
+# The only intended exposure — ClusterIP Service, port 6379. The Service is never
+# LoadBalancer/NodePort, so Redis is unreachable from outside the cluster by construction.
+service:
+  type: ClusterIP
+  port: 6379
+  targetPort: redis
+
+# Bounded budget — the app's measured envelope has no Redis measurements yet, so the
+# values are starting envelopes, not SLOs: 64 MiB is enough for the demo cache
+# (rate-limit counters + short-lived entries), 100m requests leave headroom.
+# Re-tune from a build against this chart, never invented-small.
+resources:
+  requests: { cpu: "100m", memory: "64Mi" }
+  limits: { cpu: "500m", memory: "256Mi" }
+
+# Secret reference (S15-09) — NAME + KEY only, never a value. The referenced Secret carries
+# a `redis.conf` file carrying `requirepass <password>` and the explicit `bind *` /
+# `protected-mode no` / `appendonly no` / `save ""` contract (the official image does not
+# consume a REDIS_PASSWORD env var — the password arrives as a config file). The chart
+# mounts the file read-only at /etc/redis/redis.conf and passes it to `redis-server` via
+# the command — the password is never in the pod spec, the values, a ConfigMap or Git.
+# Create the Secret out of band:
+#
+#   kubectl --namespace agentflow-local create secret generic agentflow-redis-secret \
+#     --from-file=redis.conf=<local-redis-conf>
+#
+# where the file carries:
+#
+#   bind *
+#   protected-mode no
+#   requirepass <local-redis-password>
+#   appendonly no
+#   save ""
+#
+# The default references the LOCAL demo Secret — a production profile gives Redis its own
+# Secret; never a value here.
+secretRef:
+  name: agentflow-redis-secret
+  key: redis.conf
+
+# tcpSocket probes — the image has no HTTP surface. Readiness gates the Service: the
+# Service only routes to pods that answer on 6379. Liveness restarts a dead pod.
+# failureThreshold 6 × 5 s = 30 s of down time — bounded, not infinite.
+probes:
+  readiness:
+    tcpSocket: { port: 6379 }
+    initialDelaySeconds: 3
+    periodSeconds: 5
+    timeoutSeconds: 3
+    failureThreshold: 6
+  liveness:
+    tcpSocket: { port: 6379 }
+    initialDelaySeconds: 10
+    periodSeconds: 10
+    timeoutSeconds: 3
+    failureThreshold: 3
+
+# Pod security context — the redis user (uid 999) — never the default root user.
+# runAsUser names the uid; the image ships a `redis` user with uid/gid 999.
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 999
+  runAsGroup: 999
+  # The group the volume/mount is group-owned by — lets the redis user (uid 999)
+  # read the read-only Secret-mounted redis.conf (mode 0640).
+  fsGroup: 999
+  seccompProfile:
+    type: RuntimeDefault
+
+# Container security context — no capabilities, no privilege escalation. The image ships
+# a minimal capability set already; the pod mounts nothing but the read-only Secret file.
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+
+# The app chart's pod-label identity used by the ingress rule — the discoverable
+# contract between the two charts. The app chart renders `app.kubernetes.io/name: <chart name>`,
+# `app.kubernetes.io/instance: <release name>` and `app.kubernetes.io/role: <role>` on its pods
+# (see infra/helm/agentflow/templates/deployment.yaml). These are the labels the redis chart's
+# ingress rule matches; a profile that re-names the app release sets appReleaseName accordingly.
+appName: agentflow
+appReleaseName: agentflow
+
+# One least-privilege ServiceAccount — token never auto-mounted, no RBAC (the app does
+# not call the Kubernetes API; redis needs no identity at all).
+serviceAccount:
+  create: true
+
+# NetworkPolicy (S15-13) — deny-all by default, the single bounded namespace+port ingress
+# rule from the agentflow API/worker pods, no egress at all (redis dials nothing out).
+# `ingressFrom` is a role allowlist — the same role labels the app chart renders
+# (app.kubernetes.io/role: api|workflow-worker|ingestion-worker); a role absent from the
+# list never gets a rule. Empty list = deny-all ingress (kept as a fail-closed default).
+networkPolicy:
+  enabled: true
+  ingressFrom: [api, workflow-worker, ingestion-worker]

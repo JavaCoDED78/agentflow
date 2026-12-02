@@ -230,6 +230,64 @@ One live-cluster gate that proves a deployed release actually works — the last
 
 On any failure the script collects the failing workload's pod logs (current and `--previous`), pod state and namespace events, prints them, and exits 1. A deployment that is not ready within the timeout is a **failed release** — the service/pod-level checks for that role are skipped, never fake-passed: a stale ReplicaSet may still be serving (helm does not roll a revision back by itself), so their result would be misleading about the new release. The deployment-readiness check is the discriminator; everything else is supporting evidence.
 
+### Redis chart (S15-20)
+
+The local demo cluster carries an internal Redis — an **independently rendered** Helm
+chart at `infra/helm/redis`, the **same rendering discipline** as the app chart (pinned
+image, non-root Pod, Secret-mounted `redis.conf`, health probe, no PVC, no external
+exposure) but its own render. It is **not** a sidecar: the app never carries an embedded
+Redis, and production never uses the demo Redis.
+
+What it renders (one Deployment, one Service, one ServiceAccount, one NetworkPolicy):
+
+- **Deployment** — `redis:8.10.2`, 1 replica, non-root (`uid 999`), `runAsNonRoot`,
+  `readOnlyRootFilesystem`, `drop: ["ALL"]`, `no-priv-escalation`, `command` overriding the
+  entrypoint to pass a Secret-mounted `/etc/redis/redis.conf` (mode 0640). No PVC — the
+  demo cache is stateless by design (a run never depends on Redis — ADR-021). No hostname
+  overrides, no TLS, no Ingress.
+- **Service** — `ClusterIP` only, port 6379, `targetPort: redis`. Never a LoadBalancer
+  or NodePort.
+- **ServiceAccount** — the Pod's, never auto-mounted (`automountServiceAccountToken: false`).
+  The Redis never dials out and holds no token.
+- **NetworkPolicy** — ingress-only from the API/worker pods (release namespace + matching
+  `app.kubernetes.io/role`) on port 6379, deny-all egress.
+
+Credentials are referenced **by name only**: `secretRef.name` + `secretRef.key`. The
+Secret is created out of band and is never rendered here — the credentials never live in
+`values.yaml`, `values.schema.json` or Git. A missing key or an unknown key in `secretRef`
+fails `helm lint` — the failure is visible at render time. No credential material in the
+render.
+
+**Health contract**: the app's readiness is process-level and does not consult Redis — a
+Redis outage leaves the Pod ready (graceful degradation — the rate limiter fails open, the
+app stays up). `/actuator/health/cache` is the non-critical group carrying the Redis
+contributor and reports the outage honestly (503) — an operator observation, never a
+re-route signal. The `cache` group is reachable via `/actuator/health/cache`.
+
+**Shared across replicas**: the API and each worker point at
+`agentflow-redis-agentflow-redis:6379`. Two API replicas share one Redis — the shared
+rate-limit counter — by design (the acceptance criterion of S15-20).
+
+**Honest limitation**: the local kind cluster (`kindnet` CNI) does **not** enforce
+NetworkPolicy at the packet level — the ingress rules are rendered and applied but not
+enforced by kindnet. The NetworkPolicy is the correct contract for the local demo and the
+CI gate (it fails closed on any managed cluster with a policy-enforcing CNI); the local
+kind cluster cannot prove enforcement by itself. Migrating to a policy-enforcing CNI
+(Cilium/Calico) is the upgrade path and is **not** done by this task.
+
+### Verify the redis chart
+
+```bash
+helm lint infra/helm/redis
+bash scripts/check-helm-redis.sh
+```
+
+The gate verifies: schema negatives (out-of-range port, secret-bearing unknown key,
+missing required key — all refused), one Service/Deployment/ServiceAccount/NetworkPolicy
+of the expected shape, no credential material in the render, no external exposure, and
+two self-tests that prove the gate fails on planted external exposure and planted
+credential material.
+
 ### Verify
 
 ```bash
@@ -253,6 +311,12 @@ bash scripts/check-helm-service-accounts.sh
 # the local overlay renders no Ingress, and a self-test proves the gate fails on a
 # planted Keycloak admin host.
 bash scripts/check-helm-ingress.sh
+
+# The Redis chart gate (S15-20): lint, schema negatives (out-of-range port, secret-bearing
+# unknown key, missing required key), one Service/Deployment/ServiceAccount/NetworkPolicy of the
+# expected shape, no credential material in the render, no external exposure, and two self-tests
+# proving the gate fails on a planted LoadBalancer Service and a planted credential material.
+bash scripts/check-helm-redis.sh
 
 # The network-policies gate (S15-13): lint, one NetworkPolicy per workload + the
 # migration Job, deny-all ingress by default, bounded namespace+port egress (no ipBlock,

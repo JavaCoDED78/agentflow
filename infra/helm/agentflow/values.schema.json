@@ -5,7 +5,7 @@
   "description": "Values for the AgentFlow chart. Checked by helm lint; a typo fails the gate loudly. The chart renders the three role Deployments (api / workflow-worker / ingestion-worker) from one image — with one least-privilege ServiceAccount per role (S15-12), no RBAC, no cluster-admin. The NetworkPolicy block (S15-13) bounds each workload's ingress and egress to the declared destinations. No setting anywhere in this file carries credential material — Secret references are names only.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "probes", "migrations", "ingress", "networkPolicy"],
+  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "probes", "migrations", "ingress", "networkPolicy", "redis"],
   "properties": {
     "roles": {
       "type": "object",
@@ -311,6 +311,16 @@
             }
           }
         }
+      }
+    },
+    "redis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "host", "port"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "host": { "type": "string", "minLength": 1 },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
       }
     }
   },

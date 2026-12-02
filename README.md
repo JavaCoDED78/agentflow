@@ -161,6 +161,8 @@ On macOS/Linux: `curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-<platf
 
 Every role carries a **resource budget** (`resources.{requests,limits}`, `S15-07`) — the api and workflow-worker roles share one measured envelope (`250m / 512Mi` request, `1000m / 1Gi` limit; S14-14: heap ≤ 80 MB used, ~200 MB committed, CPU ≤ 8 %), while the ingestion-worker carries deliberate headroom (`250m / 768Mi` request, `1000m / 1.5Gi` limit) until Tika/PDFBox is measured. The schema makes `resources` required and validates the shape. The heap sizing is the image's contract, not the chart's: `infra/docker/Dockerfile` pins `-XX:MaxRAMPercentage=50.0`, so the JVM sizes its heap from the container's memory limit (never the host's) — a 1 Gi limit yields a 512 MiB heap max, the remaining headroom covering the JDK, Tomcat, off-heap buffers, threads and `/app/tmp`. These are starting envelopes, not SLOs — re-tune from a measured build once a live database-backed deployment exists.
 
+**Redis chart — `infra/helm/redis/` (S15-20), rendered by the same Helm.** The local demo cluster carries its own internal Redis — an independently rendered Helm chart at `infra/helm/redis` (pinned `redis:8.10.2` image, non-root Pod `runAsUser: 999`, `readOnlyRootFilesystem`, `drop: ["ALL"]` capabilities, `no-priv-escalation`, a `command` overriding the entrypoint to pass a Secret-mounted `/etc/redis/redis.conf` (mode 0640)), 1 `ClusterIP` Service (never LoadBalancer/NodePort), one least-privilege ServiceAccount whose token is never auto-mounted (the Pod dials nothing out — no RBAC), 1 non-critical `livenessProbe`, and one NetworkPolicy (ingress-only from the API/worker pods on port 6379, deny-all egress). No PVC — the demo cache is stateless by design (a run never depends on Redis — ADR-021). Credentials are referenced **by name only** (`secretRef.name` + `secretRef.key`) — a pre-created Secret carries the `redis.conf`; the credentials never live in `values.yaml`, `values.schema.json` or Git. Two API replicas share one Redis (the shared rate limiter — Redis is the backing store of the `RateLimiter`), and the app's `/actuator/health/readiness` stays process-level (redis outage ⇒ readiness stays UP, the limiter fails open). Honest limitation: the local kind cluster's `kindnet` CNI does **not** enforce NetworkPolicy at the packet level — the ingress rules are rendered and applied but not enforced by kindnet (verified: a pod with a different identity still reaches the Service). The NetworkPolicy is the correct contract for the local demo and any managed cluster with a policy-enforcing CNI; migrating to one is out of scope for this task.
+
 **Probes** (`S15-08`): startup, readiness and liveness are all **process-level** — the startup and liveness probes hit `/actuator/health/liveness`, readiness hits `/actuator/health/readiness`, and both are backed by the app's availability-probes auto-configuration (the process-level `livenessState`/`readinessState` indicators), never by an external provider. A transient provider outage therefore never fails a probe and never restarts an otherwise healthy pod; the bare `/actuator/health` aggregate and the non-critical `/actuator/health/cache` group are operator observations (they report DOWN while the probes stay UP). The app ships the probes explicitly (`management.endpoint.health.probes.enabled=true`, `add-additional-paths=false`) rather than via a hand-rolled `health.group.<name>.include: []` — Boot treats an empty include set as "all indicators", which would fail the probes on a down provider.
 
 ```bash
@@ -171,6 +173,13 @@ helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-loca
 # release artifact, .env.example and the tracked .env files carry no credential
 # material (placeholders and the pinned sha256 digest only).
 bash scripts/check-helm-secrets.sh
+
+# The redis chart gate (S15-20): schema negatives (out-of-range port, secret-bearing
+# unknown key, missing required key), one Service/Deployment/ServiceAccount/NetworkPolicy of
+# the expected shape, no credential material in the render, no external exposure, and
+# self-tests proving the gate fails on a planted LoadBalancer Service and a planted
+# credential material.
+bash scripts/check-helm-redis.sh
 
 # The service-account policy gate (S15-12): lint, one SA per role + the migration Job,
 # own SA per workload, token never auto-mounted, zero RBAC and no cluster-admin, the

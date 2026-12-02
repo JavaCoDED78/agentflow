@@ -1,0 +1,13 @@
+{{- /* Least-privilege service account (S15-12) — one per workload, token never
+  auto-mounted, NO RBAC rendered at all. Redis needs no Kubernetes identity — the
+  container carries only the uid-999 redis runtime user. */}}
+{{- if .Values.serviceAccount.create }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "agentflow-redis.serviceAccountName" . | quote }}
+  labels:
+    {{- include "agentflow-redis.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+{{- end }}

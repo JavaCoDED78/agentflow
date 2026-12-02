@@ -194,6 +194,17 @@ configMap:
 # — this chart never creates one with credentials (S15-09 documents the future external
 # secret-manager topology).
 
+# Redis — the app connects to the demo-cluster Redis (S15-20, S12-16). This chart does not
+# render the Redis service itself (a sibling chart does — infra/helm/redis); it only renders
+# the non-secret wiring the kubernetes profile reads: AGENTFLOW_REDIS_HOST /
+# AGENTFLOW_REDIS_PORT. The Service name must match the redis chart's Service (default:
+# <chart>-<release>, the agentflow-redis chart rendering agentflow-redis-<release>).
+# Credentials never ride in this block — the password arrives via the Secret (S15-09).
+redis:
+  enabled: true
+  host: "agentflow-redis-agentflow-redis"
+  port: 6379
+
 # Probes against the actuator health groups (S15-08). Startup proves the app is up and
 # listening — it hits the same process-level availability group as the liveness probe, so a
 # slow boot (and a transient provider outage) never fails it. Readiness reports the same
