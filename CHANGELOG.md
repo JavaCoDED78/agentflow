@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-12 — Per-role least-privilege ServiceAccounts** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-12--per-role-least-privilege-serviceaccounts)
 - **S15-11 — Publish only the API through the ingress** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-11--publish-only-the-api-through-the-ingress)
 - **S15-10 — One controlled migration Job** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-10--one-controlled-migration-job)
 - **S15-09 — Per-role secret refs and the deployment-config secret gate** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-09--per-role-secret-refs-and-the-deployment-config-secret-gate)

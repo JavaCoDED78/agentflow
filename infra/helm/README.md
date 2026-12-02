@@ -9,8 +9,8 @@ image (`S15-05` + `S15-06` + `S15-10`).
 
 Renders **three role workloads** from one image — one Deployment per enabled role
 (`api` / `workflow-worker` / `ingestion-worker`), one ClusterIP Service for the API only,
-one ConfigMap (non-secret config), one ServiceAccount (least-privilege, token not
-auto-mounted), one controlled migration Job (`pre-install,pre-upgrade` hook,
+one ConfigMap (non-secret config), one least-privilege ServiceAccount **per role**
+(never shared, token not auto-mounted, no RBAC — S15-12), one controlled migration Job (`pre-install,pre-upgrade` hook,
 S15-10) and one Ingress publishing ONLY the API Service (S15-11). The three roles carry the app's `@ConditionalOnProperty` flags as container
 env; the API role carries **no** consumer flag, so it never starts a worker. Secrets are
 **never** in values, ConfigMap, Git or rendered artifacts: the chart renders per-role
@@ -26,8 +26,7 @@ templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, job.
 
 The chart is **rendered, not deployed**, by the acceptance gate — `helm lint` and
 `helm template` against the local overlay, no cluster required. It is intentionally narrower
-than the full deployment: per-role least-privilege tightening is `S15-12` and GitOps in
-`infra/argocd/` comes after the deployment lands. Resource requests/limits are
+than the full deployment: GitOps in `infra/argocd/` comes after the deployment lands. Resource requests/limits are
 **S15-07** and probes are **S15-08** — both are filled in and enforced by the schema and
 the render gate. Do not describe this chart as "the deployment" — it is the base the
 deployment is built on.
@@ -40,7 +39,7 @@ deployment is built on.
 | `workflow-worker` | `AGENTFLOW_WORKER_LOOP_ENABLED=true` + `AGENTFLOW_WORKER_RECOVERY_ENABLED=true` | `agentflow.orchestration.workflow.requested.v1`, `agentflow.orchestration.step.requested.v1` | no Service (kubelet probes) | `roles.workflow-worker.replicaCount` (default 1) | `250m / 512Mi` / `1000m / 1Gi` |
 | `ingestion-worker` | `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED=true` | `agentflow.document.ingestion-requested.v1` | no Service (kubelet probes) | `roles.ingestion-worker.replicaCount` (default 1) | `250m / 768Mi` / `1000m / 1.5Gi` |
 
-One image, one shared ConfigMap, one shared least-privilege ServiceAccount. Workers are
+One image, one shared ConfigMap and one least-privilege ServiceAccount per role (S15-12). Workers are
 never exposed — no Service, no ingress (S15-11). The chart renders exactly one externally addressable surface — the API's Ingress (see "External exposure (S15-11)" below). Scaling one role independently is a
 per-role `roles.<role>.replicaCount` override (`--set roles.workflow-worker.replicaCount=3`).
 The chart renders each role at the default scale today (scale-out and autoscaling are
@@ -158,6 +157,36 @@ The schema enforces the TLS contract: `ingress.tls.enabled: true` without a `tls
 
 The whole surface is gated by `scripts/check-helm-ingress.sh` (below): lint, one-Ingress/one-host/one-path, the backend Service and port match the API Service (no worker Service, no infra host anywhere in the rendered docs), the prod-like TLS render carries the TLS block with the named Secret (and a missing secretRef fails loudly), the local overlay renders **no** Ingress, and a self-test proves the gate fails on a planted Keycloak admin host.
 
+### Service accounts (S15-12)
+
+One **least-privilege ServiceAccount per role** — never a shared account — and **never** a
+cluster-admin identity. The app holds no Kubernetes API token (it is a Spring Boot
+service, not a controller), so:
+
+- **one SA per enabled role** — `<fullname>-api`, `<fullname>-workflow-worker`,
+  `<fullname>-ingestion-worker`, each named after its Deployment; the migration Job carries its
+  own `<fullname>-migrations` SA (the Job is rendered only when `migrations.enabled`, and its
+  SA only with it);
+- **the SA token is never auto-mounted** — `automountServiceAccountToken: false` is
+  rendered literally (no knob, no override — fail-closed by construction) on every SA
+  object and every workload pod spec;
+- **no RBAC is rendered at all** — no `Role` / `ClusterRole` / `RoleBinding` /
+  `ClusterRoleBinding` anywhere in the render, so no workload ever carries the
+  cluster-admin identity or any other permissions; the S15-12 gate asserts the full
+  rendered set carries zero RBAC kinds and no `cluster-admin` string;
+- `serviceAccount.create: false` is the only switch — the chart then renders no SA
+  manifests and the workloads reference the (pre-created, external) per-role names.
+
+The per-role name is `<fullname>-<role>` (truncated to fit the 63-character ServiceAccount
+name limit, suffix preserved) — there is no name override and no shared escape hatch. The
+name never rides in a values file or a ConfigMap; it is derived by `templates/sa.yaml`.
+
+The whole policy is gated by `scripts/check-helm-service-accounts.sh` (below): lint, one SA
+per enabled role with a matching role label, own SA per workload and Job, token never
+auto-mounted, zero RBAC kinds and no cluster-admin anywhere in the render, the local
+overlay renders no migrations Job/SA, and a self-test proves the gate fails on a planted
+ClusterRoleBinding and a planted `automountServiceAccountToken: true`.
+
 ### Verify
 
 ```bash
@@ -168,6 +197,12 @@ helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-loca
 # release artifact, .env.example and the tracked .env files carry no credential
 # material (placeholders and the pinned sha256 digest only).
 bash scripts/check-helm-secrets.sh
+
+# The service-account policy gate (S15-12): lint, one SA per role + the migration Job,
+# own SA per workload, token never auto-mounted, zero RBAC and no cluster-admin, the
+# local overlay renders no migrations Job/SA, and self-tests prove the gate fails on a
+# planted ClusterRoleBinding and a planted automountServiceAccountToken: true.
+bash scripts/check-helm-service-accounts.sh
 
 # The ingress-exposure gate (S15-11): lint, one Ingress routed to the API Service only
 # (one host, one path, no worker Service, no infra host), the prod-like TLS render
@@ -192,7 +227,9 @@ bash scripts/smoke-probes.sh
 ```
 
 `helm lint` enforces `values.schema.json`; `helm template` renders the manifests
-(ServiceAccount, ConfigMap, Service, Ingress, 3 Deployments — one per enabled role). Default
+(one least-privilege ServiceAccount per role — never shared — plus the migration
+Job's own SA, the ConfigMap, the Service, the Ingress, the 3 Deployments — one per
+enabled role). Default
 `values.yaml` (no override) renders the same chart with no `secretRefs` and a `local` tag —
 use `values-local.yaml` for the local kind cluster.
 

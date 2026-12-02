@@ -47,14 +47,15 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
 {{/*
-Service account name: the value override wins; otherwise the generated fullname.
-When create=false the name is expected to be external and the helper is used
-verbatim (the external SA is owned by whatever created it).
+Per-role service account name: <fullname>-<role> (S15-12). One SA per role — the
+migration Job carries the "migrations" role. The fullname is truncated to fit the
+63-char ServiceAccount name limit while preserving the role suffix.
 */}}
-{{- define "agentflow.serviceAccountName" -}}
-{{- if .Values.serviceAccount.name -}}
-{{- .Values.serviceAccount.name -}}
-{{- else -}}
-{{- include "agentflow.fullname" . -}}
-{{- end -}}
+{{- define "agentflow.roleServiceAccountName" -}}
+{{- $root := .root -}}
+{{- $role := .role -}}
+{{- $suffix := printf "-%s" $role -}}
+{{- $full := include "agentflow.fullname" $root -}}
+{{- $maxFull := int (sub 63 (len $suffix)) -}}
+{{- printf "%s%s" ($full | trunc $maxFull | trimSuffix "-") $suffix -}}
 {{- end -}}

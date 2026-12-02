@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-12 — Per-role least-privilege ServiceAccounts](#s15-12--per-role-least-privilege-serviceaccounts)
 - [S15-11 — Publish only the API through the ingress](#s15-11--publish-only-the-api-through-the-ingress)
 - [S15-10 — One controlled migration Job](#s15-10--one-controlled-migration-job)
 - [S15-09 — Per-role secret refs and the deployment-config secret gate](#s15-09--per-role-secret-refs-and-the-deployment-config-secret-gate)
@@ -16,6 +17,54 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 - [S15-02 — non-root runtime user](#s15-02--non-root-runtime-user)
 - [S15-01 — multi-stage OCI build](#s15-01--multi-stage-oci-build)
 - [S14-11 follow-up — dependency CVE fixes (the image scan now passes)](#s14-11-follow-up--dependency-cve-fixes-the-image-scan-now-passes)
+
+---
+
+## S15-12 — Per-role least-privilege ServiceAccounts
+
+### What changed
+
+The chart now carries **one least-privilege ServiceAccount per role** — never a shared account — and grants **no RBAC at all**. The app holds no Kubernetes API token (a Spring Boot service, not a controller), so:
+
+- **`infra/helm/agentflow/templates/_helpers.tpl`** — the shared `agentflow.serviceAccountName` helper (and its `serviceAccount.name` override) is replaced by `agentflow.roleServiceAccountName`: `<fullname>-<role>`, truncated to the 63-character ServiceAccount name limit with the role suffix preserved (api / workflow-worker / ingestion-worker / migrations).
+- **`infra/helm/agentflow/templates/sa.yaml`** — one SA per enabled role plus one for the migration Job (rendered only when `migrations.enabled`), each carrying the `app.kubernetes.io/role` label and the token never auto-mounted (`automountServiceAccountToken: false`, rendered literally — no knob, no override).
+- **`infra/helm/agentflow/templates/deployment.yaml` / `job.yaml`** — each Deployment references its own role SA (`<fullname>-<role>`); the migration Job references `<fullname>-migrations`. No pod references the bare fullname (the pre-S15-12 shared SA).
+- **`infra/helm/agentflow/values.yaml`** — the `serviceAccount.name` escape hatch and the `automountServiceAccountToken` knob are gone; `serviceAccount.create` remains the only switch.
+- **`infra/helm/agentflow/values.schema.json`** — `serviceAccount` is now `{ create: boolean }` (required); the removed `name` / `automountServiceAccountToken` keys fail lint loudly.
+- **`infra/helm/agentflow/Chart.yaml`** — `version` 0.7.0 → 0.8.0; the header records the S15-12 contract.
+- **`scripts/check-helm-service-accounts.sh`** (new) — the acceptance gate (python3 + helm, read-only over the repo except its own temp dir), five checks:
+  1. `helm lint` (default + local overlay);
+  2. the default render carries exactly one SA per enabled role plus the migrations SA — each with `automountServiceAccountToken: false` and a matching role label;
+  3. each Deployment references its own role SA and the migration Job its own — no workload references a shared or another role's SA; every pod spec carries the token not auto-mounted;
+  4. the rendered set carries zero RBAC kinds (`Role` / `RoleBinding` / `ClusterRole` / `ClusterRoleBinding`), no `cluster-admin` string anywhere, and no pod references the bare shared SA;
+  5. the local overlay renders the three role SAs (no Job, no migrations SA);
+  6. self-tests prove the gate fails on a planted `ClusterRoleBinding` document (the RBAC check) and a planted `automountServiceAccountToken: true` in a Deployment (the automount check) — a gate that cannot fail is not a gate.
+- **`infra/helm/README.md`** — the chart intro / the narrowing paragraph / the roles line / the render-gate line + a new "Service accounts (S15-12)" section (the per-role policy, the no-RBAC/no-cluster-admin contract, the `create: false` escape hatch, the gate) + Verify gains the gate command.
+- **`README.md`** — the §4 chart paragraph names the per-role SAs, the verify block gains the gate, and the "least-privilege tightening" line is corrected (it landed).
+- **`scripts/README.md`** — new `check-helm-service-accounts.sh` section.
+- **`.github/workflows/security.yml`** — new `helm-service-accounts-gate` job (pinned helm, no untrusted input), mirroring the `helm-ingress-gate` job.
+- **`CHANGELOG.md`** — Unreleased/Added entry.
+
+No RBAC object is rendered anywhere: no `Role` / `RoleBinding` / `ClusterRole` / `ClusterRoleBinding` and no workload ever carries the cluster-admin identity — the chart grants nothing because the app needs nothing. The SA token is never auto-mounted (`automountServiceAccountToken: false` rendered literally on every SA object and every pod spec — no knob, no override, fail-closed by construction).
+
+### Why
+
+S15-12 (P1): "применить least-privilege service accounts — отдельные ServiceAccounts по ролям; отключить token automount, если Kubernetes API не нужен; не выдавать cluster-admin приложению. Результат: ServiceAccount policy. Приёмка: приложение стартует с минимальными K8s permissions." The previous chart rendered one shared SA (`<fullname>`) for all three roles and the migration Job — the strongest form of the pre-S15-12 contract was "token not auto-mounted", but the identity was shared, so any compromised role could read the same SA (and its absence of RBAC was the only saving grace). The fix is the smallest complete contract: one SA per role + own SA for the Job, zero RBAC, no cluster-admin, token never auto-mounted, and a gate that proves the policy — including a self-test, because a gate that cannot fail is not a gate.
+
+### Verification
+
+- `bash scripts/check-helm-service-accounts.sh` — **PASS** (exit 0, all 5 gates + 2 self-tests): lint clean; the default render carries exactly 4 SAs (api / workflow-worker / ingestion-worker / migrations), each with `automountServiceAccountToken: false` and a matching role label; each Deployment references its own SA (`<fullname>-<role>`) and the migration Job its own (`<fullname>-migrations`); the render carries zero RBAC kinds and no `cluster-admin`; the local overlay renders 3 role SAs and no `kind: Job`; self-tests reject a planted `ClusterRoleBinding` and a planted `automountServiceAccountToken: true`.
+- `bash scripts/check-helm-secrets.sh` — **PASS** (exit 0): the rendered SA names carry no credential material (the `name` key is in the gate's SAFE_KEYS).
+- `bash scripts/check-helm-ingress.sh` — **PASS** (exit 0): the default render still carries exactly one Ingress routed to the API Service.
+- `helm lint infra/helm/agentflow/` and `-f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0).
+- `helm template infra/helm/agentflow` — **PASS** (exit 0): 4 SAs; one per-role SA per workload.
+- `helm template infra/helm/agentflow --set serviceAccount.create=false` — **PASS** (exit 0): no SA manifests; workloads reference the (pre-created, external) per-role names.
+- `helm lint infra/helm/agentflow --set serviceAccount.name=agentflow` — **FAILS** as designed (exit 1, schema refusal: "Additional property name is not allowed").
+- `helm lint infra/helm/agentflow --set serviceAccount.automountServiceAccountToken=true` — **FAILS** as designed (exit 1, schema refusal: "Additional property automountServiceAccountToken is not allowed").
+- `actionlint .github/workflows/security.yml` — **PASS** (exit 0).
+- `git diff --check` — clean.
+
+**Not run (honest).** No live `kubectl` install — the render gate is the bar (no cluster required); a live SA-permission probe on the kind cluster remains the deploy/smoke task's concern. No app code changed — `./gradlew check` was not re-run (the gates, `helm lint`/`helm template`, and actionlint are the relevant checks for a values/chart/gate-script/workflow/docs change). No ADR — the S15-12 policy reuses the already-landed chart/values contract; no new module edge, no persistence/schema/contract change, no invariant change.
 
 ---
 
