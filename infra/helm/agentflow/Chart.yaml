@@ -1,4 +1,4 @@
-# AgentFlow Helm chart — three runtime roles from one image (S15-06, S15-07, S15-08, S15-09, S15-10, S15-11, S15-12).
+# AgentFlow Helm chart — three runtime roles from one image (S15-06, S15-07, S15-08, S15-09, S15-10, S15-11, S15-12, S15-13).
 #
 # One chart, one image (infra/docker/Dockerfile), three workloads: the API (Deployment +
 # ClusterIP Service), the workflow-worker and the ingestion-worker (Deployments, no Service).
@@ -18,12 +18,16 @@
 # One least-privilege ServiceAccount per role (S15-12) — never shared, never a
 # cluster-admin identity: the app holds no Kubernetes API token, so no RBAC is granted
 # and no SA token is auto-mounted.
+# One NetworkPolicy per workload (S15-13) — fail-closed by construction: deny-all ingress,
+# a bounded namespace+port egress (CoreDNS, postgres, redis, Kafka, Keycloak) — no ipBlock,
+# no host, no external destination; the API is the one workload that may declare ingress,
+# from exactly one declared controller identity, never webhooks or worker ingress.
 apiVersion: v2
 name: agentflow
-version: 0.8.0
+version: 0.9.0
 # Application version the chart targets; bump with the app, never floats on `latest`.
 appVersion: "0.1.0"
-description: AgentFlow — one image, three role Deployments + a controlled migration Job + an API-only Ingress (api / workflow-worker / ingestion-worker), one least-privilege ServiceAccount per role.
+description: AgentFlow — one image, three role Deployments + a controlled migration Job + an API-only Ingress + fail-closed NetworkPolicies (api / workflow-worker / ingestion-worker), one least-privilege ServiceAccount per role.
 keywords:
   - agentflow
   - kubernetes

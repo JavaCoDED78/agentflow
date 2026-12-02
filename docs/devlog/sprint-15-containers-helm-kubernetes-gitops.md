@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-13 — NetworkPolicies: one per workload, fail-closed deny-all ingress, bounded namespace+port egress](#s15-13--networkpolicies-one-per-workload-fail-closed-deny-all-ingress-bounded-namespaceport-egress)
 - [S15-12 — Per-role least-privilege ServiceAccounts](#s15-12--per-role-least-privilege-serviceaccounts)
 - [S15-11 — Publish only the API through the ingress](#s15-11--publish-only-the-api-through-the-ingress)
 - [S15-10 — One controlled migration Job](#s15-10--one-controlled-migration-job)
@@ -821,3 +822,48 @@ The S15-01 image scan (and the dependency scan) blocked its first gate run on 24
 ---
 
 *End of Sprint 15 devlog (S15-01 … S15-05; the S14-11 follow-up).*
+
+## S15-13 — NetworkPolicies: one per workload, fail-closed deny-all ingress, bounded namespace+port egress
+
+### What changed
+
+The chart now renders **one NetworkPolicy per enabled workload** — the API, the workflow-worker, the ingestion-worker and the migration Job — with **fail-closed deny-all ingress by default** and a **bounded namespace+port egress** to the infrastructure it needs. No policy may declare a CIDR, a host, a CIDR-style `ipBlock` or any external destination, and no workload other than the API may declare ingress at all.
+
+- **`infra/helm/agentflow/values.yaml`** — the new `networkPolicy` block (enabled by default, `dns: true`): `ingress: {allowedFrom: null}` and `egress: {destinations: [postgres 5432, redis 6379, Kafka 9092, Keycloak 8080 — the api role carries postgres/redis/Kafka/Keycloak, the workers postgres/redis/Kafka (no Keycloak), the Job postgres only]}`. The ingress block is inert by default — a prod-like profile sets `ingress.allowedFrom.namespaceSelector.matchLabels.kubernetes.io/metadata.name` (optionally plus a pod selector, e.g. the ingress-nginx controller) for the api role.
+- **`infra/helm/agentflow/values.schema.json`** — the `networkPolicy` block: required shape, `ingress` + `egress` required, both with `additionalProperties: false`; the allowedFrom ingress rule requires a namespaceSelector AND a podSelector (the rule exists iff `allowedFrom` is set — there is no `ingress.enabled` toggle); a destination requires `name`, `ports` and `roles`, with ports in 1..65535 and a `roles` enum. The schema is verified by linting the default render, the prod-like render and a half-declared allowedFrom (must fail).
+- **`infra/helm/agentflow/values-local.yaml`** — explicitly keeps `networkPolicy: {enabled: true}` (deny-all ingress by default — the local kind cluster carries no ingress controller) with a comment.
+- **`infra/helm/agentflow/_helpers.tpl`** — a new `agentflow.networkPolicyName` helper (`<fullname>-<role>-network-policy`, truncated like the SA helper, role suffix preserved).
+- **`infra/helm/agentflow/templates/networkpolicy.yaml`** (new) — one NetworkPolicy per workload: `policyTypes: [Ingress, Egress]`, a podSelector naming the same role/Job as the workload's own label, a deny-all ingress (the local overlay and the default render carry none), and a bounded egress — CoreDNS (kube-system, UDP+TCP 53), plus the per-role default set (api: postgres/redis/Kafka/Keycloak; workers: postgres/redis/Kafka — no Keycloak; Job: postgres only) and any additive `egress.destinations`. The ingress rule (when declared) carries exactly the declared controller identity and the service port, never webhooks, never worker ingress.
+- **`infra/helm/agentflow/values.schema.json`** — `required` list extended with `networkPolicy`.
+- **`infra/helm/agentflow/Chart.yaml`** — `version` 0.8.0 → 0.9.0; the header records the S15-13 contract.
+- **`scripts/check-helm-network-policies.sh`** (new) — the acceptance gate (python3 + helm, read-only over the repo except its own temp dir):
+  1. `helm lint` (default + local overlay);
+  2. schema negatives — a half-declared `allowedFrom` (namespaceSelector without podSelector), an out-of-range port (70000) and an unknown key inside `networkPolicy` must all fail `helm lint`;
+  3. exactly one NetworkPolicy per enabled workload plus the migrations Job — each carrying `policyTypes: [Ingress, Egress]`, a podSelector matching its role, and the CoreDNS egress rule;
+  4. the default render carries **no ingress rule anywhere** (fail-closed);
+  5. every egress rule is namespace+port only — no `ipBlock`, no `0.0.0.0/0`, no `hostNetwork`, no external host; the API carries the full default set, the workers carry no Keycloak, the Job carries only postgres;
+  6. a prod-like render (`networkPolicy.ingress.allowedFrom` set on the api role) carries exactly **one** api ingress rule — from the declared identity, at the service port — and the workers stay deny-all;
+  7. the local overlay renders **no** ingress rule and three role policies (no Job policy — the Job is disabled);
+  8. self-tests prove the gate fails on a planted `ipBlock` egress rule and a planted worker ingress rule — a gate that cannot fail is not a gate.
+- **`infra/helm/README.md`** — intro / roles line / the new "Network policies (S15-13)" section (the per-workload policy, deny-all ingress by default, the bounded egress table, the allowedFrom gate, the local overlay's absence of ingress) + Verify gains the gate command.
+- **`README.md`** — the §4 chart paragraph names the NetworkPolicies, the verify block gains the gate, and the chart-renders line is updated.
+- **`scripts/README.md`** — new `check-helm-network-policies.sh` section.
+- **`.github/workflows/security.yml`** — new `helm-network-policies-gate` job (pinned helm, no untrusted input), mirroring the sibling gate jobs.
+- **`scripts/check-helm-secrets.sh`** — the SAFE_KEYS exemption for structural name keys (`name`, `secretName`, …) is now applied to the value-shape check too, exactly as the SAFE_KEYS comment documents — the S15-13 naming (e.g. `<fullname>-<role>-network-policy`, > 48 chars) tripped the generic high-entropy heuristic for the `name:` key. The credential-like key check is untouched.
+- **`CHANGELOG.md`** — Unreleased/Added entry.
+
+No policy may be rendered **outside** the explicit roles: the chart renders one policy per workload, never an extra namespace-wide catch-all; the local overlay cannot accidentally publish an ingress (deny-all by default). The ingress rule for the api role is gated off by default and never renders a worker ingress rule (the gate rejects it).
+
+### Why
+
+S15-13 (P1): "ограничить сетевые маршруты в Kubernetes — NetworkPolicies для каждого workload; ограничить ingress/egress; frame workload-to-workload; ограничить outbound tools." The previous chart rendered no NetworkPolicies at all — every pod could reach every destination the cluster could route, including the outside world. The fix is the smallest complete contract: one policy per workload with deny-all ingress, a bounded namespace+port egress to the infrastructure the app actually needs, the API the only workload that may declare ingress, and a gate that proves it — including self-tests, because a gate that cannot fail is not a gate. Outbound tools (the MCP client) need no separate allowlist here: the chart bounds the whole process — the app can reach only the services the NetworkPolicy declares, which is the deployment-layer guarantee for every outbound tool it might call.
+
+### Verification
+
+- `bash scripts/check-helm-network-policies.sh` — **PASS** (exit 0, all 8 gates + 2 self-tests): lint clean; the schema refuses a half-declared allowedFrom / an out-of-range port / an unknown networkPolicy key; the default render carries exactly 4 NetworkPolicies (api / workflow-worker / ingestion-worker / migrations), each with `policyTypes: [Ingress, Egress]`, a podSelector matching its role, and the CoreDNS egress rule; no ingress rule anywhere in the default render; every egress rule bounded to namespace+port with per-role drift (the API carries postgres/redis/Kafka/Keycloak, the workers carry no Keycloak, the Job carries only postgres); the prod-like `allowedFrom` render carries exactly ONE api ingress rule from the controller identity (workers stay deny-all); the local overlay renders three role policies and no ingress rule; self-tests reject a planted ipBlock rule and a planted worker ingress rule.
+- `bash scripts/check-helm-secrets.sh` — **PASS** (exit 0): the rendered policy names carry no credential material (structural `name` keys are exempted from the value-shape check — the S15-13 naming tripped the 48+ generic entropy heuristic, now handled exactly as the SAFE_KEYS comment documents).
+- `bash scripts/check-helm-ingress.sh` — **PASS** (exit 0): the default render still carries exactly one Ingress routed to the API Service.
+- `bash scripts/check-helm-service-accounts.sh` — **PASS** (exit 0): one SA per role + the migrations Job.
+- `helm lint infra/helm/agentflow/` and `-f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0).
+- `helm template infra/helm/agentflow` — **PASS** (exit 0): 4 NetworkPolicies (api / workflow-worker / ingestion-worker / migrations), one per enabled workload; no ingress rule in any.
+

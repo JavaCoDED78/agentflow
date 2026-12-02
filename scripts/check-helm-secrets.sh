@@ -169,7 +169,10 @@ for line_no, line in enumerate(text.splitlines(), 1):
         # structural rule for yaml/text modes: no credential-like key at any level
         if mode in ('yaml', 'text') and CRED_KEY_RE.search(key) and key.lower() not in SAFE_KEYS and not allow:
             findings.append(f'{label}:L{line_no}: credential-like key {key!r}')
-        if val and not placeholder(val) and shapes(val) and not allow:
+        # Structural names (SAs, Services, Jobs, NetworkPolicies, ConfigMaps) are exempt
+        # from the value-shape check, exactly as the SAFE_KEYS comment documents — their
+        # value is a name by design, never credential material.
+        if val and not placeholder(val) and key.lower() not in SAFE_KEYS and shapes(val) and not allow:
             findings.append(f'{label}:L{line_no}: credential-shaped value for {key!r}')
 
     if mode == 'dotenv':

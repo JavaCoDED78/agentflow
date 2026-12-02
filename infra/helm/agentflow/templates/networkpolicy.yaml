@@ -1,0 +1,140 @@
+{{- /*
+NetworkPolicies (S15-13) — one per workload, fail-closed by construction.
+
+Every workload the chart renders carries a NetworkPolicy — a workload with no policy
+is a silent hole in the default-deny contract, so a missing or mis-configured policy
+is not a configuration you can accidentally ship. The workers carry deny-all ingress
+(same as the API with no allowedFrom), and the api role's single ingress rule — when
+`networkPolicy.ingress.allowedFrom` is set — is the only inbound path, from the
+declared ingress controller identity, to the service port. Workers carry no ingress rule
+at all: they are not exposed by definition.
+
+The `*-network-policy` suffix on the name is the workload identity, never a billing
+name. The `podSelector` mirrors the Deployment/Job pod labels exactly — the policy
+must match the same pods the Deployment owns.
+
+`to:` entries are bounded to (destination namespace, ports, optional pod labels) — the
+documented workaround for "NetworkPolicy cannot select a Service by name". The `name`
+field on each destination is documentation for an operator, never a selector.
+*/ -}}
+{{- if .Values.networkPolicy.enabled }}
+
+{{- range $role, $cfg := .Values.roles }}
+{{- if $cfg.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agentflow.networkPolicyName" (dict "root" $ "role" $role) | quote }}
+  labels:
+    {{- include "agentflow.labels" $ | nindent 4 }}
+    app.kubernetes.io/role: {{ $role | quote }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "agentflow.name" $ | quote }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/role: {{ $role | quote }}
+  policyTypes: [Ingress, Egress]
+  {{- $allowedFrom := $.Values.networkPolicy.ingress.allowedFrom }}
+  {{- if and (eq $role "api") $allowedFrom }}
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              {{- toYaml $allowedFrom.namespaceSelector.matchLabels | nindent 14 }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $allowedFrom.podSelector.matchLabels | nindent 14 }}
+      ports:
+        - protocol: TCP
+          port: {{ $.Values.service.port }}
+  {{- end }}
+  egress:
+    {{- if $.Values.networkPolicy.dns }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- $ns := $.Values.networkPolicy.egress.namespace | default $.Release.Namespace }}
+    {{- range $.Values.networkPolicy.egress.destinations }}
+    {{- if has $role .roles }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns | quote }}
+          {{- with .podSelector }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .matchLabels | nindent 14 }}
+          {{- end }}
+      ports:
+        {{- range .ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+    {{- end }}
+  {{- end }}
+{{- end }}
+
+{{- if .Values.migrations.enabled }}
+---
+# The migration Job — the only workload whose egress is bounded to whatever destinations
+# declare "migrations" in their roles list (the postgres database). The Job is a
+# pre-install,pre-upgrade hook, so the rendered manifests are inert until the hook is
+# acted on — the policy is rendered with everything else.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "agentflow.networkPolicyName" (dict "root" $ "role" "migrations") | quote }}
+  labels:
+    {{- include "agentflow.labels" $ | nindent 4 }}
+    app.kubernetes.io/role: migrations
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "agentflow.name" $ | quote }}
+      app.kubernetes.io/instance: {{ $.Release.Name }}
+      app.kubernetes.io/role: migrations
+  policyTypes: [Ingress, Egress]
+  egress:
+    {{- if $.Values.networkPolicy.dns }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+    {{- $ns := $.Values.networkPolicy.egress.namespace | default $.Release.Namespace }}
+    {{- range $.Values.networkPolicy.egress.destinations }}
+    {{- if has "migrations" .roles }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ $ns | quote }}
+          {{- with .podSelector }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .matchLabels | nindent 14 }}
+          {{- end }}
+      ports:
+        {{- range .ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    {{- end }}
+    {{- end }}
+{{- end }}
+
+{{- end }}
