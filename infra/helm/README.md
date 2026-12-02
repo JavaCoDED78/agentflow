@@ -27,8 +27,12 @@ values.schema.json  JSON schema for the values — helm lint fails on any missin
 templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, job.yaml, ingress.yaml, networkpolicy.yaml, _helpers.tpl
 ```
 
-The chart is **rendered, not deployed**, by the acceptance gate — `helm lint` and
-`helm template` against the local overlay, no cluster required. It is intentionally narrower
+The chart is **rendered** by the acceptance gate — `helm lint` and `helm template` against
+the local overlay, no cluster required — and since S15-15 it is also **deployed live** in the
+local kind cluster (`helm install` revision 1 → `helm upgrade` revision 2, both smoke-verified
+with readiness 200 and the API answering 401 unauthenticated; a deliberately failed revision 3 is
+`failed` in `helm history` and was not counted as success; `helm rollback` revision 4 restored the
+good image). It is intentionally narrower
 than the full deployment: the **GitOps manifests** in `infra/argocd/` (S15-14) select this
 chart — one Argo CD `Application` pinned to a full SHA (`values-local.yaml` as the local
 environment overlay), one least-privilege `AppProject` whose whitelist covers exactly the

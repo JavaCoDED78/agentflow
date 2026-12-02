@@ -109,8 +109,6 @@ serviceAccount:
 podAnnotations: {}
 
 # Pod security context — matches the image built by infra/docker/Dockerfile.
-# readOnlyRootFilesystem: true requires the /app/tmp emptyDir mount (rendered below) and is
-# the runtime contract the image is built for (S15-02).
 podSecurityContext:
   runAsNonRoot: true
   runAsUser: 10001
@@ -118,11 +116,15 @@ podSecurityContext:
   fsGroup: 10001
   seccompProfile:
     type: RuntimeDefault
-  readOnlyRootFilesystem: true
 
 # Container security context. No capabilities, no privilege escalation — drops all.
+# readOnlyRootFilesystem: true requires the /app/tmp emptyDir mount (rendered below) and is
+# the runtime contract the image is built for (S15-02). Kubernetes only honours this field at
+# the CONTAINER level — a pod-level readOnlyRootFilesystem is silently dropped by the API
+# server, so it is declared here, not in podSecurityContext.
 containerSecurityContext:
   allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
   capabilities:
     drop: ["ALL"]
 

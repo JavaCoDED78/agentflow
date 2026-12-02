@@ -82,8 +82,7 @@
           "properties": {
             "type": { "type": "string", "enum": ["RuntimeDefault", "Localhost"] }
           }
-        },
-        "readOnlyRootFilesystem": { "type": "boolean" }
+        }
       }
     },
     "containerSecurityContext": {
@@ -91,6 +90,7 @@
       "additionalProperties": false,
       "properties": {
         "allowPrivilegeEscalation": { "type": "boolean" },
+        "readOnlyRootFilesystem": { "type": "boolean" },
         "capabilities": {
           "type": "object",
           "additionalProperties": false,

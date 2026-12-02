@@ -89,6 +89,9 @@ spec:
             {{- end }}
           securityContext:
             allowPrivilegeEscalation: {{ $.Values.containerSecurityContext.allowPrivilegeEscalation }}
+            {{- if $.Values.containerSecurityContext.readOnlyRootFilesystem }}
+            readOnlyRootFilesystem: true
+            {{- end }}
             {{- with $.Values.containerSecurityContext.capabilities }}
             capabilities:
               {{- toYaml . | nindent 14 }}
@@ -97,12 +100,12 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if $.Values.podSecurityContext.readOnlyRootFilesystem }}
+          {{- if $.Values.containerSecurityContext.readOnlyRootFilesystem }}
           volumeMounts:
             - name: app-tmp
               mountPath: /app/tmp
           {{- end }}
-      {{- if $.Values.podSecurityContext.readOnlyRootFilesystem }}
+      {{- if $.Values.containerSecurityContext.readOnlyRootFilesystem }}
       volumes:
         - name: app-tmp
           emptyDir:
@@ -113,7 +116,6 @@ spec:
         runAsUser: {{ $.Values.podSecurityContext.runAsUser }}
         runAsGroup: {{ $.Values.podSecurityContext.runAsGroup }}
         fsGroup: {{ $.Values.podSecurityContext.fsGroup }}
-        readOnlyRootFilesystem: {{ $.Values.podSecurityContext.readOnlyRootFilesystem }}
         seccompProfile:
           type: {{ $.Values.podSecurityContext.seccompProfile.type }}
 {{- end }}

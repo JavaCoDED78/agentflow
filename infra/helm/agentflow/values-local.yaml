@@ -27,6 +27,13 @@ configMap:
     # Local Compose Keycloak — local-only value, never production-appropriate. The
     # kubernetes profile has NO default issuer (missing key fails boot loudly, S01-17).
     AGENTFLOW_KEYCLOAK_ISSUER_URI: "http://localhost:8083/realms/agentflow"
+    # The local kind cluster carries NO Kafka (the chart renders infrastructure services
+    # never — S15-05+). The kubernetes profile enables the Kafka outbound producer, and a
+    # producer that cannot resolve a bootstrap server fails the context at boot
+    # (S06-09: the producer bean is created eagerly). The producer is therefore OFF here —
+    # a demo render proves the probes, the pod contract and the rollout/rollback procedure,
+    # never a live message flow. A profile that provisions a broker must set this to "true".
+    AGENTFLOW_KAFKA_PRODUCER_ENABLED: "false"
 
 # Per-role secretRefs (S15-09) — the local fixture renders the same one ref into every role.
 # The default `values.yaml` leaves all three roles with no refs; the local overlay is what
