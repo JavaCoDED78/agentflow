@@ -10,7 +10,8 @@ image (`S15-05` + `S15-06` + `S15-10`).
 Renders **three role workloads** from one image — one Deployment per enabled role
 (`api` / `workflow-worker` / `ingestion-worker`), one ClusterIP Service for the API only,
 one ConfigMap (non-secret config), one least-privilege ServiceAccount **per role**
-(never shared, token not auto-mounted, no RBAC — S15-12), one controlled migration Job (`pre-install,pre-upgrade` hook,
+(never shared, token not auto-mounted, no RBAC — S15-12), one NetworkPolicy **per workload**
+(fail-closed deny-all ingress, bounded namespace+port egress — S15-13), one controlled migration Job (`pre-install,pre-upgrade` hook,
 S15-10) and one Ingress publishing ONLY the API Service (S15-11). The three roles carry the app's `@ConditionalOnProperty` flags as container
 env; the API role carries **no** consumer flag, so it never starts a worker. Secrets are
 **never** in values, ConfigMap, Git or rendered artifacts: the chart renders per-role
@@ -20,8 +21,10 @@ env; the API role carries **no** consumer flag, so it never starts a worker. Sec
 Chart.yaml          chart metadata (apiVersion v2)
 values.yaml         defaults — per-role flags/replicas/resources/secretRefs, no secrets
 values-local.yaml   local kind-cluster overlay (image tag local, one name-only secretRef per role, ingress and migration Job disabled)
+                     networkPolicies stay enabled — the local kind cluster carries no ingress controller, so the
+                     policies render deny-all ingress exactly like the default render
 values.schema.json  JSON schema for the values — helm lint fails on any missing/extra/mistyped key
-templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, job.yaml, ingress.yaml, _helpers.tpl
+templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, job.yaml, ingress.yaml, networkpolicy.yaml, _helpers.tpl
 ```
 
 The chart is **rendered, not deployed**, by the acceptance gate — `helm lint` and
@@ -39,7 +42,7 @@ deployment is built on.
 | `workflow-worker` | `AGENTFLOW_WORKER_LOOP_ENABLED=true` + `AGENTFLOW_WORKER_RECOVERY_ENABLED=true` | `agentflow.orchestration.workflow.requested.v1`, `agentflow.orchestration.step.requested.v1` | no Service (kubelet probes) | `roles.workflow-worker.replicaCount` (default 1) | `250m / 512Mi` / `1000m / 1Gi` |
 | `ingestion-worker` | `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED=true` | `agentflow.document.ingestion-requested.v1` | no Service (kubelet probes) | `roles.ingestion-worker.replicaCount` (default 1) | `250m / 768Mi` / `1000m / 1.5Gi` |
 
-One image, one shared ConfigMap and one least-privilege ServiceAccount per role (S15-12). Workers are
+One image, one shared ConfigMap, one least-privilege ServiceAccount per role (S15-12) and one NetworkPolicy per workload (S15-13). Workers are
 never exposed — no Service, no ingress (S15-11). The chart renders exactly one externally addressable surface — the API's Ingress (see "External exposure (S15-11)" below). Scaling one role independently is a
 per-role `roles.<role>.replicaCount` override (`--set roles.workflow-worker.replicaCount=3`).
 The chart renders each role at the default scale today (scale-out and autoscaling are
@@ -187,6 +190,25 @@ auto-mounted, zero RBAC kinds and no cluster-admin anywhere in the render, the l
 overlay renders no migrations Job/SA, and a self-test proves the gate fails on a planted
 ClusterRoleBinding and a planted `automountServiceAccountToken: true`.
 
+### Network policies (S15-13)
+
+One **NetworkPolicy per workload** — the API, the workflow-worker, the ingestion-worker and the migration Job — and **neither** is a hand-rolled stub: every policy the chart renders denies all traffic by default and then opens exactly the ports the workload needs, fail-closed by construction.
+
+**Ingress is deny-all by default.** The default render (and the local overlay) carries **no** ingress rule in any workload's policy — no webhooks, no health probes from the outside, no admin surface. A prod-like profile may declare exactly ONE ingress rule on the **API** policy, from one declared controller identity (`networkPolicy.ingress.allowedFrom.namespaceSelector.matchLabels.kubernetes.io/metadata.name`, optionally scoped to one pod selector, e.g. the ingress-nginx controller), at the API service port. Workers always stay deny-all — an ingress rule in a worker is a leak by construction and is rejected by the schema and the gate.
+
+**Egress is bounded to (namespace, ports).** Every egress rule is a namespace selector with a port set — never a CIDR, never a host, never an external destination:
+
+- every policy egresses to **CoreDNS** (`kube-system`, UDP/TCP 53);
+- the API egresses to postgres (5432), redis (6379), Kafka (9092) and Keycloak (8080) in the release namespace;
+- the workers egress to postgres (5432), redis (6379) and Kafka (9092) — never Keycloak;
+- the migration Job egresses to postgres (5432) only — never the rest.
+
+`networkPolicy.egress.destinations` is the only knob — `{name, namespace, ports}` — and is **additive**: the default set is always rendered, so a profile that needs egress to another in-namespace service (e.g. an internal S3/Garage endpoint) declares the extra destination explicitly; nothing is rendered beyond what the values declare. `networkPolicy.egress.namespace` defaults to the release namespace and may be overridden — a prod profile whose infrastructure services live in another namespace sets it once.
+
+The ingress rule exists only when `networkPolicy.ingress.allowedFrom` is set — the default (and the local overlay) carries `allowedFrom: null`, so every policy is deny-all ingress by construction. `allowedFrom` requires a namespaceSelector AND a podSelector (the schema refuses a half-declared rule). There is no separate `ingress.enabled` toggle — the mere presence of `allowedFrom` is the gate.
+
+The whole surface is gated by `scripts/check-helm-network-policies.sh` (below): lint, one policy per workload + the migrations Job, deny-all ingress by default, bounded namespace+port egress (no ipBlock/host/external; the API carries the full default set, the workers carry no Keycloak, the Job carries only postgres), the prod-like `allowedFrom` render carries exactly ONE api ingress rule from the declared identity (workers stay deny-all), the local overlay stays deny-all, and self-tests prove the gate fails on a planted ipBlock rule and a planted worker ingress rule.
+
 ### Verify
 
 ```bash
@@ -211,6 +233,13 @@ bash scripts/check-helm-service-accounts.sh
 # planted Keycloak admin host.
 bash scripts/check-helm-ingress.sh
 
+# The network-policies gate (S15-13): lint, one NetworkPolicy per workload + the
+# migration Job, deny-all ingress by default, bounded namespace+port egress (no ipBlock,
+# no host, no external), the prod-like allowedFrom render carries exactly ONE api ingress
+# rule (workers stay deny-all), the local overlay stays deny-all, and self-tests prove
+# the gate fails on a planted ipBlock rule and a planted worker ingress rule.
+bash scripts/check-helm-network-policies.sh
+
 # The container-level resource-budget probe (S15-07):
 # builds the image, boots api + workflow-worker under the declared limits,
 # and asserts bounded memory, no OOM and a clean exit.
@@ -229,7 +258,7 @@ bash scripts/smoke-probes.sh
 `helm lint` enforces `values.schema.json`; `helm template` renders the manifests
 (one least-privilege ServiceAccount per role — never shared — plus the migration
 Job's own SA, the ConfigMap, the Service, the Ingress, the 3 Deployments — one per
-enabled role). Default
+enabled role, the migration Job, and the 4 NetworkPolicies). Default
 `values.yaml` (no override) renders the same chart with no `secretRefs` and a `local` tag —
 use `values-local.yaml` for the local kind cluster.
 

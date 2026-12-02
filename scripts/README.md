@@ -247,6 +247,27 @@ Walks the acceptance criterion end to end:
 
 The chart never renders RBAC at all: the app holds no Kubernetes API token, it never runs under the cluster-admin identity, and the SA token is never auto-mounted (the render is hard-coded `automountServiceAccountToken: false` — no knob). `serviceAccount.create: false` is the only switch — the chart then renders no SA manifests and the workloads reference pre-created external SAs.
 
+## `check-helm-network-policies.sh` (S15-13)
+
+The network-restriction gate — it proves every workload is network-restricted (deny-all ingress, bounded namespace+port egress, no ipBlock/host/external), the API is the one workload that may declare ingress, and the local overlay stays deny-all. It is read-only over the repository except for its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-helm-network-policies.sh
+```
+
+Walks the acceptance criterion end to end:
+
+1. `helm lint` (default + local overlay) — the schema validates the `networkPolicy` block (the allowedFrom ingress rule only on the API);
+2. the schema refuses a half-declared `allowedFrom` (namespaceSelector without podSelector), an out-of-range egress port (70000) and an unknown key inside `networkPolicy` — a gate that cannot fail is not a gate;
+3. the default rendered manifests carry exactly **one NetworkPolicy per enabled workload** (api / workflow-worker / ingestion-worker) plus the **migrations** Job policy — each carrying `policyTypes: [Ingress, Egress]`, a podSelector matching its own role, and the CoreDNS egress rule;
+4. the default render carries **no ingress rule anywhere** — the default profile is fail-closed;
+5. every egress rule is **namespace+port only** — `to:` entries carry only `namespaceSelector` with `kubernetes.io/metadata.name` in `{kube-system, <release namespace>}`; `ports:` rules carry only the declared ports (53 / 5432 / 6379 / 9092 / 8080); the gate rejects `ipBlock`, `0.0.0.0/0`, `hostNetwork` or `external` anywhere in the render, and per-role drift — the API carries the full default set (postgres/redis/Kafka/Keycloak), the workers carry no Keycloak, the Job carries only postgres;
+6. a prod-like render (`networkPolicy.ingress.allowedFrom` set on the api role) carries **exactly one** ingress rule — from the declared identity at the service port — and the workers stay deny-all;
+7. the local overlay renders policy-free **ingress** (deny-all) with three role policies (no Job policy — the Job is disabled);
+8. self-tests prove the gate fails on a planted `ipBlock` egress rule and a planted worker ingress rule — a gate that cannot fail is not a gate.
+
+Every NetworkPolicy the chart renders is fail-closed by construction: `policyTypes: [Ingress, Egress]` on every workload, no ingress rule by default, and the egress rules are additive on top of the default set — `networkPolicy.egress.destinations` is the only knob, declaring extra in-namespace destinations (e.g. an internal S3 endpoint), never a CIDR or a host.
+
 ## `kind-cluster.sh` (S15-04)
 
 The local kind cluster setup/teardown gate. Creates (or reuses) the single-node,

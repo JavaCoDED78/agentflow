@@ -266,3 +266,63 @@ migrations:
   resources:
     requests: { cpu: "250m", memory: "512Mi" }
     limits: { cpu: "1000m", memory: "1Gi" }
+
+# Network policies (S15-13) — one per workload, fail-closed by construction.
+#
+# The chart renders a NetworkPolicy for EVERY workload — each enabled role and the
+# migration Job — so the rendered set cannot carry a workload with no network
+# restriction (an un-isolated workload is a silent hole in the default-deny contract).
+# Each policy carries:
+#   - an ingress rule for the API role ONLY — when `ingress.allowedFrom` is set, the
+#     single ingress rule, carrying the ingress controller's identity (namespaceSelector
+#     + podSelector) as `from`; when it is absent (the default and the local overlay), the
+#     policy carries NO ingress rule at all — deny-all ingress. The policy NEVER lists
+#     a port for workers: workers are not reachable from anywhere by definition.
+#   - egress rules, each bounded to a declared destination: the destination's ports,
+#     the role allowlist (`roles`), and the destination namespace — the same namespace
+#     the policy was rendered for by default (the release namespace), or the explicit
+#     `egress.namespace` when a dependency lives in a separate namespace. An optional
+#     per-destination `podSelector` narrows the rule beyond the namespace+port bound to
+#     the dependencies' own pod labels — the documented strict alternative.
+# No policy in this chart allows an arbitrary external host — split-brain tool egress is
+# not something the chart can accidentally permit; the default render denies every
+# destination not declared here, and the gate proves it.
+#
+# The `name` field on a destination is documentation for an operator — it names the
+# dependency the port serves (postgres/redis/kafka/keycloak). NetworkPolicy CANNOT
+# select a Service by name (the API has no service-name selector), so the rule is bounded
+# to (namespace + port + optional pod labels) — the documented workaround, and an honest
+# one: the local render does not need to know which pod serves each port.
+#
+# `dns: true` renders an egress rule to kube-system CoreDNS (UDP/TCP 53) for every
+# workload — the app must resolve service names; without the rule, resolution fails.
+#
+# The migration Job — the only workload whose `roles` list does NOT include the
+# runtime roles — gets the same treatment: deny-all ingress plus egress to whatever
+# destinations declare `migrations` in their role list (the postgres database).
+networkPolicy:
+  enabled: true
+  dns: true
+  ingress:
+    # absent (null) — deny all ingress. A prod-like profile sets this to the identity of
+    # its ingress controller (e.g. namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: ingress-nginx } },
+    # podSelector: { matchLabels: { app.kubernetes.io/component: controller } }). Only the
+    # api role ever carries an ingress rule — set it there, never on a worker.
+    allowedFrom: null
+  egress:
+    # no `namespace` — the release namespace (the dependencies are rendered next to the
+    # workloads). Set it to the dependency namespace (e.g. "data") in a profile that
+    # splits them; the gate asserts the same render carries no external host either way.
+    destinations:
+      - name: postgres
+        ports: [5432]
+        roles: [api, workflow-worker, ingestion-worker, migrations]
+      - name: redis
+        ports: [6379]
+        roles: [api, workflow-worker, ingestion-worker]
+      - name: kafka
+        ports: [9092]
+        roles: [api, workflow-worker, ingestion-worker]
+      - name: keycloak
+        ports: [8080]
+        roles: [api]

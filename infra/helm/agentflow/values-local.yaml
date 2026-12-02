@@ -61,3 +61,13 @@ migrations:
 # TLS on (see values.yaml's `ingress` block).
 ingress:
   enabled: false
+
+# Network policies (S15-13) — left at the defaults (enabled, deny-all ingress). The local
+# kind cluster carries no ingress controller, so no ingress rule is declared here either:
+# the api policy carries no ingress rule in the local overlay, exactly like the default
+# render. The policies ARE rendered — a local kind cluster with the kindnet plugin enforces
+# them, which is the point of keeping the local fixture honest. The egress rules stay
+# bounded to (namespace, ports) — the same default set covers the local demo (the Keycloak
+# endpoint is reached through the configured issuer, which is the same backing service).
+networkPolicy:
+  enabled: true

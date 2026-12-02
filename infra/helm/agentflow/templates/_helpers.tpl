@@ -59,3 +59,17 @@ migration Job carries the "migrations" role. The fullname is truncated to fit th
 {{- $maxFull := int (sub 63 (len $suffix)) -}}
 {{- printf "%s%s" ($full | trunc $maxFull | trimSuffix "-") $suffix -}}
 {{- end -}}
+
+{{/*
+Per-role NetworkPolicy name: <fullname-truncated>-<role>-network-policy (S15-13).
+The fullname is truncated to 63 chars with the role suffix preserved — the same
+truncating contract as the per-role ServiceAccount name.
+*/}}
+{{- define "agentflow.networkPolicyName" -}}
+{{- $root := .root -}}
+{{- $role := .role -}}
+{{- $suffix := printf "-%s-network-policy" $role -}}
+{{- $full := include "agentflow.fullname" $root -}}
+{{- $maxFull := int (sub 63 (len $suffix)) -}}
+{{- printf "%s%s" ($full | trunc $maxFull | trimSuffix "-") $suffix -}}
+{{- end -}}
