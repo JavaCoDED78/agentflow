@@ -29,7 +29,12 @@ templates/          sa.yaml, configmap.yaml, service.yaml, deployment.yaml, job.
 
 The chart is **rendered, not deployed**, by the acceptance gate — `helm lint` and
 `helm template` against the local overlay, no cluster required. It is intentionally narrower
-than the full deployment: GitOps in `infra/argocd/` comes after the deployment lands. Resource requests/limits are
+than the full deployment: the **GitOps manifests** in `infra/argocd/` (S15-14) select this
+chart — one Argo CD `Application` pinned to a full SHA (`values-local.yaml` as the local
+environment overlay), one least-privilege `AppProject` whose whitelist covers exactly the
+stateless kinds this chart renders. Argo CD is not live-deployed by this repository — the
+manifests are manifest-only and statically gated (`bash scripts/check-argocd-gitops.sh`);
+the actual install/sync evidence lands with the deployment task (S15-18). Resource requests/limits are
 **S15-07** and probes are **S15-08** — both are filled in and enforced by the schema and
 the render gate. Do not describe this chart as "the deployment" — it is the base the
 deployment is built on.

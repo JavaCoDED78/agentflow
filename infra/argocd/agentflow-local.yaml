@@ -1,0 +1,54 @@
+# Argo CD Application — the AgentFlow local kind-cluster profile (S15-14).
+#
+# The desired state is owned by Git: the chart (infra/helm/agentflow) plus the local
+# environment values (values-local.yaml), rendered by the release name "agentflow".
+# The targetRevision is a pinned full commit SHA — the cluster never floats on "main";
+# a release is a deliberate PR that bumps this SHA (see infra/argocd/README.md).
+#
+# Applied to the Argo CD namespace AFTER the project (see infra/argocd/README.md):
+#   kubectl apply -n argocd -f infra/argocd/agentflow-project.yaml
+#   kubectl apply -n argocd -f infra/argocd/agentflow-local.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: agentflow-local
+  namespace: argocd
+spec:
+  project: agentflow
+  source:
+    repoURL: https://github.com/JavaCoDED78/agentflow.git
+    # Pinned full SHA of `main` — never a branch, a tag or HEAD. Bump it in a deliberate
+    # release PR; the desired state then moves, never before.
+    targetRevision: "064eb5972384d5409441078e46a2f4f98e68ec37"
+    path: infra/helm/agentflow
+    helm:
+      # Argo CD would otherwise default releaseName to the Application name and rename
+      # every rendered resource — keep the release name identical to the render gates
+      # (the chart's fullname is `<release>-agentflow`, e.g. agentflow-agentflow).
+      releaseName: agentflow
+      # The environment values live in the chart's overlay files — one per environment.
+      # The local environment is an explicit, version-controlled choice here (the
+      # Application), never an in-place edit of the chart's defaults.
+      valueFiles:
+        - values-local.yaml
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: agentflow-local
+  syncPolicy:
+    automated:
+      enabled: true
+      # Revert manual cluster drift back to the Git-defined state.
+      selfHeal: true
+      # EXPLICIT DECISION (S15-14): never delete resources automatically. The chart
+      # renders only stateless workloads today, but a future chart touching a stateful
+      # resource (StatefulSet, PVC, PV — e.g. Garage in S15-22) must NEVER be pruned by
+      # an auto-sync: prune stays off until that decision is made explicitly and recorded
+      # in a PR and the devlog. The project whitelist enforces the same boundary by
+      # construction (no stateful kinds are even permitted).
+      prune: false
+      # Never allow an auto-sync to delete every resource.
+      allowEmpty: false
+    syncOptions:
+      # Create the agentflow-local namespace on the first sync (the local demo cluster
+      # has none). The namespace itself is in the project's clusterResourceWhitelist.
+      - CreateNamespace=true

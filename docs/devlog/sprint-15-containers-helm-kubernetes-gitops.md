@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-14 — Argo CD GitOps: least-privilege project, pinned Application, sync-safety contract](#s15-14--argo-cd-gitops-least-privilege-project-pinned-application-sync-safety-contract)
 - [S15-13 — NetworkPolicies: one per workload, fail-closed deny-all ingress, bounded namespace+port egress](#s15-13--networkpolicies-one-per-workload-fail-closed-deny-all-ingress-bounded-namespaceport-egress)
 - [S15-12 — Per-role least-privilege ServiceAccounts](#s15-12--per-role-least-privilege-serviceaccounts)
 - [S15-11 — Publish only the API through the ingress](#s15-11--publish-only-the-api-through-the-ingress)
@@ -823,6 +824,42 @@ The S15-01 image scan (and the dependency scan) blocked its first gate run on 24
 
 *End of Sprint 15 devlog (S15-01 … S15-05; the S14-11 follow-up).*
 
+## S15-14 — Argo CD GitOps: least-privilege project, pinned Application, sync-safety contract
+
+### What changed
+
+The deployment surface now has a GitOps manifest set: the desired state lives in this repository and is reconciled by Argo CD from Git, never hand-applied. The chart is unchanged — the manifests select it, they do not duplicate it.
+
+- **`infra/argocd/agentflow-project.yaml`** (new) — one `AppProject`, the least-privilege boundary: `sourceRepos` is exactly the canonical repo (no other repo may sync into the namespace); `destinations` is exactly the in-cluster API server + namespace `agentflow-local`; `clusterResourceWhitelist` is exactly `Namespace` (for `CreateNamespace=true`); `namespaceResourceWhitelist` is exactly the stateless kinds the chart renders (ConfigMap, ServiceAccount, Service, Deployment (apps/v1), Job (batch/v1), Ingress, NetworkPolicy (networking.k8s.io/v1)) — **no StatefulSet, no DaemonSet, no PVC/PV, no RBAC, no CRD, no Secret** — a chart that grows a stateful workload (Garage in S15-22) must first get an explicit recorded approval AND a whitelist change, never a silent one. The project carries the `resources-finalizer.argocd.argoproj.io` finalizer.
+- **`infra/argocd/agentflow-local.yaml`** (new) — one `Application`, the local kind-cluster profile: `project: agentflow`; source `https://github.com/JavaCoDED78/agentflow.git`, `path: infra/helm/agentflow`, **`targetRevision` pinned to a full 40-hex SHA of `main`** (never a branch, tag or `HEAD` — a deliberate release PR bumps it; the desired state moves, never before); `helm.releaseName: agentflow` (keeps the rendered resource names identical to the render gates — the chart's fullname is `<release>-agentflow`); `helm.valueFiles: [values-local.yaml]` — the environment lives in the Application as an explicit version-controlled choice, never in an in-place edit of the chart's defaults; destination in-cluster + `agentflow-local`; sync policy: `automated.enabled: true`, `selfHeal: true`, **`prune: false` (explicit S15-14 decision — never delete resources automatically)**, `allowEmpty: false`, and the only sync option `CreateNamespace=true`.
+- **`infra/argocd/README.md`** (new) — the pin table: **Argo CD `v3.6.4`** (latest stable 3.6.x line, cosign-signed container images, the documented release-tag install command) and **Helm `v4.3.2`** (what Argo CD 3.5+ renders with — Helm 3 is EOL upstream: bug fixes ended 2026-07-08, security fixes ended 2026-11-11; the chart is verified to render identically under Helm 3.12.3 and Helm 4.3.2 — parsed-YAML comparison of the default and local-overlay renders, 0 differing documents; all four helm gates pass under Helm 4.3.2); the apply order (namespace argocd → project → application → verify); the honest scope (manifests only, no live Argo CD instance in this change — that evidence lands with S15-18).
+- **`scripts/check-argocd-gitops.sh`** (new) — the acceptance gate (python3 + helm, read-only over the repo except its own temp dir):
+  1. manifest shape — both manifests parse as YAML, carry `argoproj.io/v1alpha1`, the right kinds, the name/namespace pairing, and the Application references the AppProject;
+  2. source pinning — canonical repo URL, a full 40-hex `targetRevision` that must resolve in the repo (`git cat-file -t`), path `infra/helm/agentflow`, `releaseName: agentflow`, `valueFiles: [values-local.yaml]`, destination in-cluster + `agentflow-local`;
+  3. sync safety — `automated.enabled` + `selfHeal` on, `prune` explicitly `false`, `allowEmpty` `false`, the only sync option `CreateNamespace=true`;
+  4. whitelist — the AppProject's `namespaceResourceWhitelist` covers every kind the chart renders in BOTH overlays (default + values-local, `helm template`), and every whitelisted kind is in the stateless allowlist — no RBAC, no stateful kind;
+  5. version pins — the README pins Argo CD `v3.6.4` and Helm `4.3.2`, the install command references the pinned tag, and `security.yml` carries `HELM_VERSION: "4.3.2"`;
+  6. secrets hygiene — no credential-like key and no PEM material anywhere in the manifests;
+  7. self-tests — the checker rejects a planted `prune: true`, a planted `targetRevision: main`, and a planted `PersistentVolumeClaim` in the whitelist.
+- **`.github/workflows/security.yml`** — `HELM_VERSION` **3.12.3 → 4.3.2** (the render line Argo CD 3.5+/3.6.x uses — the four helm gates are verified to pass under Helm 4.3.2 and the chart renders identically under both renders); new `argocd-gitops-gate` job (full-history checkout so the pinned SHA resolves, pinned Helm, no `${{ github.event.* }}` input), mirroring the sibling gate jobs.
+- **`infra/helm/README.md`** — the stale "GitOps comes after the deployment lands" line updated to the S15-14 truth: the manifests exist, are manifest-only (no live sync), and the whitelist enforces the stateless boundary by construction.
+- **`scripts/README.md`** — new `check-argocd-gitops.sh` section.
+- **`README.md`** — the §4 chart paragraph updated (GitOps is landed as of S15-14 — manifests, statically gated).
+- **`infra/AGENTS.md`** — the Argo CD bullet updated (Helm 4 compatibility verified; the rollback/forward-fix runbook remains S15-18).
+- **`CHANGELOG.md`** — Unreleased/Added entry.
+
+### Why
+
+S15-14 (P1): "настроить Argo CD GitOps — проверить совместимость Argo CD/Helm stable versions; описать Application; вынести environment values; не разрешать опасное удаление stateful resources без явного решения." The previous state rendered and gated the chart but never described how it is deployed: no Argo CD manifests, no Application, no environment values, no sync-safety contract — a hand-applied deployment is drift waiting to happen, and an auto-sync with prune on could delete a stateful workload (Garage, S15-22) by accident. The fix is the smallest complete GitOps surface: one least-privilege project (one repo, one namespace, stateless kinds only — the boundary is enforced by the whitelist, never by convention), one Application with a pinned SHA and explicit sync policy, the environment values selected in the Application, and a gate that proves the manifests — including self-tests, because a gate that cannot fail is not a gate.
+
+### Verification
+
+- `bash scripts/check-argocd-gitops.sh` — **PASS** (exit 0, all gates + 3 self-tests): manifest shape, source pinning (full SHA resolvable in the repo via `git cat-file`), sync safety (prune/allowEmpty explicitly false), whitelist coverage (15 documents in the default render and 11 in the local overlay — every kind whitelisted, nothing outside the stateless set), the README pins (Argo CD v3.6.4, Helm 4.3.2, the pinned install command, `HELM_VERSION`), secrets hygiene, and the self-tests (planted `prune: true` / `targetRevision: main` / stateful whitelist kind — all rejected).
+- `bash scripts/check-helm-secrets.sh` — **PASS**; `check-helm-ingress.sh` — **PASS**; `check-helm-service-accounts.sh` — **PASS**; `check-helm-network-policies.sh` — **PASS** — all four helm gates under Helm **4.3.2** (the new CI pin).
+- `helm lint infra/helm/agentflow/` + `helm template` (default + local overlay) under Helm 4.3.2 — **PASS**; parsed-YAML comparison of Helm 3.12.3 vs Helm 4.3.2 renders — **0 differing documents** (15/15 default, 11/11 local).
+
+Out of scope (honest): **no live Argo CD instance is installed or synced in this change** — the manifests are statically verified (the gate) and the whitelist is derived from the chart render; the actual install/sync is the S15-18 deployment evidence. The rollback / forward-fix procedure is S15-18 (`docs/runbooks/deployment.md`), not this task.
+
 ## S15-13 — NetworkPolicies: one per workload, fail-closed deny-all ingress, bounded namespace+port egress
 
 ### What changed
@@ -866,4 +903,3 @@ S15-13 (P1): "ограничить сетевые маршруты в Kubernetes
 - `bash scripts/check-helm-service-accounts.sh` — **PASS** (exit 0): one SA per role + the migrations Job.
 - `helm lint infra/helm/agentflow/` and `-f infra/helm/agentflow/values-local.yaml` — **PASS** (exit 0).
 - `helm template infra/helm/agentflow` — **PASS** (exit 0): 4 NetworkPolicies (api / workflow-worker / ingestion-worker / migrations), one per enabled workload; no ingress rule in any.
-
