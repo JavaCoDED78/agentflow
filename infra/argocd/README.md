@@ -4,9 +4,10 @@ Argo CD manifests for the AgentFlow local kind-cluster profile (S15-14). The des
 (`infra/helm/agentflow`) plus per-environment values selected by the Application. Nothing is applied by hand — the cluster
 is reconciled from this directory, never edited in the UI.
 
-This directory is **manifests only** — Argo CD is not installed here and nothing is rendered live until the deployment
-tasks (S15-16+/S15-18) exercise it. The gate (`scripts/check-argocd-gitops.sh`) statically verifies the manifests: the
-source pin, the sync-safety contract, the resource whitelist, the version pins and the absence of secrets.
+This directory is **manifests only** — Argo CD is not installed in the local kind cluster and nothing is rendered
+live here; the manifests are statically gated. The gate (`scripts/check-argocd-gitops.sh`) statically verifies the
+manifests: the source pin, the sync-safety contract, the resource whitelist, the version pins and the absence
+of secrets.
 
 ## Pinned versions (stable, never `latest`)
 
@@ -91,12 +92,14 @@ the out-of-band local Secret (`agentflow-local-secrets` — see `infra/helm/READ
 ## What is NOT here (honest scope)
 
 - No live Argo CD instance is installed or synced in this change — the manifests are statically verified (the gate) and
-  the whitelist is derived from the chart render. The actual install/sync is the deployment task's evidence (S15-18).
+  the whitelist is derived from the chart render. The live rollout/rollback evidence landed with the
+  deployment/upgrade runbook (S15-18, [`docs/runbooks/deployment.md`](../../docs/runbooks/deployment.md)); the
+  Argo CD install/sync itself remains un-landed and un-exercised — no Argo CD instance exists in the local kind cluster.
 - An Argo CD RBAC role for developers is intentionally absent — the local demo runs on a single-tenant kind cluster;
   adding project roles is a hardening step for a non-demo topology.
 - A separate `agentflow-staging` / `agentflow-demo` Application is intentionally absent — the chart has one overlay
   today (`values-local.yaml`); adding environments is adding `agentflow-<env>.yaml` + `values-<env>.yaml` pairs.
-- The rollback / forward-fix procedure is documented in `docs/runbooks/` (S15-18) — Argo CD's `argocd app rollback`
+- The rollback / forward-fix procedure is documented in `docs/runbooks/deployment.md` (S15-18) — Argo CD's `argocd app rollback`
   remains a manual operator action; never an automatic one.
 
 ## Verify

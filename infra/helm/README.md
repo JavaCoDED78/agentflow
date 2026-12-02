@@ -38,7 +38,11 @@ chart — one Argo CD `Application` pinned to a full SHA (`values-local.yaml` as
 environment overlay), one least-privilege `AppProject` whose whitelist covers exactly the
 stateless kinds this chart renders. Argo CD is not live-deployed by this repository — the
 manifests are manifest-only and statically gated (`bash scripts/check-argocd-gitops.sh`);
-the actual install/sync evidence lands with the deployment task (S15-18). Resource requests/limits are
+the live rollout/rollback evidence landed in S15-15 and the smoke gate in S15-17, and the
+operator procedure for image updates, migration ordering, rollback and forward fixes is the
+deployment/upgrade runbook — [`docs/runbooks/deployment.md`](../../docs/runbooks/deployment.md)
+(S15-18). The Argo CD install/sync itself remains un-landed — no Argo CD instance exists in the
+local demo cluster. Resource requests/limits are
 **S15-07** and probes are **S15-08** — both are filled in and enforced by the schema and
 the render gate. Do not describe this chart as "the deployment" — it is the base the
 deployment is built on.

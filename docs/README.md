@@ -92,7 +92,7 @@ docs/
 │   └── rag/                           README.md ← how the RAG eval works (S10-20); corpus.md ← the fixed sample documents, questions and reference pages/chunks (S10-20)
 ├── storage/
 │   └── garage-s3.md                   ← Garage adapter developer guide: local run, configuration, the contract in practice, stream ownership, error/retry mapping, integration tests, troubleshooting (S07-06J) + the document-lifecycle section: upload → commit → index → download → delete → reconcile, diagnostics and the reproducible scenario (S10-02H)
-├── runbooks/                          ← operational runbooks: workflow-recovery.md (S07-17); local-auth.md (S04-14); dlq-redrive.md (S12-12); redis-outage.md (S12-21)
+├── runbooks/                          ← operational runbooks: workflow-recovery.md (S07-17); local-auth.md (S04-14); dlq-redrive.md (S12-12); redis-outage.md (S12-21); deployment.md (S15-18)
 ├── observability/                     README.md (S13-21) ← the observability handbook; standards.md (S13-01) ← telemetry conventions; metrics.md (S13-11) ← metric catalogue (machine-checked, S13-19); SLO assessment (S14-16, s14-16-slo-assessment.md); formal SLO definitions ⚠ planned (S16-14)
 ├── testing/                           README.md (S14-17) ← test strategy: levels, gates, fixtures, fake provider; failure-matrix.md (S14-01) ← outage scenarios for every critical dependency
 ├── performance/                       benchmarking.md (S14-17) ← k6 profile, environment, warm-up, duration, metrics, comparison method
@@ -146,6 +146,7 @@ documentation, `contracts/` holds machine-readable integration contracts.
 | Object storage contract & policy (operations, `ObjectReference`, stream ownership, idempotency, error policy — S02-19; PostgreSQL-metadata/Garage-bytes, tenant-scoped keys, checksum, streaming, no logging of credentials/content — ADR-024, S02-20; planned Sprint 7/10/15 integration scenarios — S02-21) | `docs/architecture/object-storage.md` | S02-19 / S02-20 / S02-21 |
 | Object storage developer guide (Garage: local run, config, contract in practice, stream ownership, error/retry mapping, integration tests, troubleshooting — S07-06J; + the document-lifecycle section — upload → commit → index → download → delete → reconcile, diagnostics and the reproducible scenario — S10-02H) | `docs/storage/garage-s3.md` | S07-06J / S10-02H |
 | Operational runbooks (Redis outage) | `docs/runbooks/redis-outage.md` | S12-21 |
+| Deployment/upgrade runbook (image update, migration ordering, rollback limitations, forward fixes) | `docs/runbooks/deployment.md` | S15-18 |
 | Audit action catalogue (audit contract) | `docs/security/audit-contract.md` | S12-07 |
 | HTTP API (`/api/v1`) | `contracts/openapi/` | `../contracts/openapi/README.md` |
 | Event envelope & payloads | `contracts/events/json-schema/` | `../contracts/events/README.md` |
