@@ -9,7 +9,7 @@ The chart renders **one StatefulSet + one ClusterIP Service + one least-privileg
 ServiceAccount + one ConfigMap + one NetworkPolicy** — the demo-cluster Garage
 (S3 API on port 3900). It is deliberately small: one pinned image (tag **and** digest),
 one replica, two bounded `volumeClaimTemplates` (`meta` / `data` — the on-disk stores),
-no HA, no replication, no backup — a local demo profile, never a production one.
+no HA, no replication — a local demo profile, never a production one. Garage backup/restore for this chart is a separate, runbook-driven operator procedure (S15-24): `docs/runbooks/garage-backup-restore.md` — metadata snapshot + object-level export, off the PVC, with checksums; the PVC alone is not a backup.
 
 ## What it is not
 

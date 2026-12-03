@@ -30,6 +30,7 @@ The durable-execution **model** (run/step lease, fencing, recovery) lives in
   Compose profiles, the one image, roles, budgets, probes, the migration Job, rollout/rollback and
   local URLs — is the [deployment guide](../deployment/README.md) (S15-19); the full configuration
   reference lives in [`../deployment/configuration.md`](../deployment/configuration.md).
+- **`garage-backup-restore.md`** (S15-24) — the Garage backup/restore strategy for the local demo cluster: what is backed up (PostgreSQL references, metadata snapshot, object-level export), where it lives (off the PVC), the restore order (metadata → PostgreSQL → marker → Garage up → objects → verification), and the honest limits (no PVC replication, no zero-downtime restore, no real PostgreSQL in the demo cluster). Live-drilled by deleting the meta/data PVCs and restoring from the backup set.
 - **The nine observability alert runbooks** (S13): **`observability-scrape-target-down.md`** (S13-06) and the eight operational runbooks — **`api-error-rate.md`**, **`db-saturation.md`**, **`outbox-age.md`**, **`kafka-lag.md`**, **`expired-leases.md`**, **`provider-failures.md`**, **`ingestion-failures.md`** (S13-17) and **`redis-outage.md`** (S13-22). Every runbook carries the impact, the diagnostic queries, the probable causes, the safe mitigations, the recovery criterion and an idempotency-aware redrive/rollback note (standardized in **S13-18**); every rule is provisioned from Git with a `runbook_url` annotation and every runbook links back to its rule and the upstream docs.
 
 Scaffolded in **S01-03**. Durable execution design (`durable-execution.md`) and
@@ -37,4 +38,5 @@ the recovery runbook (`workflow-recovery.md`) are added in **S07-17**;
 the DLQ redrive runbook (`dlq-redrive.md`) in **S12-12**;
 the Redis outage runbook (`redis-outage.md`) in **S12-21**;
 observability runbooks in **S13**;
-the deployment/upgrade runbook (`deployment.md`) in **S15-18**.
+the deployment/upgrade runbook (`deployment.md`) in **S15-18**;
+the Garage backup/restore runbook (`garage-backup-restore.md`) in **S15-24**.

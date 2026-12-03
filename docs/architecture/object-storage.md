@@ -383,7 +383,7 @@ These are the cross-module scenarios that exercise the contract end to end. The
 | 10 | `S10-02H` (landed) | Garage document lifecycle guide (`docs/storage/garage-s3.md` §10 + `docs/rag/pipeline.md` §8) |
 | 15 | `S15-22` | Garage deployed in the local Kubernetes cluster (Helm StatefulSet, internal Service, PVC) |
 | 15 | `S15-23` (landed) | Kubernetes bucket + runtime credentials provisioning (`Secret` references, rotation) — `scripts/garage-provision-k8s.sh`, the app chart's storage block + runtime `envFrom` secretRef, the Garage egress destination; least-privilege runtime key (RW, never owner), distinct runtime Secret, rotation procedure |
-| 15 | `S15-24` | Garage backup/restore — strategy, restore runbook, checksum verification of originals/checkpoints |
+| 15 | `S15-24` (landed) | Garage backup/restore — strategy, restore runbook (`docs/runbooks/garage-backup-restore.md`), checksum verification of originals/checkpoints |
 | 15 | `S15-25` | NetworkPolicy + smoke test — only API/ingestion/workflow roles reach Garage; CRUD smoke via `GarageS3Adapter` |
 
 
