@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-24 — Garage backup/restore: strategy, restore runbook, checksum-verified live drill (P0)](#s15-24--garage-backuprestore-strategy-restore-runbook-checksum-verified-live-drill-p0)
 - [S15-23 — Garage bucket and runtime credentials in Kubernetes (P0)](#s15-23--garage-bucket-and-runtime-credentials-in-kubernetes-p0)
 - [S15-22 — Garage in the demo cluster (P0)](#s15-22--garage-in-the-demo-cluster-p0)
 - [S15-21 — Keycloak in the demo cluster (P0)](#s15-21--keycloak-in-the-demo-cluster-p0)
@@ -1315,3 +1316,48 @@ S15-22 shipped the Garage chart; S15-23 wires the app to it. The bootstrap Secre
 - **The demo bootstrap is the compose-equivalent contract.** The bootstrap Secret `agentflow-garage-secret` (default access key) stays as the chart's first-boot contract and is never reused as the runtime credential — the app reads only the runtime Secret.
 
 **No ADR** — no new module edge, no persistence/schema/contract change; the storage wiring is infrastructure config (the same kind of change as the Garage/Keycloak/Redis charts).
+
+## S15-24 — Garage backup/restore: strategy, restore runbook, checksum-verified live drill (P0)
+
+### What changed
+
+**One new operational artifact — `docs/runbooks/garage-backup-restore.md`.** The backup/restore strategy + restore procedure for the demo cluster's single-node Garage (S15-22) and its runtime credential wiring (S15-23):
+
+- **The PVC is not a backup.** Meta dir (`db.sqlite`, layout, node key) and object blocks both live inside the two PVCs; losing them takes everything. Every backup is taken **off the PVC** and outside the cluster.
+- **Three parts**, each with a distinct role: PostgreSQL references (`pg_dump` — the durable source of truth for what the objects must resolve to), a Garage metadata snapshot + the layout/key files copied out (`db.sqlite` sha256-verified), and an object-level export (every object over the S3 API + `sha256sum` + a manifest). Neither the metadata set nor the object export is valid alone; both, plus the PostgreSQL dump, are the minimum restore set.
+- **Backup order** — PostgreSQL dump → `garage meta snapshot` → object export → a **second** metadata snapshot (so the snapshot reflects the state the export observed) → off-PVC storage. Operator-driven, never the app's runtime credential (S15-23).
+- **Restore order** — stop Garage (scale 0) → restore metadata into the restored meta PVC (chmod 666, chown 999:999, sha256-verified) → restore the PostgreSQL dump → restore the data-directory marker (conditional, extracted from the restored `data_layout` — the step that fails first on a fresh data PVC) → scale Garage up → re-upload the objects (S3, HTTP 200) → verify everything.
+- **The limits** — no zero-downtime restore, no replication/HA/SLO, no filesystem-snapshot strategy, no secrets in backups, no Garage HA/production topology. The demo cluster ships no PostgreSQL — the PostgreSQL part is documented as the strategy for the real deployment shape and is honestly labeled as not live-verified in this drill.
+- **The data-directory marker** is the one non-obvious step: a fresh data dir fails the node boot with `Could not find expected marker file garage-marker in data directory`. Restore the marker file with the exact hex UUID from the restored `data_layout` (`echo -n <hex> > /mnt/data/garage-marker`, chmod 666, chown 999:999) **before** bringing Garage up.
+
+**Docs** — `docs/runbooks/README.md` (new entry + trailer), `infra/helm/garage/README.md` (the stale "no HA, no replication, no backup" claim replaced with the runbook reference), `docs/architecture/object-storage.md` (S15-24 row landed + runbook link). No code, no chart, no script, no gates — the only changed files are markdown.
+
+### Why
+
+S15-24 (P0): "определить и проверить backup/restore Garage data. Действия: описать backup strategy для persistent object data, Garage configuration/layout metadata и связанных PostgreSQL document/object references; определить согласованный порядок/окно backup, retention и хранение backup вне исходного PVC; создать restore runbook; восстановить тестовый bucket и проверить checksum нескольких оригиналов/checkpoints; явно отметить ограничения local single-node demo."
+
+The demo cluster wires Garage + the S15-23 runtime credential wiring, but had no backup/restore procedure — the chart's own README even said "no HA, no replication, no backup". The PVC alone cannot be the recovery source: losing it takes the metadata db, the layout, the node key **and** all object bytes. S15-24 closes that with an operator-driven runbook (not a code change) — the failure mode this covers is exactly the drill: delete both PVCs, restore from the backup set, verify.
+
+### Verification (all run live in this session)
+
+**Live cluster drill** (kind cluster `agentflow-local`, namespace `agentflow-local`, kind node `agentflow-local-control-plane`)
+
+- **Backup** — `garage meta snapshot` (06:01:29 before the test objects, then a second one at 06:10:08 after) + the layout/key files copied out of the meta PVC via an ephemeral busybox helper pod (`db.sqlite` sha256 `a6b7b3256da50a3daf4376168fd2662b2e26e738395925ccead0df833029e946`, verified byte-identical at restore time), object-level export of three synthetic objects under `documents/test/…` (7680 / 14560 / 5550 bytes, 27.8 kB total, sha256 recorded).
+- **Loss** — `helm uninstall agentflow-garage` + both PVCs deleted (`meta-…-0`, `data-…-0`); the PVs were garbage-collected by the local-path provisioner (verified: PVCs → PVs gone, the app pods unaffected).
+- **Restore** — fresh PVCs re-created; metadata copied into the restored meta PVC (byte-identical, sha256 verified); StatefulSet scaled 0 → 1. **The pod came up `Error` first** — the fresh data PVC had no `garage-marker` (a fresh data dir fails the node boot — `Could not find expected marker file garage-marker in data directory`). The marker was re-created from the restored `data_layout` marker (`a22cf4a870f7ab75274726745ad06b3f84479a02202acf78f3cdc3a139a0cebe`, 64 bytes) — chmod 666, chown 999:999 — and the pod then reached `1/1` with 0 restarts.
+- **After restore** — `garage status`: the same node ID `f7cbf4ae6405d741`, 1006.9 GiB capacity, 90.2% available, same RPC secret; `garage bucket list`: both `agentflow` and `agentflow-backup-test`; `garage key list`: the bootstrap and runtime keys; `garage bucket info agentflow-backup-test`: exactly 3 objects, 27.8 kB, website access off.
+- **Objects** — all three re-uploaded (HTTP 200) and re-downloaded (HTTP 200), sha256 byte-identical to the pre-loss originals (`6b50b47c…`, `c0147d05…`, `8c9f15c5…`), the bucket settles to exactly 3 objects under the original keys (`documents/test/…`). **Honest note:** the drill first uploaded the bare keys (`first-object.txt` etc.) — a mistake — then deleted them (HTTP 204) and re-uploaded under the original keys; the final state matches the pre-loss layout exactly.
+- **App** — `/actuator/health` **UP** (bare aggregate in the same shape as S15-23); `/actuator/health/readiness` and `/actuator/health/cache` both 200; `/actuator/health/storage` correctly 404s (no storage group pinned by the kubernetes profile — S15-23's recorded honest limit, unchanged). All pods Running.
+- **Scratch cleanup** — the credential-bearing scratch directory was deleted at the end of the drill; no credentials, objects or keys were left in the repo tree.
+
+### Honest limits (not done, deliberately)
+
+- **PostgreSQL references are not live-drilled in this session.** The demo cluster ships no PostgreSQL pod — the namespace carries the three app deployments, Keycloak, Redis and Garage only — and the `documents` / checkpoint rows cannot be verified end-to-end. The PostgreSQL part of the strategy (dump → restore → references resolve) is documented in the runbook as the strategy for the real deployment shape; when a PostgreSQL workload is added to the demo cluster (or the operator runs this against the compose stack), that step is exercised the same way and the references-resolution check is binding.
+- **No zero-downtime restore.** The app is out of the data path during the drill — the runbook is a demo runbook, not a production migration story.
+- **No atomic snapshot.** The metadata snapshot and the object export are not atomic with each other; the set is consistent up to the object version each upload observed at export time. The drill tightens the window by snapshot-then-export within one pass, but does not quiesce writes.
+- **No HA / production topology.** The demo is the local single-node profile by design (S15-22); it carries no replication, no failover, no SLO. A real deployment needs multi-node Garage with explicit layout management (and, for a corrupted-metadata recovery, the documented `garage repair -a --yes tables` path).
+- **No backup scheduler.** The runbook is operator-driven; no cron/CI step runs the backup automatically. The retention recommendation (current + the two most recent daily sets) is a recommendation, not a mechanism.
+- **The test bucket is a synthetic drill artifact.** `agentflow-backup-test` was created during the drill and is left in place (the operator's choice — it is deliberately left so the restored state is visible); it is not wired into any app path and is not a product surface.
+- **The first port-forward attempt timed out** (180s foreground). The drill used the documented background port-forward pattern instead; not a code defect, a tool-use note.
+
+**No ADR** — no new module edge, no persistence/schema/contract change; the only changed files are markdown (one new runbook + three updated doc files).
