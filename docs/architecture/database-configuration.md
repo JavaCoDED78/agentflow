@@ -134,6 +134,22 @@ calculation, and the `application-kubernetes.yml` pool block is the knob.
 
 ---
 
+## The single transaction manager
+
+The pool above is wrapped by exactly **one** `PlatformTransactionManager` — a
+`DataSourceTransactionManager` — created in `DatabaseConfiguration` and shared
+by every module. It is declared explicitly next to the pool it wraps rather
+than left to Boot's auto-configuration, so the selection is pinned in code and
+visible in the diff; the auto-configuration stands aside when this bean exists.
+It is conditional on the same `agentflow.database.enabled=true` guard as the
+pool, so an application booting without a database has no transaction manager at
+all. The full transaction-boundary contract — where `@Transactional` is
+declared, what commits atomically with what, read-only queries, and what never
+happens inside a transaction — lives in [`database-transactions.md`](./database-transactions.md)
+(`S03-20`).
+
+---
+
 ## Fail-fast and no fallback
 
 There is **no silent fallback** to a local, embedded or otherwise-defaulted

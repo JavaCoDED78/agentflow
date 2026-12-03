@@ -77,7 +77,9 @@ docs/
 │   │   └── outbox-polling-benchmark.md ← poll delay & poll load: poll-vs-CDC justification gate (S06-15)
 │   ├── events/README.md               ← event catalogue & delivery guarantees (S06-16)
 │   ├── database-migrations.md         ← migration rules: forward-only, expand/contract, forward-fix (S03-02)
-│   └── database-conventions.md        ← tables, columns, indexes, versioning conventions (S03-06)
+│   ├── database-conventions.md        ← tables, columns, indexes, versioning conventions (S03-06)
+│   ├── database-configuration.md      ← typed DataSource contract: binding, password rule, pool budget (S03-18)
+│   └── database-transactions.md       ← transaction boundaries & single transaction manager: boundaries, atomicity, race protection, idempotency rules (S03-20)
 ├── security/                          permissions/permissions.md ← S04-04 catalogue; tenant-claim.md ← S04-05 tenant claim contract; response-policy.md ← S04-09 403/404 masking policy; authentication-authorization.md ← S04-15 authn/authz; secrets.md ← S09-03 secrets policy; audit-contract.md ← S12-07 audit action catalogue; agent-actions.md ← S11-15 agent execution security guide
 ├── threat-model/
 │   ├── README.md                      ← scaffold (S01-03); index to the model below

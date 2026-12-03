@@ -76,20 +76,22 @@ public class WorkflowDefinitionService {
           "workflow definitions are unavailable: no database connection is configured");
     }
     WorkflowDefinition definition = WorkflowDefinition.draft(tenantId, name, description, actor);
+    WorkflowDefinition inserted;
     try {
-      WorkflowDefinition inserted = repository.insert(definition);
-      auditService.record(
-          tenantId,
-          actor,
-          AuditAction.CREATE,
-          AuditResourceType.WORKFLOW_DEFINITION,
-          inserted.id());
-      return inserted;
+      inserted = repository.insert(definition);
     } catch (DataIntegrityViolationException e) {
+      // The unique (tenant_id, name) constraint is the one write-side failure this maps to a
+      // 409 — nothing else about a failed audit write is a "name conflict".
       throw new ResponseStatusException(
           HttpStatus.CONFLICT,
           "a workflow definition named '" + name + "' already exists for this tenant");
     }
+    // The audit record writes in the same transaction as the definition (invariant 3): a failed
+    // audit write propagates unchanged and rolls the definition back with it — the definition is
+    // never created without its audit trail.
+    auditService.record(
+        tenantId, actor, AuditAction.CREATE, AuditResourceType.WORKFLOW_DEFINITION, inserted.id());
+    return inserted;
   }
 
   /**
@@ -108,6 +110,7 @@ public class WorkflowDefinitionService {
    *     page < 0} or {@code requestedSize < 1} (a malformed pagination request, not a silent empty
    *     page)
    */
+  @Transactional(readOnly = true)
   public WorkflowDefinitionPageDto listDefinitions(UUID tenantId, int page, int requestedSize) {
     requireRepository();
     if (page < 0 || requestedSize < 1) {
@@ -141,6 +144,7 @@ public class WorkflowDefinitionService {
    * @throws ResponseStatusException {@code 503} if no database is configured, {@code 404} if no
    *     definition matches {@code (tenant_id, workflowId)}
    */
+  @Transactional(readOnly = true)
   public WorkflowDefinition getDefinition(UUID tenantId, UUID workflowId) {
     requireRepository();
     return repository

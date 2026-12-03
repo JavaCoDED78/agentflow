@@ -52,6 +52,7 @@ documentation entry point. The **project** entry point is the root
 | **Database configuration** | The typed PostgreSQL DataSource contract — `agentflow.database.*` binding, the password rule (never a typed field), Hikari pool defaults, the connection budget (pool max × replicas + reserve) and the Compose / Testcontainers / Kubernetes distinction (`S03-18`) | [`database-configuration.md`](./database-configuration.md) |
 | **Database migrations** | Migration rules and the single process: forward-only, expand/contract, forward-fix, adding a migration | [`database-migrations.md`](./database-migrations.md) |
 | **Database conventions** | Tables, columns, `timestamptz`, unified audit timestamps, constraint/index naming and optimistic versioning | [`database-conventions.md`](./database-conventions.md) |
+| **Database transactions** | One `DataSourceTransactionManager` over the pool, `@Transactional` boundaries at the application-service layer, read-only query transactions, what commits atomically with what, no transaction spanning an external call, optimistic-lock/unique-constraint race protection, idempotency-retry rules and the outbox boundary contract (`S03-20`) | [`database-transactions.md`](./database-transactions.md) |
 | **Dependency management** | Version catalog, BOM policy, dependency locking, `check` gate | [`dependency-management.md`](./dependency-management.md) |
 | **Dependency insight** | Resolved dependency graph (S01-08, reference artifact) | [`dependency-insight.txt`](./dependency-insight.txt) |
 | **Domain glossary** | Canonical names, one concept — one name, concept → owner (§13) | [`../domain-glossary.md`](../domain-glossary.md) |
@@ -124,6 +125,12 @@ where possible (`S02-08` rejects any edge outside the module-map table;
   and Kafka; state and the outbox record write in one transaction ([`ADR-003`](../adr/ADR-003-at-least-once-idempotency.md)).
 - **Transactional outbox** between PostgreSQL and Kafka, polling publisher,
   idempotent publish by `event_id` ([`ADR-004`](../adr/ADR-004-transactional-outbox.md)).
+- **One transaction manager; boundaries at the service layer** — one
+  `DataSourceTransactionManager` over the pool, `@Transactional` on the
+  application use case (never the repository), `readOnly = true` for query
+  methods, related state (definition + audit row / run + outbox row) committing
+  or rolling back together, no DB transaction spanning an LLM/HTTP/Kafka/file
+  call ([`database-transactions.md`](./database-transactions.md)).
 - **Versioned workflow DSL with no arbitrary code** — a versioned, typed JSON graph of
   allowed steps (`RETRIEVE_CONTEXT`, `LLM_PLAN`, `TOOL_CALL`, `HUMAN_APPROVAL`,
   `LLM_EVALUATE`, `FINALIZE`); an invalid or unsafe graph is rejected before it is

@@ -378,4 +378,39 @@ class WorkflowVersionServiceTest {
     assertThat(WorkflowVersionService.checksum("abc"))
         .isNotEqualTo(WorkflowVersionService.checksum("abd"));
   }
+
+  @Test
+  void query_methods_are_read_only_and_mutations_are_not() throws Exception {
+    org.springframework.transaction.annotation.Transactional getAnno =
+        WorkflowVersionService.class
+            .getMethod("getVersion", UUID.class, UUID.class)
+            .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+    org.springframework.transaction.annotation.Transactional activeAnno =
+        WorkflowVersionService.class
+            .getMethod("getActiveVersion", UUID.class, UUID.class)
+            .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+    org.springframework.transaction.annotation.Transactional graphAnno =
+        WorkflowVersionService.class
+            .getMethod("loadGraph", UUID.class, UUID.class)
+            .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+    org.springframework.transaction.annotation.Transactional createAnno =
+        WorkflowVersionService.class
+            .getMethod("createVersion", UUID.class, UUID.class, String.class, String.class)
+            .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+    org.springframework.transaction.annotation.Transactional activateAnno =
+        WorkflowVersionService.class
+            .getMethod("activateVersion", UUID.class, UUID.class, UUID.class, String.class)
+            .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+
+    assertThat(getAnno).as("getVersion runs in a read-only transaction").isNotNull();
+    assertThat(getAnno.readOnly()).isTrue();
+    assertThat(activeAnno).as("getActiveVersion is read-only").isNotNull();
+    assertThat(activeAnno.readOnly()).isTrue();
+    assertThat(graphAnno).as("loadGraph is read-only").isNotNull();
+    assertThat(graphAnno.readOnly()).isTrue();
+    assertThat(createAnno).as("createVersion is transactional").isNotNull();
+    assertThat(createAnno.readOnly()).as("createVersion is not read-only").isFalse();
+    assertThat(activateAnno).as("activateVersion is transactional").isNotNull();
+    assertThat(activateAnno.readOnly()).as("activateVersion is not read-only").isFalse();
+  }
 }

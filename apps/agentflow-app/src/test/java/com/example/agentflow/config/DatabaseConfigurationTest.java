@@ -238,6 +238,69 @@ class DatabaseConfigurationTest {
     }
   }
 
+  // --- the explicit transaction manager (S03-20) ─────────────────────────
+
+  @Test
+  void enabled_context_exposes_one_transaction_manager_over_the_shared_pool() {
+    runner(
+            "agentflow.database.enabled=true",
+            "agentflow.database.host=db.test",
+            "agentflow.database.name=agentflow",
+            "agentflow.database.username=test-user",
+            "spring.datasource.password=" + CANARY_PASSWORD)
+        .run(
+            context -> {
+              String[] names =
+                  context.getBeanNamesForType(
+                      org.springframework.transaction.PlatformTransactionManager.class);
+              assertThat(names)
+                  .as("exactly one explicit transaction manager bean")
+                  .containsExactly("transactionManager");
+              javax.sql.DataSource dataSource = context.getBean(javax.sql.DataSource.class);
+              org.springframework.transaction.PlatformTransactionManager manager =
+                  context.getBean(org.springframework.transaction.PlatformTransactionManager.class);
+              assertThat(manager)
+                  .isInstanceOf(
+                      org.springframework.jdbc.datasource.DataSourceTransactionManager.class);
+              assertThat(
+                      ((org.springframework.jdbc.datasource.DataSourceTransactionManager) manager)
+                          .getDataSource())
+                  .as("the manager wraps the same shared pool")
+                  .isSameAs(dataSource);
+            });
+  }
+
+  @Test
+  void disabled_by_default_starts_with_no_transaction_manager_bean() {
+    runner()
+        .run(
+            context -> {
+              assertThat(context.getStartupFailure()).isNull();
+              assertThat(
+                      context.getBeanNamesForType(
+                          org.springframework.transaction.PlatformTransactionManager.class))
+                  .isEmpty();
+            });
+  }
+
+  @Test
+  void the_explicit_manager_is_a_data_source_transaction_manager_over_the_pool() {
+    DatabaseConfiguration config = new DatabaseConfiguration();
+    javax.sql.DataSource pool = config.dataSource(validProperties(), envWithPassword());
+    try {
+      org.springframework.transaction.PlatformTransactionManager manager =
+          config.transactionManager(pool);
+      assertThat(manager)
+          .isInstanceOf(org.springframework.jdbc.datasource.DataSourceTransactionManager.class);
+      assertThat(
+              ((org.springframework.jdbc.datasource.DataSourceTransactionManager) manager)
+                  .getDataSource())
+          .isSameAs(pool);
+    } finally {
+      ((HikariDataSource) pool).close();
+    }
+  }
+
   // --- helpers ────────────────────────────────────────────────────────────────
 
   /**

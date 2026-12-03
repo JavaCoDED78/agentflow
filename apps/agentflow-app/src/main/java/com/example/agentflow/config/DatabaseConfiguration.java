@@ -9,6 +9,8 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * PostgreSQL DataSource + connection pool wiring (S03-18).
@@ -35,6 +37,12 @@ import org.springframework.core.env.Environment;
  *
  * <p>Cross-field rules: {@code pool.min-idle} must not exceed {@code pool.max-size}, and the max
  * lifetime must exceed the validation timeout. Both fail startup with a clear message.
+ *
+ * <p>The sole creator of the {@link PlatformTransactionManager} bean when {@code
+ * agentflow.database.enabled=true} (S03-20): one {@link DataSourceTransactionManager} over the pool
+ * above, shared by every module. It is declared explicitly next to the pool it wraps rather than
+ * left to Boot's auto-configuration, so the transaction manager is pinned in code and visible in
+ * the diff.
  */
 @Configuration
 @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
@@ -138,6 +146,26 @@ public class DatabaseConfiguration {
         connectTimeoutSeconds);
 
     return poolConnection;
+  }
+
+  /**
+   * The single platform transaction manager for the application's persistence approach (S03-20,
+   * ADR-009): one {@link DataSourceTransactionManager} over the pool above, shared by every module
+   * so a business change and its audit record / outbox row commit together and roll back together
+   * (invariant 3). Declared here, next to the pool it wraps, rather than left to Boot's
+   * auto-configuration — the selection is pinned in code and visible in the diff; the auto-config
+   * stands aside when this bean exists. No second manager, no {@code REQUIRES_NEW}/{@code NESTED} —
+   * a nested transaction is only ever introduced with an explicit ADR.
+   *
+   * <p>The bean is only registered when {@code agentflow.database.enabled=true} (see the class
+   * guard), so an application booting without a database has no transaction manager at all.
+   *
+   * @param dataSource the shared pool created by {@link #dataSource}
+   * @return the single {@link PlatformTransactionManager} for the application
+   */
+  @Bean
+  public PlatformTransactionManager transactionManager(DataSource dataSource) {
+    return new DataSourceTransactionManager(dataSource);
   }
 
   private static String trimToNull(String value) {
