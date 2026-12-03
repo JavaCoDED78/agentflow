@@ -165,7 +165,26 @@ public class StorageClientConfiguration {
     return value;
   }
 
-  private static S3Client buildClient(
+  /**
+   * Build one bounded client from the validated {@link Storage} settings, the endpoint and the
+   * credentials (S07-06A, S15-25).
+   *
+   * <p>Public so the operational entry points (the storage smoke runner, S15-25) construct exactly
+   * the same bounded clients the app wires — the same endpoint, region, path-style, timeouts,
+   * checksum mode and retry budget — with no second, drifting copy of the builder. The retry budget
+   * is the same shape as the bean wiring: the shared client gets {@code maxRetryAttempts + 1}
+   * attempts, the single-attempt streaming-put client gets {@code 1}.
+   *
+   * @param storage the validated {@code agentflow.storage.*} typed config (region, path-style,
+   *     timeouts)
+   * @param endpoint the endpoint to override (never null/blank — the caller enforces it)
+   * @param accessKey the runtime access key (never logged)
+   * @param secretKey the runtime secret key (never logged)
+   * @param maxAttempts the maximum number of total attempts (1 = a fully disabled retry policy, one
+   *     attempt per operation)
+   * @return the bounded client
+   */
+  public static S3Client buildClient(
       Storage storage, String endpoint, String accessKey, String secretKey, int maxAttempts) {
     return S3Client.builder()
         .endpointOverride(URI.create(endpoint))

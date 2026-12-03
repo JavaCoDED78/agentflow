@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-25 — Garage NetworkPolicy + storage smoke test (P0)](#s15-25--garage-networkpolicy--storage-smoke-test-p0)
 - [S15-24 — Garage backup/restore: strategy, restore runbook, checksum-verified live drill (P0)](#s15-24--garage-backuprestore-strategy-restore-runbook-checksum-verified-live-drill-p0)
 - [S15-23 — Garage bucket and runtime credentials in Kubernetes (P0)](#s15-23--garage-bucket-and-runtime-credentials-in-kubernetes-p0)
 - [S15-22 — Garage in the demo cluster (P0)](#s15-22--garage-in-the-demo-cluster-p0)
@@ -1361,3 +1362,49 @@ The demo cluster wires Garage + the S15-23 runtime credential wiring, but had no
 - **The first port-forward attempt timed out** (180s foreground). The drill used the documented background port-forward pattern instead; not a code defect, a tool-use note.
 
 **No ADR** — no new module edge, no persistence/schema/contract change; the only changed files are markdown (one new runbook + three updated doc files).
+
+## S15-25 — Garage NetworkPolicy + storage smoke test (P0)
+
+### What changed
+
+**StorageSmokeRunner** — a new one-shot operational entry point (`com.example.agentflow.tooling`): it drives the exact same bounded clients and the exact same `GarageS3Adapter` the app uses — the same endpoint/region/path-style/timeouts/checksum mode/retry budget — against the in-cluster Garage. The bounded-client construction is shared via the now-public static `StorageClientConfiguration.buildClient(...)` (was `private static` — no behavior change, same body, same defaults); the smoke constructs the exact same clients the app wires, with no drifting duplicate builder. The contract is small and fixed: `verify` (default — a fresh timestamped key; put the fixed letter-only payload with declared length + checksum, `head` size+checksum match, `get` bytes+checksum match, `delete` DELETED, `head` again absent, bounded cleanup on failure), `put <key>` (put under an explicit key and keep it — the restart-persistence probe), `get <key>` (read + verify), `delete <key>` (idempotent). It never boots the application, never prints payloads, keys or credentials — only bounded step/key/checksum lines — and exits 0/1/2 honestly.
+
+**smoke-storage-k8s.sh** — a new fail-closed in-cluster gate (`scripts/smoke-storage-k8s.sh`, exit 0 pass / 1 fail / 2 usage/environment):
+
+1. **CRUD smoke per role** — `verify` per enabled storage role (api / workflow-worker / ingestion-worker) via `kubectl exec` + the runner.
+2. **Garage pod-restart persistence probe** — `put smoke/persist-<stamp>.txt` → delete the Garage pod (same PVC + PV) → bounded retry of the `get` (the pod reaches Running before Garage serves) → bytes + sha256 verified → cleanup `delete`.
+3. **Provider outage drill** — scale Garage to 0 → wait until the bare `/actuator/health` actually reports `status: DOWN` (not merely until the endpoint answers — a stale UP can answer) → cache group stays UP (the DOWN is storage, not cache) → liveness stays 200 (no restart loop) → api pod restartCount unchanged → scale back to 1 → wait until the bare health reports UP again → storage CRUD re-passes. An EXIT trap scales Garage back to 1 and kills any live port-forward even on failure, so a mid-drill failure can never leave the cluster with Garage at 0.
+4. **In-cluster egress probe** — one busybox pod in the same namespace (arbitrary pod, no role labels): the admin/meta port 3903 must be refused (by construction the Garage Service exposes only the S3 port 3900 — nothing else is routable at the Service level); the S3 port 3900 from the arbitrary pod is **reported, never asserted green** (the local kindnet CNI cannot enforce the NetworkPolicy at the packet level — the S15-22 gate-checked policy remains the contract for policy-enforcing clusters); and the Garage Service must stay `ClusterIP` with no Ingress (external access is impossible by construction) — both genuinely provable. The authorized roles' reachability of 3900 is proven by the per-role CRUD smoke (the app cannot work without it).
+5. **Credential redaction** — the access/secret keys never appear in the captured smoke output (server-side env read, never printed).
+
+The NetworkPolicy itself is unchanged and already landed with S15-22 (`check-helm-garage.sh` renders + gates it — deny-all ingress, ingress-only from the three storage roles); S15-25 extends the S15-22 gate with the runtime proof.
+
+**Docs** — `scripts/README.md` (new smoke-storage-k8s.sh section), `CHANGELOG.md`, this entry.
+
+### Why
+
+S15-25 (P0): "разрешить S3 traffic только от API/ingestion/workflow workloads, которым нужен storage; закрыть доступ снаружи кластера и к admin endpoint; добавить smoke job для put/get/head/delete тестового объекта через тот же `GarageS3Adapter`, который использует приложение; проверить поведение при временной недоступности Garage и после restart."
+
+S15-22 gated the NetworkPolicy and the chart shape, but nothing in the cluster proved the storage path actually works end to end — not per role, not after a restart, not during an outage. Until S15-25, the storage story was "wired" on paper. This task closes the loop with the same production code path (the same adapter, the same clients) driven from inside the deployments.
+
+### Verification (all run live in this session)
+
+**Live smoke — `bash scripts/smoke-storage-k8s.sh`** (kind cluster `agentflow-local`, namespace `agentflow-local`, kind node `agentflow-local-control-plane`, image `agentflow:local` built locally from the fixed source) — **PASSED — 17 PASS / 0 FAIL / 1 NOTE** (the one NOTE is the honest NetworkPolicy-enforcement limitation — the local kindnet CNI cannot enforce the policy; the probe reports it, never asserts it green), including the destructive steps:
+
+- **Per-role CRUD** — `role 'api'`, `role 'workflow-worker'`, `role 'ingestion-worker'` — full put → head → get → delete pass (3 PASS). **Note:** after the egress-probe correction the final run re-verified the same three roles, plus the corrected egress probe.
+- **Persistence** — object put under `smoke/persist-2026-12-03-081108.txt` → Garage pod deleted → rescheduled to Running → **object survived the restart** (bytes + sha256 verified on a bounded retry loop — the pod reaches Running before Garage is serving) → cleanup delete (ALREADY_ABSENT on retry, honestly reported).
+- **Outage** — scaled Garage to 0 → bare `/actuator/health` reports `status: DOWN` within ~10–30 s → **cache group stays UP** (the DOWN is storage, not cache) → **liveness stays 200** (no restart loop) → api pod restartCount unchanged (0 → 0) → scaled back to 1 → bare health back **UP** → storage CRUD re-passes (5 PASS).
+- **Egress** — a busybox pod in the same namespace: **3903 refused** (the Garage Service exposes only port 3900 — fail-closed by construction, PASS); **3900 reachable from the arbitrary pod** → NOTE (expected on kindnet — NetworkPolicy is not enforced at the packet level; the S15-22 gate-checked policy is the contract for policy-enforcing clusters); **no external exposure** — the Garage Service is ClusterIP with no Ingress (PASS). The authorized roles' reachability is proven by the per-role CRUD smoke (PASS ×3).
+- **Redaction** — the captured smoke output contains neither the access nor the secret key (1 PASS).
+
+**Image rebuild + redeploy** — `docker build -t agentflow:local -f infra/docker/Dockerfile .` — BUILD SUCCESSFUL (cache-hit: the final runner's javadoc-only change does not alter the class bytes — the verified image contains the runner built from the fixed source; the container contains the corrected `SMOKE-FAIL` usage check, proven by the passing verify-mode runs). The three storage roles were re-rolled (`rollout status` passed for the api role); the smoke above ran against this exact image.
+
+**Gate** — `./gradlew :apps:agentflow-app:check --rerun-tasks` — BUILD SUCCESSFUL (2128 tests, 0 failures, 0 errors, 0 skipped — compile + unit + architecture boundary + formatting + OpenAPI gate).
+
+### Honest limits (not done, deliberately)
+
+- **NetworkPolicy packet-level enforcement is not proven locally.** The local kind cluster (`kindnet` CNI) does not enforce NetworkPolicy (the documented honest limitation in `docs/deployment/configuration.md`). The egress probe therefore proves the Service-level boundary — the meta port refuses and the S3 port is the only routable port — plus the no-external-exposure contract (ClusterIP, no Ingress), which is the strongest evidence available here; it explicitly reports the arbitrary-pod reach of the S3 port as a NOTE, never as a PASS. The NetworkPolicy remains the correct contract for policy-enforcing clusters (gate-checked by `scripts/check-helm-garage.sh`). A policy-enforcing CNI is the upgrade path.
+- **The storage health is the bare aggregate, not a pinned group.** The kubernetes profile does not pin a `storage` health group (the `/actuator/health/storage` path 404s — S15-23's recorded honest limit); the smoke asserts the aggregate status DOWN/UP plus the cache group UP, which is the real, observable shape.
+- **The per-role CRUD smoke does not prove business payloads flow.** It proves the adapter-to-Garage path per role; document-specific flows (ingestion → payloads, checkpoints) are exercised by their own integration suites, not here.
+- **The demo cluster's storage roles are api/workflow-worker/ingestion-worker only** — the mcp-lab role is intentionally absent (no storage path — ADR-019).
+- **No ADR.** No new module edge, no persistence/schema/contract change, no dependency — the only changed files are the new one-shot runner + one public-static extraction (same body) + the new script + docs.
