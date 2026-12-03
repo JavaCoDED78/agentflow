@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-23 — Garage bucket and runtime credentials in Kubernetes** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-23--garage-bucket-and-runtime-credentials-in-kubernetes-p0)
 - **S15-22 — Garage in the demo cluster** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-22--garage-in-the-demo-cluster-p0)
 - **S15-21 — Keycloak in the demo cluster** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-21--keycloak-in-the-demo-cluster-p0)
 - **S15-20 — Local-cluster Redis chart** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-20--local-cluster-redis-chart-p1)

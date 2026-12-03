@@ -57,7 +57,7 @@ garage:
   # credential from first start — the same contract as Compose. The bucket name is
   # non-secret (values); the bootstrap access key/secret are credentials and live in
   # the pre-created Secret, never here. Runtime-credential provisioning with a
-  # separate, least-privilege key belongs to S15-23; this bootstrap is the demo
+  # separate, least-privilege key landed with S15-23; this bootstrap is the demo
   # contract, never a production path.
   defaultBucket: true
   defaultBucketName: agentflow

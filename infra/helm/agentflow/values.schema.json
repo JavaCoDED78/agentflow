@@ -5,7 +5,7 @@
   "description": "Values for the AgentFlow chart. Checked by helm lint; a typo fails the gate loudly. The chart renders the three role Deployments (api / workflow-worker / ingestion-worker) from one image — with one least-privilege ServiceAccount per role (S15-12), no RBAC, no cluster-admin. The NetworkPolicy block (S15-13) bounds each workload's ingress and egress to the declared destinations. No setting anywhere in this file carries credential material — Secret references are names only.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "probes", "migrations", "ingress", "networkPolicy", "redis", "keycloak"],
+  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "probes", "migrations", "ingress", "networkPolicy", "redis", "keycloak", "storage"],
   "properties": {
     "roles": {
       "type": "object",
@@ -336,6 +336,23 @@
         {
           "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
           "then": { "required": ["issuerUri"] }
+        }
+      ]
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "bucket", "region"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "endpoint": { "type": "string", "minLength": 1, "pattern": "^https?://.+" },
+        "bucket": { "type": "string", "minLength": 1, "maxLength": 63, "pattern": "^[a-z0-9][a-z0-9._-]*$" },
+        "region": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9][a-z0-9-]*$" }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+          "then": { "required": ["endpoint"] }
         }
       ]
     }

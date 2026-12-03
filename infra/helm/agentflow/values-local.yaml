@@ -38,21 +38,31 @@ configMap:
     # never a live message flow. A profile that provisions a broker must set this to "true".
     AGENTFLOW_KAFKA_PRODUCER_ENABLED: "false"
 
-# Per-role secretRefs (S15-09) — the local fixture renders the same one ref into every role.
-# The default `values.yaml` leaves all three roles with no refs; the local overlay is what
-# actually points at the pre-created Secret. Each role sees only the Secrets it names here.
+# Per-role secretRefs (S15-09) — the local fixture renders the shared redis ref into every
+# role plus the S15-23 runtime storage ref into the storage roles (api / workflow-worker /
+# ingestion-worker — exactly the roles that render the storage wiring). The default
+# `values.yaml` leaves all three roles with no refs; the local overlay is what actually
+# points at the pre-created Secrets. Each role sees only the Secrets it names here.
 roles:
   api:
     secretRefs:
       - name: agentflow-local-secrets
         optional: false
+      # The runtime storage credentials (S15-23) — every role that renders the storage
+      # wiring carries the runtime Secret (provisioned by scripts/garage-provision-k8s.sh).
+      - name: agentflow-garage-runtime-secret
+        optional: false
   workflow-worker:
     secretRefs:
       - name: agentflow-local-secrets
         optional: false
+      - name: agentflow-garage-runtime-secret
+        optional: false
   ingestion-worker:
     secretRefs:
       - name: agentflow-local-secrets
+        optional: false
+      - name: agentflow-garage-runtime-secret
         optional: false
 
 # Keycloak (S15-21) — the in-cluster Keycloak chart (infra/helm/keycloak). The issuer
@@ -63,6 +73,20 @@ keycloak:
   enabled: true
   issuerUri: "http://agentflow-keycloak-agentflow-keycloak:8080/realms/agentflow"
   audience: "agentflow-api"
+
+# Object storage (Garage, S3-compatible — S15-23) — the in-cluster Garage chart
+# (infra/helm/garage). The issuer/endpoint is the Garage chart's in-cluster Service
+# (agentflow-garage-agentflow-garage, port 3900); the bucket and region match the Compose
+# contract. Credentials never ride in the ConfigMap — they arrive via the runtime Secret
+# (agentflow-garage-runtime-secret — provisioned by scripts/garage-provision-k8s.sh),
+# referenced by name only per storage role. The runtime key carries read+write only
+# (never owner, never bucket creation) and is DISTINCT from the demo bootstrap Secret
+# (agentflow-garage-secret).
+storage:
+  enabled: true
+  endpoint: "http://agentflow-garage-agentflow-garage:3900"
+  bucket: "agentflow"
+  region: "garage"
 
 # Migrations — the LOCAL demo has no database (the compose stack starts none), so the
 # Job is disabled here. The default chart (values.yaml) renders it enabled: point it at the

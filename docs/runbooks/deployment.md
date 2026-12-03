@@ -43,10 +43,13 @@ never-do list below.
   local-kind pitfall that turns a "successful" `helm upgrade` into a string of
   `ImagePullBackOff` pods.
 - The secrets the release needs (by **name**, never values) exist out of band:
-  `kubectl get secrets -n agentflow-local` — the per-role `secretRef`s and the
-  migration `secretRef` (`FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD`) as the
-  overlay declares them. Never put a credential in a values file, ConfigMap, the
-  repository or CI artifacts.
+  `kubectl get secrets -n agentflow-local` — the per-role `secretRef`s (including the
+  runtime storage Secret `agentflow-garage-runtime-secret` — the least-privilege runtime
+  key, provisioned by `scripts/garage-provision-k8s.sh`) and the migration `secretRef`
+  (`FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD`) as the overlay declares them.
+  Never put a credential in a values file, ConfigMap, the repository or CI artifacts.
+  Storage credential rotation (a new key + re-point the runtime Secret + rollout restart) is
+  documented in [`docs/storage/garage-s3.md`](../storage/garage-s3.md) §3.3.
 - The smoke gate is present and executable: `bash scripts/smoke-k8s.sh --help`.
 
 ## Image update (the normal upgrade path)
