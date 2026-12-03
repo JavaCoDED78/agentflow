@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Expand PostgreSQL persistence integration suite (`S03-21`)** — [detailed](docs/changelog/changed.md#s03-21--expand-postgresql-persistence-integration-suite-s03-21)
 - **Transaction boundaries & single transaction manager (`S03-20`)** — [detailed](docs/changelog/changed.md#s03-20--transaction-boundaries--single-transaction-manager-s03-20)
 - **Tenant-aware repositories for base workflow definitions (`S03-19`)** — [detailed](docs/changelog/changed.md#s03-19--tenant-aware-repositories-for-base-workflow-definitions-s03-19)
 - **PostgreSQL DataSource + typed connection/pool config (`S03-18`)** — [detailed](docs/changelog/changed.md#s03-18--postgresql-datasource--typed-connectionpool-config-s03-18)

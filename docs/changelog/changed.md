@@ -1907,6 +1907,40 @@ consumer on the same network reads it back (`LOG-END-OFFSET=1`,
 
   Verified: `./gradlew :apps:agentflow-app:integrationTest --tests '*TenantRepositoryIT' --tests '*WorkflowDefinitionRepositoryIT' --tests '*WorkflowVersionRepositoryIT'` green (3/3 + 10/10 + 7/7 tests, 0 skipped/failed); a fresh `--rerun-tasks` rerun of the two workflow definition suites green (10/10 + 7/7); `./gradlew check` green (unit + architecture + formatting; the new IT file excluded from the boundary gate per `DoNotIncludeTests`).
 
+## S03-21 — Expand PostgreSQL persistence integration suite (`S03-21`).
+
+
+- **Expand PostgreSQL persistence integration suite (`S03-21`).** The integration tier
+  pinned the same PostgreSQL 18 image Compose uses and covered migrations, repositories,
+  optimistic locking and tenant predicates — but the two persistence contracts the rest of
+  the suite silently leans on (the JSONB round-trip of the workflow graph and the pool's
+  shutdown behavior) were never pinned against the real database, and a failing candidate
+  printed a bare stack trace with no container context. S03-21 closes that gap with two new
+  Testcontainers classes and one failure-diagnostics helper. New:
+  — `apps/agentflow-app/src/integrationTest/java/com/example/agentflow/ContainerDiagnostics.java`
+    (test-only) — captures the pgvector container's captured log on failure and rethrows
+    the assertion/exception with the log attached, so a red suite prints the container's
+    reason instead of a bare stack trace;
+  — `JsonbGraphRoundTripIT` (4 tests, `workflowdefinition/persistence`) — the graph's full
+    round-trip through the production codec on real PostgreSQL 18: nested config (objects,
+    arrays, numbers, booleans, unicode text, explicit input-wiring / declared-output wiring)
+    serialized via `WorkflowGraphCodec`, INSERTed via the production `WorkflowVersionRepository`
+    and read back via `get`, re-serializing to a tree identical to the source (compared as a
+    canonical tree — PostgreSQL canonicalizes JSONB — not byte-for-byte text); the stored
+    `graph_json` column really holds the graph (a direct SQL read parses as JSON carrying
+    the same node ids, edges and nested config); the checksum pinned on create is the SHA-256
+    of the serialized bytes;
+  — `PoolShutdownIT` (3 tests, `workflowdefinition/persistence`) — the production-shaped pool
+    (`new HikariDataSource()` with the same shape `DatabaseConfiguration` declares) acquires
+    and releases connections, reports zero active connections after release, and is closed
+    idempotently (a closed pool rejects every subsequent connection with `SQLException`;
+    double-close does not throw).
+  No production code changed — this is the real-database counterpart of the unit suite (same
+  acceptance criterion: PostgreSQL, never H2). Verified: the targeted pair green (4/4 + 3/3);
+  a fresh `--rerun-tasks` run of the full integration tier green (288 tests, 0 skipped,
+  0 failures/errors); `./gradlew :apps:agentflow-app:check` green (unit + architecture +
+  formatting).
+
 ## S03-20 — Transaction boundaries & single transaction manager (`S03-20`).
 
 
