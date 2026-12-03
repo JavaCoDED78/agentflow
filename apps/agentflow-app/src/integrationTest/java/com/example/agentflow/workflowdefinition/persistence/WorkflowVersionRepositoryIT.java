@@ -9,8 +9,10 @@ import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.testcontainers.junit.jupiter.Container;
@@ -128,6 +130,23 @@ class WorkflowVersionRepositoryIT {
         repo.create(foreignTenant, definition, 1, graphJson, checksum, "alice");
 
     assertThat(created).isEmpty();
+  }
+
+  @Test
+  void duplicate_version_number_violates_the_workflow_version_unique_constraint() {
+    UUID tenant = UUID.randomUUID();
+    UUID definition = UUID.randomUUID();
+    seedDefinition(tenant, definition);
+    WorkflowVersionRepository repo = new WorkflowVersionRepository(jdbc);
+    String graphJson = "{\"nodes\":[],\"edges\":[]}";
+    String checksum = sha256Hex(graphJson);
+
+    repo.create(tenant, definition, 1, graphJson, checksum, "alice");
+
+    // the database itself rejects a second version with the same (workflow_id, version)
+    Assertions.assertThrows(
+        DataIntegrityViolationException.class,
+        () -> repo.create(tenant, definition, 1, graphJson, checksum, "alice"));
   }
 
   // --- activate ------------------------------------------------------------

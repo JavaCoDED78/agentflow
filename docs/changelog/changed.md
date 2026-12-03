@@ -1877,4 +1877,32 @@ consumer on the same network reads it back (`LOG-END-OFFSET=1`,
   Verified: `./gradlew check` green; the fail-fast contract, the canary log assertion (no credential
   ever reaches the log output) and the typed-contract unit tests in `DatabaseConfigurationTest`.
 
-### Fixed
+## S03-19 — Tenant-aware repositories for base workflow definitions (`S03-19`).
+
+- **Tenant-aware repositories for base workflow definitions (`S03-19`).** The
+  `tenants` / `workflow_definitions` / `workflow_definition_versions` repositories and their mapping
+  were already wired and unit-tested — the `workflowdefinition` layer in particular has a
+  mocked-`JdbcTemplate` suite (`WorkflowDefinitionRepositoryTest`, `WorkflowVersionRepositoryTest`)
+  that proves the SQL is *emitted*
+  with the tenant predicate in the `WHERE` (not a post-filter, invariant 1), with the optimistic-version
+  guard, with the unique/FK guards and with `created_at DESC, id DESC` order — but a mocked template
+  never *runs* the SQL, so the acceptance criterion "constraints enforced by the DB itself"
+  (`S03-19`) was unverified. S03-19 closes that gap with real-database integration suites:
+  `WorkflowDefinitionRepositoryIT` (new — 10 tests) and `WorkflowVersionRepositoryIT` (gained the
+  duplicate-`(workflow_id, version)` constraint test alongside the existing tenant-scoped create,
+  guarded activate and cross-tenant coverage), both on the same real `pgvector/pgvector:0.8.6-pg18`
+  image as Compose and every other `*IT` (no H2 stand-in). Proves what the mocks cannot: the
+  `(tenant_id, name)` unique constraint and the `tenant_id -> tenants(id)` foreign key are enforced
+  by PostgreSQL itself (a duplicate name and a bogus tenant insert are rejected); a cross-tenant id
+  reads empty while the owner's read succeeds; the list returns the `created_at DESC, id DESC` total
+  order regardless of `created_at` ties — via an unsigned 128-bit comparison, not `UUID#compareTo`,
+  which compares the signed 64-bit most-significant half and therefore disagrees with the
+  database's order (the passing test that exposed this used `ba7555f5…` vs `4c7f2964…`); the
+  limit/offset/count page shape is what the database actually returns; `updateMetadata`'s
+  optimistic-version guard and status guard both affect zero rows and surface `ConflictException`,
+  and a cross-tenant `updateMetadata` affects zero rows without touching the owner's row.
+  No production code changed — this is the real-database counterpart of the mocked suites (same
+  acceptance criterion: queries cannot read or change another tenant's record, and the constraints
+  are the database's own).
+
+  Verified: `./gradlew :apps:agentflow-app:integrationTest --tests '*TenantRepositoryIT' --tests '*WorkflowDefinitionRepositoryIT' --tests '*WorkflowVersionRepositoryIT'` green (3/3 + 10/10 + 7/7 tests, 0 skipped/failed); a fresh `--rerun-tasks` rerun of the two workflow definition suites green (10/10 + 7/7); `./gradlew check` green (unit + architecture + formatting; the new IT file excluded from the boundary gate per `DoNotIncludeTests`).

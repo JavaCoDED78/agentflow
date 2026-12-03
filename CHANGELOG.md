@@ -19,7 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **PostgreSQL DataSource + typed connection/pool config (`S03-18`)** — [detailed](docs/changelog/changed.md#s03-18--postgresql-datasource--connection-pool-s03-18)
+- **Tenant-aware repositories for base workflow definitions (`S03-19`)** — [detailed](docs/changelog/changed.md#s03-19--tenant-aware-repositories-for-base-workflow-definitions-s03-19)
+- **PostgreSQL DataSource + typed connection/pool config (`S03-18`)** — [detailed](docs/changelog/changed.md#s03-18--postgresql-datasource--typed-connectionpool-config-s03-18)
 - **S02-22 — PostgreSQL Kubernetes decision (ADR-028)** — [detailed](docs/adr/ADR-028-postgresql-kubernetes.md)
 - **S15-25 — Garage NetworkPolicy + storage smoke test** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-25--garage-networkpolicy--storage-smoke-test-p0)
 - **S15-24 — Garage backup/restore: strategy, restore runbook, checksum-verified live drill** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-24--garage-backuprestore-strategy-restore-runbook-checksum-verified-live-drill-p0)
