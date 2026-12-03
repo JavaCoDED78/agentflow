@@ -1906,3 +1906,41 @@ consumer on the same network reads it back (`LOG-END-OFFSET=1`,
   are the database's own).
 
   Verified: `./gradlew :apps:agentflow-app:integrationTest --tests '*TenantRepositoryIT' --tests '*WorkflowDefinitionRepositoryIT' --tests '*WorkflowVersionRepositoryIT'` green (3/3 + 10/10 + 7/7 tests, 0 skipped/failed); a fresh `--rerun-tasks` rerun of the two workflow definition suites green (10/10 + 7/7); `./gradlew check` green (unit + architecture + formatting; the new IT file excluded from the boundary gate per `DoNotIncludeTests`).
+
+## S03-20 — Transaction boundaries & single transaction manager (`S03-20`).
+
+
+- **Transaction boundaries & single transaction manager (`S03-20`).** The
+  persistence layer's transaction contract was implicit — a generic auto-configured
+  `DataSourceTransactionManager`, no boundary declaration on the query methods, and a world where
+  a failed audit write was indistinguishable from a unique-constraint conflict. S03-20 closes that
+  gap with explicit code, a new architecture document and a real-database proof. New:
+  [`docs/architecture/database-transactions.md`](../../docs/architecture/database-transactions.md) —
+  the boundary contract (one manager, boundaries declared at the application-service layer,
+  `readOnly = true` for query methods, what commits atomically with what, no DB transaction
+  spanning an LLM/HTTP/Kafka/file call, optimistic-lock + unique-constraint race protection, which
+  operations are safe to retry, and the outbox boundary contract compatible with the Sprint 6
+  implementation) — with the architecture index updated (`docs/architecture/README.md`) and the
+  pool doc gaining the transaction-manager section (`database-configuration.md`). The single
+  `DataSourceTransactionManager` (`ADR-009`) is now declared explicitly in `DatabaseConfiguration`
+  next to the pool it wraps (Boot's auto-configuration stands aside when it exists) and pinned by
+  `DatabaseConfigurationTest` (the enabled context exposes exactly one manager over the shared pool,
+  the disabled context exposes none). `WorkflowDefinitionService` / `WorkflowVersionService` now
+  declare `@Transactional(readOnly = true)` on every query method (`listDefinitions`,
+  `getDefinition`, `getVersion`, `getActiveVersion`, `loadGraph`) and keep the write/mutation
+  methods transactional but not read-only. The `createDefinition` catch is narrowed to the
+  unique-constraint violation from the repository insert — an audit-write failure now propagates
+  unchanged (and rolls the insert back — the definition is never created without its audit trail)
+  instead of being misreported as `409`. Tests: `WorkflowDefinitionServiceTest` (+3 — the
+  read-only/transactional boundary pinning, an audit-side failure propagating unchanged instead of
+  a 409, and an audit constraint violation propagating unchanged), `WorkflowVersionServiceTest`
+  (+1 — the read-only/write pinning), `DatabaseConfigurationTest` (+3 — the explicit manager is
+  created over the pool, the enabled context exposes exactly one manager, the disabled context
+  exposes none) and a new `WorkflowDefinitionTransactionIT` (4 tests, real PostgreSQL — the
+  definition + audit row commit together in one `TransactionTemplate`, a failed audit write rolls
+  back both the definition insert and the version insert while the seeded definition survives, and
+  two racing stale writers converge to one success and one conflict). No external collaborator is
+  reached inside a transaction: the workflowdefinition transactional path is pure in-memory
+  work (graph parse/validate/size-bound/checksum, bounded by
+  `agentflow.workflows.max-graph-bytes`). Verified: `./gradlew check` green (unit + architecture +
+  `spotless`); the 7 new unit tests and the 4 new integration tests green.

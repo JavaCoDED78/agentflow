@@ -4,7 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -196,6 +198,71 @@ class WorkflowDefinitionServiceTest {
     WorkflowDefinition result = service.getDefinition(tenant, id);
 
     assertThat(result).isSameAs(def);
+  }
+
+  @Test
+  void query_methods_are_read_only_and_create_is_transactional_but_not_read_only()
+      throws Exception {
+    org.springframework.transaction.annotation.Transactional listAnno =
+        WorkflowDefinitionService.class
+            .getMethod("listDefinitions", UUID.class, int.class, int.class)
+            .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+    org.springframework.transaction.annotation.Transactional getAnno =
+        WorkflowDefinitionService.class
+            .getMethod("getDefinition", UUID.class, UUID.class)
+            .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+    org.springframework.transaction.annotation.Transactional createAnno =
+        WorkflowDefinitionService.class
+            .getMethod("createDefinition", UUID.class, String.class, String.class, String.class)
+            .getAnnotation(org.springframework.transaction.annotation.Transactional.class);
+
+    assertThat(listAnno).as("a query runs in a read-only transaction").isNotNull();
+    assertThat(listAnno.readOnly()).as("listDefinitions is read-only").isTrue();
+    assertThat(getAnno).isNotNull();
+    assertThat(getAnno.readOnly()).as("getDefinition is read-only").isTrue();
+    assertThat(createAnno).isNotNull();
+    assertThat(createAnno.readOnly()).as("createDefinition is not read-only").isFalse();
+  }
+
+  @Test
+  void an_audit_side_failure_propagates_instead_of_being_misreported_as_a_conflict() {
+    WorkflowDefinitionService service = new WorkflowDefinitionService(repository, auditService);
+    UUID tenant = UUID.fromString("00000000-0000-0000-0000-00000000000b");
+    WorkflowDefinition stub = WorkflowDefinition.draft(tenant, "Report", null, "local");
+    when(repository.insert(any(WorkflowDefinition.class))).thenReturn(stub);
+    doThrow(new IllegalStateException("audit events unavailable"))
+        .when(auditService)
+        .record(
+            any(UUID.class),
+            anyString(),
+            any(AuditAction.class),
+            any(AuditResourceType.class),
+            any(UUID.class));
+
+    // The audit failure is NOT the unique-constraint failure it could be misreported as: the
+    // original exception propagates and the transaction rolls the definition back (S03-20).
+    assertThatThrownBy(() -> service.createDefinition(tenant, "local", "Report", null))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  @Test
+  void an_audit_constraint_violation_propagates_instead_of_being_reported_as_conflict() {
+    WorkflowDefinitionService service = new WorkflowDefinitionService(repository, auditService);
+    UUID tenant = UUID.fromString("00000000-0000-0000-0000-00000000000b");
+    WorkflowDefinition stub = WorkflowDefinition.draft(tenant, "Report", null, "local");
+    when(repository.insert(any(WorkflowDefinition.class))).thenReturn(stub);
+    doThrow(new DataIntegrityViolationException("audit_events append-only violated"))
+        .when(auditService)
+        .record(
+            any(UUID.class),
+            anyString(),
+            any(AuditAction.class),
+            any(AuditResourceType.class),
+            any(UUID.class));
+
+    assertThatThrownBy(() -> service.createDefinition(tenant, "local", "Report", null))
+        .isInstanceOf(DataIntegrityViolationException.class)
+        .satisfies(e -> assertThat(e.getMessage()).contains("audit_events append-only violated"));
   }
 
   @Test

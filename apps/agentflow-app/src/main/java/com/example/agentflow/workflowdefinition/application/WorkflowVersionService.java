@@ -214,6 +214,7 @@ public class WorkflowVersionService {
    * @throws org.springframework.web.server.ResponseStatusException {@code 503} if no database,
    *     {@code 404} if the version is not owned by the tenant
    */
+  @Transactional(readOnly = true)
   public WorkflowVersionDto getVersion(UUID tenantId, UUID versionId) {
     requireRepository();
     WorkflowVersion version =
@@ -242,6 +243,7 @@ public class WorkflowVersionService {
    * @throws org.springframework.web.server.ResponseStatusException {@code 503} if no database,
    *     {@code 404} if the workflow has no active version owned by the tenant
    */
+  @Transactional(readOnly = true)
   public WorkflowVersionDto getActiveVersion(UUID tenantId, UUID workflowId) {
     requireRepository();
     WorkflowVersion version =
