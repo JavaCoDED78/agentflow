@@ -12,7 +12,7 @@ This is the **single entry point for operating the observability stack**. It is 
 
 ## 1. The stack at a glance
 
-One Spring Boot artifact boots on the host (`bootRun`); the observability stack is five containers in the `observability` compose profile, all configuration as code, all mounted read-only:
+One Spring Boot artifact boots on the host (`bootRun`); the observability stack is six containers in the `observability` compose profile, all configuration as code, all mounted read-only:
 
 ```text
                 ┌────────────────────┐
@@ -26,7 +26,8 @@ One Spring Boot artifact boots on the host (`bootRun`); the observability stack 
 
    metrics ─────▶  dedicated Prometheus (S13-05) ──▶ Grafana
    (scrape                                          (OTLP push: off)
-   /actuator/prometheus, bearer token)
+   /actuator/prometheus, bearer token,
+   postgres-exporter:9187)
 
    lgtm all-in-one (Grafana + its bundled backends) — retired as a log/trace
    store; still serves the Git-provisioned Grafana and the OTLP-pushed
@@ -59,7 +60,8 @@ The three signals each have **one home** (the `observability` module) and **one 
 ### Metrics (`S13-02`, `S13-05`)
 
 - The app exposes `/actuator/prometheus` behind the default-deny secured chain (S13-02): a scrape must carry a bearer token (issued by the local Keycloak `agentflow-service` m2m client — see the scrape-token section).
-- The dedicated Prometheus (`infra/observability/prometheus/prometheus.yml`, 15 s scrape/evaluation, `environment: local` external label) scrapes the app (`host.docker.internal:8080`, since the app runs on the host) and the collector's own `:8888` metrics. The TSDB persists on the `agentflow-prometheus` volume.
+- The dedicated Prometheus (`infra/observability/prometheus/prometheus.yml`, 15 s scrape/evaluation, `environment: local` external label) scrapes the app (`host.docker.internal:8080`, since the app runs on the host), the collector's own `:8888` metrics and the PostgreSQL server metrics exporter (`postgres-exporter:9187`). The TSDB persists on the `agentflow-prometheus` volume.
+- The PostgreSQL server exporter (`postgres-exporter`, `S13-23`, `postgres_exporter:v0.21.1` on `:9187`) is the repo-owned local-stack sibling of the CloudNativePG built-in metrics endpoint (the Kubernetes path — see [`../architecture/postgresql-kubernetes.md`](../architecture/postgresql-kubernetes.md)): same port, same bounded set, same "Prometheus scrapes an internal target" shape. It is internal-only and never host-published; the disabled collectors (high-cardinality/per-table/per-role series) are enumerated in the compose file and in [`metrics.md`](metrics.md).
 - The collector's own metrics are also scraped (job `otel-collector`, internal network only, no auth): `otelcol_process_uptime`, `otelcol_process_memory_rss`, `otelcol_exporter_queue_size` and friends — bounded component-id labels.
 - Canonical metrics path is the scrape, never OTLP push: `management.otlp.metrics.export.enabled: false` keeps Boot's OTLP-push exporter off (the starter drags it in); the lgtm-bundled metrics pipeline exists but carries no application metrics by default.
 
@@ -107,6 +109,7 @@ The catalogue covers (details in [`metrics.md`](metrics.md)):
 | AI/RAG | `ai` / `usage` / `knowledgebase` / `toolexecution` / `ingestion` | `agentflow.ai.provider.chat.latency.seconds` / `.errors.total{reason}` / `.tokens.*.total`, `agentflow.usage.estimated.cost.usd`, `agentflow.toolexecution.tool.duration.seconds{outcome}`, `agentflow.knowledgebase.retrieval.*`, `agentflow.ingestion.index.failures.total` |
 | Redis | `common` (`rate_limit`) | `agentflow.redis.command.latency.seconds{operation, result}`, `agentflow.redis.command.errors.total{operation}`, `agentflow.redis.rate_limit.decision.total{group, result}`, `agentflow.redis.rate_limit.fallback_open` |
 | Boot-native HTTP/JVM/DB-pool | `config` | `http_server_requests_seconds` (histogram opt-in), `jvm_*`, `process_cpu_usage`, `hikaricp_connections*` |
+| PostgreSQL server | infra (`postgres-exporter`) | `pg_up`, `pg_stat_activity_count{state,datname}`, `pg_stat_database_xact_*`, `pg_database_size_bytes`, `pg_locks_count`, `pg_wal_segments`, `pg_replication_lag_seconds` — **not** in the machine-checked catalogue (same posture as Boot-native meters) |
 
 The scrape-token section below is the one operational command for this family (a placeholder token cannot scrape).
 
@@ -133,8 +136,9 @@ Every dashboard lives in [`infra/observability/grafana/dashboards/`](../../infra
 | `agentflow-api-jvm-db` | AgentFlow / API/JVM/DB (S13-14) | 12 | dedicated Prometheus |
 | `agentflow-workflow-kafka` | AgentFlow / Workflow & Kafka (S13-15) | 15 | dedicated Prometheus (+ Loki/Tempo links) |
 | `agentflow-ai-rag-cost` | AgentFlow / AI/RAG/Cost (S13-16) | 11 | dedicated Prometheus |
+| `agentflow-postgresql` | AgentFlow / PostgreSQL (S13-23) | 12 | dedicated Prometheus |
 
-The dashboards are **provisioned, not built in the UI**: the clean-start test (S13-20) proves all four re-load from a wiped state with `meta.provisioned: true`. Panels render honestly — a local API boot emits no workflow/messaging/AI series, so those panels are empty until the role is running; an empty series is the truth, not a defect. Histogram-opt-in timers (`http.server.requests`, the two workflow timers, the AI/RAG timers) back the `histogram_quantile` panels — Boot's default timer has no bucket series, hence the opt-in.
+The dashboards are **provisioned, not built in the UI**: the clean-start test (S13-20) proves all dashboards re-load from a wiped state with `meta.provisioned: true` — re-run with the S13-23 dashboard and the five S13-23 alert rules present: 5 dashboards, 14 alert rules, all provisioned and evaluating live (`provenance: file`). Panels render honestly — a local API boot emits no workflow/messaging/AI series, so those panels are empty until the role is running; an empty series is the truth, not a defect. Histogram-opt-in timers (`http.server.requests`, the two workflow timers, the AI/RAG timers) back the `histogram_quantile` panels — Boot's default timer has no bucket series, hence the opt-in.
 
 The datasource set in [`infra/observability/grafana/provisioning/datasources/agentflow.yaml`](../../infra/observability/grafana/provisioning/datasources/agentflow.yaml) is the authoritative Grafana wiring: every datasource of the stack, with stable UIDs and `editable: false` — `agentflow-prometheus` (the dedicated store), the lgtm-internal `prometheus` / `loki` / `tempo` / `pyroscope` (the URLs point at the dedicated services since S13-07/08).
 
@@ -153,14 +157,19 @@ The alert rules live in [`infra/observability/grafana/provisioning/alerting/agen
 | `agentflow-provider-failures` | AgentFlow provider failures | warning | 5m | `rate(agentflow_ai_provider_chat_errors_total[5m]) + rate(agentflow_ai_provider_embedding_errors_total[5m]) > 0` | [`provider-failures.md`](../runbooks/provider-failures.md) |
 | `agentflow-ingestion-failures` | AgentFlow ingestion failures | warning | 5m | `rate(agentflow_ingestion_index_failures_total[5m]) > 0` | [`ingestion-failures.md`](../runbooks/ingestion-failures.md) |
 | `agentflow-redis-unavailable` | AgentFlow Redis unavailable | warning | 5m | `rate(agentflow_redis_command_errors_total[5m]) > 0` | [`redis-outage.md`](../runbooks/redis-outage.md) |
+| `agentflow-db-primary-unreachable` | AgentFlow PostgreSQL primary unreachable | critical | 1m | `pg_up < 1` | [`postgresql-monitoring.md`](../runbooks/postgresql-monitoring.md) |
+| `agentflow-db-connection-saturation` | AgentFlow PostgreSQL connections saturating (server side) | warning | 5m | `sum(pg_stat_activity_count{datname="agentflow"}) / sum(pg_settings_max_connections) > 0.8` | [`postgresql-monitoring.md`](../runbooks/postgresql-monitoring.md) |
+| `agentflow-db-database-size` | AgentFlow PostgreSQL database size | warning | 10m | `pg_database_size_bytes{datname="agentflow"} > 1 GiB` | [`postgresql-monitoring.md`](../runbooks/postgresql-monitoring.md) |
+| `agentflow-db-backup-archive-failure` | AgentFlow PostgreSQL WAL archive failure | warning | 5m | `increase(pg_stat_archiver_failed_count[5m]) > 0` | [`postgresql-monitoring.md`](../runbooks/postgresql-monitoring.md) |
+| `agentflow-db-replication-lag` | AgentFlow PostgreSQL replication lag | warning | 5m | `pg_replication_lag_seconds > 60` | [`postgresql-monitoring.md`](../runbooks/postgresql-monitoring.md) |
 
 Every rule carries:
 
 - **Owner:** engineering (on-call) — every runbook header declares it.
 - **Action:** the runbook — each one walks the symptoms, the honest local-dev state, the `curl`/dashboard diagnostics, the causes and the safe mitigations, the recovery criterion and the escalation note; see [`../runbooks/README.md`](../runbooks/README.md) for the index.
-- **noDataState:** `Alerting` for the scrape-target-down rule (a target vanishing from discovery is as alertable as `up == 0`); `OK` for the eight operational rules (silent on missing series — pages only on a real breach). `execErrState: Error` everywhere.
+- **noDataState:** `Alerting` for the scrape-target-down rule and the `agentflow-db-primary-unreachable` rule (a target vanishing from discovery is as alertable as `up == 0` — the same posture, server-side); `OK` for the remaining dozen rules (silent on missing series — pages only on a real breach). `execErrState: Error` everywhere.
 
-**SLO status — honestly.** There are no SLO definitions yet: the alert thresholds in the table above are baseline values (S13-17), not SLOs. The SLO check is recorded (`S14-16` — [`docs/load-tests/s14-16-slo-assessment.md`](../load-tests/s14-16-slo-assessment.md) walks the section 12.3 targets against the measured results: the HTTP acceptance and read-path targets PASS, the worker-kill 60 s target is test-backed, the 20-events/sec commit→publish target and the 100-duplicate target are PASS (test-backed, via the S14-16 follow-up — 20.0 events/sec, p95 = 241–280 ms vs the 2 s budget; 100 copies through the production inbox, one transition + one record)). Formal SLO definitions land with the final benchmark/SLO report (`S16-14`); the runbooks reference the `for` guard as the recovery-criterion anchor until then. The local API boot honestly produces no workflow/messaging/AI series — the operational rules stay `inactive`/`Normal (NoData)` for those, the Redis-unavailable rule stays `inactive`/`Normal (NoData)` while Redis is reachable (the error counter is never registered until a command fails) and the scrape rule honestly fires (the local API boot is not scraped). This is documented, not a defect.
+**SLO status — honestly.** There are no SLO definitions yet: the alert thresholds in the table above are baseline values (S13-17), not SLOs. The SLO check is recorded (`S14-16` — [`docs/load-tests/s14-16-slo-assessment.md`](../load-tests/s14-16-slo-assessment.md) walks the section 12.3 targets against the measured results: the HTTP acceptance and read-path targets PASS, the worker-kill 60 s target is test-backed, the 20-events/sec commit→publish target and the 100-duplicate target are PASS (test-backed, via the S14-16 follow-up — 20.0 events/sec, p95 = 241–280 ms vs the 2 s budget; 100 copies through the production inbox, one transition + one record)). Formal SLO definitions land with the final benchmark/SLO report (`S16-14`); the runbooks reference the `for` guard as the recovery-criterion anchor until then. The local API boot honestly produces no workflow/messaging/AI series — the operational rules stay `inactive`/`Normal (NoData)` for those, the Redis-unavailable rule stays `inactive`/`Normal (NoData)` while Redis is reachable (the error counter is never registered until a command fails), the archive-failure rule stays `inactive` (archiving is disabled locally — the series exists, both counters read 0), the replication-lag rule stays `inactive` (single-node — lag is 0) and the database-size rule stays `inactive` (the local database is < 1 GiB); the primary-unreachable rule is the one that honestly fires when the server is unreachable, and the scrape rule honestly fires (the local API boot is not scraped). This is documented, not a defect.
 
 The `agentflow-scrape-target-down` rule is the one P0-style operational rule wired to the stack's own health: it fires when `up{job=~"agentflow-api|otel-collector"}` is below 1 for more than 1 m. The two `critical` operational rules (API 5xx, DB saturation) are the user-facing health signals.
 
@@ -178,7 +187,7 @@ All retention is versioned in the repo and enforced by the backends — nothing 
 
 The local stack keeps **100% head sampling** (`management.tracing.sampling.probability: 1.0`); Tempo stores everything it receives. The kubernetes profile is the only place the sampling rate is lowered.
 
-**Ports** (host-published, see [`infra/observability/README.md` §Endpoints](../../infra/observability/README.md)): `3000` Grafana, `9090` Prometheus, `3100` Loki, `3200` Tempo, `4317`/`4318` OTLP ingress (gRPC/HTTP), `13133` collector health check. The collector's `:8888` self-metrics and the backends' internal ports are never host-published.
+**Ports** (host-published, see [`infra/observability/README.md` §Endpoints](../../infra/observability/README.md)): `3000` Grafana, `9090` Prometheus, `3100` Loki, `3200` Tempo, `4317`/`4318` OTLP ingress (gRPC/HTTP), `13133` collector health check. The collector's `:8888` self-metrics, the PostgreSQL exporter's `:9187` and the backends' internal ports are never host-published.
 
 ## 10. Stack recovery and operations
 
@@ -212,10 +221,10 @@ The mint script writes the git-ignored scrape token file (`infra/observability/p
 
 When the stack is broken, the order of checks is:
 
-1. **Health** — `docker compose --file infra/compose/docker-compose.yml --profile observability ps` (the five services report healthy; a distroless service fails the check via its config-verify binary, so a broken config edit fails loudly).
+1. **Health** — `docker compose --file infra/compose/docker-compose.yml --profile observability ps` (the six services report healthy; a distroless service fails the check via its config-verify binary, so a broken config edit fails loudly).
 2. **Collector** — `GET localhost:13133/ready` (`health_check` extension) and the collector's own metrics (`http://localhost:9090/api/v1/query?query=otelcol_process_uptime`).
-3. **Scrape** — `http://localhost:9090/api/v1/targets` (both jobs `UP`; `agentflow-api` DOWN while the app is not running is the honest local state), and `http://localhost:9090/api/v1/query?query=up{job="otel-collector"}`.
-4. **Grafana** — `GET /api/datasources` (all five, `readOnly: true`), `GET /api/v1/provisioning/alert-rules` (all nine rules present), `GET /api/dashboards/uid/<uid>` (provisioned).
+3. **Scrape** — `http://localhost:9090/api/v1/targets` (the three jobs `UP`; `agentflow-api` DOWN while the app is not running is the honest local state), and `http://localhost:9090/api/v1/query?query=up{job="otel-collector"}` and `http://localhost:9090/api/v1/query?query=up{job="postgres-exporter"}`.
+4. **Grafana** — `GET /api/datasources` (all five, `readOnly: true`), `GET /api/v1/provisioning/alert-rules` (all fourteen rules present), `GET /api/dashboards/uid/<uid>` (provisioned).
 5. **Backends** — Tempo search `GET localhost:3200/api/search?tags=service.name=agentflow-smoke`; Loki `GET localhost:3100/loki/api/v1/labels` (only `service_name` / `deployment_environment`); Prometheus UI `http://localhost:9090/targets`.
 6. **Clean re-provision** — `bash scripts/observability-clean-start-test.sh` drops the state volumes, brings the stack up and verifies the surfaces from Git (28 checks).
 
@@ -227,7 +236,7 @@ When the stack is broken, the order of checks is:
 
 - `./gradlew :apps:agentflow-app:check` — unit + architecture + formatting + the S13-19 `TelemetryPrivacyTest` (catalogue well-formedness, full metric scan, span scan, log whitelist).
 - `bash scripts/observability-clean-start-test.sh` — the S13-20 clean-start proof: wipe the four state volumes, bring the stack up, verify over the Grafana API that all surfaces re-provision from Git (datasources `readOnly: true`, dashboards `meta.provisioned: true`, alert rules in the provisioning API **and** evaluating live, UI-edit refusal).
-- `bash scripts/smoke-local.sh --profile observability` — all five services healthy, then torn down.
+- `bash scripts/smoke-local.sh --profile observability` — all six services healthy, then torn down.
 - `docker compose --file infra/compose/docker-compose.yml --profile observability config --quiet` — compose validation.
 - The live acceptance recipes for each task are recorded in [`infra/observability/README.md`](../../infra/observability/README.md); the per-task detail is in [`../devlog/sprint-13-observability.md`](../devlog/sprint-13-observability.md).
 

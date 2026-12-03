@@ -90,6 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **S14-04 — Duplicate/reordered event consistency** — [detailed](docs/devlog/sprint-14-resilience.md#s14-04--duplicates-and-reordered-events)
 - **S14-03 — Cross-tenant regression tests** — [detailed](docs/devlog/sprint-14-resilience.md#s14-03--cross-tenant-regression-tests)
 - **S14-01 — Failure matrix** — [detailed](docs/devlog/sprint-14-resilience.md#s14-01--failure-matrix)
+- **S13-23 — PostgreSQL server metrics (postgres-exporter)** — [detailed](docs/devlog/sprint-13-observability.md#s13-23--postgresql-server-metrics-postgres-exporter) — adds the five server-side alert rules (db-primary-unreachable / db-connection-saturation / db-database-size / db-backup-archive-failure / db-replication-lag), removes the first draft's `depends_on: postgres` (broke the observability-only invocation) and records the same CNPG/split rule for the Kubernetes path.
 - **S13-22 — Instrumenting Redis and the rate limiter** — [detailed](docs/devlog/sprint-13-observability.md#s13-22--redis-and-rate-limiter-instrumentation)
 - **S13-21 — Observability handbook** — [detailed](docs/devlog/sprint-13-observability.md#s13-21--observability-handbook)
 - **S13-20 — Clean-start test** — [detailed](docs/devlog/sprint-13-observability.md#s13-20--dashboards-restore-from-empty-state-clean-start-test)

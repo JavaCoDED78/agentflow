@@ -203,9 +203,28 @@ Restore drills run against the `ha-test` overlay, never against the live cluster
 
 ---
 
-## 8. Trace to plan and follow-ups
+## 8. PostgreSQL metrics — the CNPG built-in endpoint vs the repo-owned exporter (`S13-23`)
 
-- **Plan:** `S02-22` (this decision), `S13-xx` (PostgreSQL/CloudNativePG observability),
+Two surfaces carry PostgreSQL server metrics, and they are deliberately kept separate:
+
+| Surface | Where | Source | What it covers |
+|---|---|---|---|
+| **CNPG built-in metrics endpoint** | the `agentflow-rw` Service (pod `:9187`) — the Kubernetes path | the CNPG operator — `status.metrics` / the `customTranslations` `Cluster` spec (`monitoring`) | the bounded CNPG-built-in set: server up, uptime, connection/transaction/lock/deadlock/wal/checkpoint/archiver counters, plus the `pl.*` extension metrics when the `monitoring` plugin is configured. Advanced/custom metrics come from the **CNPG-I monitoring plugin** (≥ 1.27) — see the CNPG monitoring docs for the current plugin API; do not hand-roll it. |
+| **Repo-owned `postgres-exporter`** | the local `observability` compose profile — `postgres-exporter` service on `:9187`, scraped by the dedicated Prometheus (job `postgres-exporter`) | `prometheuscommunity/postgres-exporter:v0.21.1` (pinned by digest) | the same port convention, the same "Prometheus scrapes an internal target" shape, and a deliberately bounded collector set (the high-cardinality/per-table/per-role/`stat_statements` collectors are disabled in the compose file and in `docs/observability/metrics.md`). Not a dependency of the app — a separate service. |
+
+**Split rule (decided in `S13-23`).**
+
+- **Kubernetes** owns the CNPG built-in endpoint: the architecture does not add a second exporter to the app pods. Where the built-in set is too thin, the CNPG-I monitoring plugin is the escalation path — never a hand-rolled sidecar.
+- **Local Compose** owns the repo-owned `postgres-exporter`: the local stack's PostgreSQL is a plain `pgvector/pgvector` container (not a CNPG Cluster), so the CNPG built-in endpoint does not exist here — the repo-owned exporter on the same port and the same network shape is the local sibling. The exporter is internal-only and never host-published.
+- The `agentflow-postgresql` dashboard (`agentflow-postgresql.json`) consumes the local exporter's series (bounded, filtered to `datname="agentflow"`); the CNPG built-in endpoint will back the Kubernetes-side dashboard in the deployment sprint — the same dashboard UID/query shapes, a different target.
+- The five S13-23 alert rules (`agentflow-db-primary-unreachable`, `agentflow-db-connection-saturation`, `agentflow-db-database-size`, `agentflow-db-backup-archive-failure`, `agentflow-db-replication-lag`) are provisioned from Git and fire on the local exporter's series; the app-side `agentflow-db-saturation` rule stays on the HikariCP pool (the request-path signal). The Kubernetes path will own its own alert set in the deployment sprint — the same query shapes, a different target. The exporter deliberately carries no `depends_on: postgres`: it is independent of the server it reads (the observability profile must validate and start on its own), and a dead server shows up honestly as `pg_up = 0` / a down scrape target rather than a stuck startup.
+- Metric labels in both surfaces are bounded (`state`, `mode`, `datname`, no tenant/run/user/document IDs — invariant 9). The exporter is **not** in the machine-checked S13-19 catalogue — same posture as the Boot-native meters and the CNPG built-in endpoint.
+
+---
+
+## 9. Trace to plan and follow-ups
+
+- **Plan:** `S02-22` (this decision), `S13-23` (PostgreSQL server metrics — the split in §8),
   `S15-xx` (deployment tasks: operator install, cluster deploy, migration Job, restore drill).
 - **Follow-ups (not done by `S02-22`):**
   - S15-xx deployment: install the operator, deploy the Cluster (default + `ha-test` overlays),

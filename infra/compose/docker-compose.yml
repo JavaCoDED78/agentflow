@@ -470,6 +470,67 @@ services:
     profiles: ["observability", "full"]
 
   # ---------------------------------------------------------------------------
+  # postgres-exporter (S13-23): the repo-owned PostgreSQL server metrics exporter
+  # (postgres_exporter v0.21.1, pinned by digest). It is the local-stack sibling
+  # of the CloudNativePG metrics endpoint (:9187) — the same port convention,
+  # the same internal scrape target, the same bounded metric set. It reads the
+  # compose PostgreSQL over the internal `agentflow` network and is scraped by
+  # the dedicated Prometheus over the observability network. It is NOT
+  # host-published: metrics never require external access. Only the bounded
+  # set is collected (connections, transactions, locks, database size, WAL /
+  # archive, checkpoints, replication, settings, uptime) — no per-table or
+  # per-query collectors (stat_user_tables, statio_user_tables, stat_statements
+  # etc. are disabled in the command line).
+  # Credentials are the local-development defaults shared with the app; a real
+  # .env overrides them. Nothing lands in Git.
+  # ---------------------------------------------------------------------------
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
+    container_name: agentflow-postgres-exporter
+    restart: unless-stopped
+    # The exporter reads the same local credentials as the app (agentflow user)
+    # — a separate monitoring user would be a production hardening, not a
+    # local-dev requirement; the exporter runs on the internal network only.
+    environment:
+      DATA_SOURCE_USER: ${POSTGRES_USER:-agentflow}
+      DATA_SOURCE_PASS: ${POSTGRES_PASSWORD:-agentflow-dev}
+    command:
+      - --datasource.uri=postgres:5432/postgres?sslmode=disable
+      - --collector.postmaster
+      - --collector.stat_checkpointer
+      # Disabled to keep the metrics set bounded (see docs/observability/metrics.md):
+      - --no-collector.stat_user_tables
+      - --no-collector.statio_user_tables
+      - --no-collector.roles
+      - --no-collector.stat_progress_vacuum
+      - --no-collector.stat_activity_autovacuum
+      - --no-collector.stat_statements
+      - --no-collector.buffercache_summary
+      - --no-collector.database_wraparound
+      - --no-collector.long_running_transactions
+      - --no-collector.process_idle
+      - --no-collector.stat_wal_receiver
+      - --no-collector.xlog_location
+    # Not host-published (internal only); scraped by the dedicated Prometheus.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9187/metrics"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    # No depends_on on `postgres`: the observability profile is self-contained
+    # (it must validate and start on its own — `observability` without `core`
+    # is the clean-start test's invocation), while `postgres` lives in the core
+    # profile. The exporter is independent of the server it reads: when the
+    # server is absent it serves pg_up = 0 — an honest, alert-worthy signal —
+    # and the bounded set it exports degrades to the same series with a dead
+    # pg_up rather than crashing or blocking the stack. Do NOT re-add the
+    # dependency without moving `postgres` into this profile.
+    logging: *shared-logging
+    networks: [observability, agentflow]
+    profiles: ["observability", "full"]
+
+  # ---------------------------------------------------------------------------
   # Prometheus (S13-05): the dedicated, repo-owned metrics store. Configuration
   # as code — infra/observability/prometheus/prometheus.yml is mounted read-only
   # and the TSDB lives on a named volume with a versioned 7-day retention, so a

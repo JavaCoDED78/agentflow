@@ -23,6 +23,14 @@
 #                          otel-collector/collector.yaml). Scraped over the
 #                          internal observability network; unauthenticated, like
 #                          every internal telemetry port of the local stack.
+#   - postgres-exporter  — the repo-owned PostgreSQL server metrics exporter
+#                          (S13-23, postgres_exporter v0.21.1 on :9187). The
+#                          same port convention and the same internal scrape
+#                          target as CloudNativePG's built-in metrics endpoint
+#                          (:9187) — the local-stack sibling of the CNPG path
+#                          (docs/architecture/postgresql-kubernetes.md). Scraped
+#                          over the internal observability network; unauthenticated,
+#                          like every internal telemetry port of the local stack.
 #
 # Label discipline (infra/AGENTS.md, docs/observability/standards.md): only
 # bounded labels; no tenant/run/user/document IDs anywhere. external_labels are
@@ -48,3 +56,12 @@ scrape_configs:
   - job_name: otel-collector
     static_configs:
       - targets: ['otel-collector:8888']
+
+  # The PostgreSQL server metrics (S13-23). Internal-only target — never
+  # host-published, never external access. The same job shape applies to the
+  # CloudNativePG metrics endpoint in the Kubernetes profile (:9187, target
+  # agentflow-rw — see docs/architecture/postgresql-kubernetes.md for the
+  # explicit scrape job there). Prometheus is the only consumer.
+  - job_name: postgres-exporter
+    static_configs:
+      - targets: ['postgres-exporter:9187']

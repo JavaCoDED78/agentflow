@@ -1,0 +1,730 @@
+{
+  "uid": "agentflow-postgresql",
+  "title": "AgentFlow / PostgreSQL (S13-23)",
+  "description": "PostgreSQL server metrics (S13-23) \u2014 the server-side counterpart of the API/JVM/DB pool dashboard (S13-14): reachable/uptime, connections by state and utilization vs the server max, transactions, deadlocks, database size, WAL archive status, checkpoints, longest active transaction, replication lag and locks, over the dedicated Prometheus (uid agentflow-prometheus). The app pool (hikaricp.*) stays on the API/JVM/DB dashboard \u2014 the two surfaces are deliberately separated. Bounded labels only; no identifiers. Provisioned from Git; UI edits are refused.",
+  "tags": [
+    "agentflow",
+    "s13-23"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 41,
+  "version": 1,
+  "editable": false,
+  "refresh": "30s",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "annotations": {
+    "list": []
+  },
+  "templating": {
+    "list": []
+  },
+  "links": [],
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "PostgreSQL server reachable (pg_up)",
+      "description": "The exporter's own view of the server (1 = reachable, 0 = not). The same signal Grafana reads from the CNPG built-in metrics endpoint (:9187) \u2014 the local-stack twin of the Kubernetes path.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "line": {
+              "color": "#4CAF50"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "none",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "pg_up",
+          "instant": false,
+          "range": true,
+          "legendFormat": "reachable"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Server uptime (seconds)",
+      "description": "Seconds since the server started. A restart resets the value \u2014 unplanned restarts show up here.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "none",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "time() - pg_postmaster_start_time_seconds",
+          "instant": false,
+          "range": true,
+          "legendFormat": "uptime"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Connections by state (agentflow DB)",
+      "description": "Backend count by state for the agentflow database (bounded state vocabulary \u2014 no identifiers). System databases are excluded; the app-pool surface stays on the API/JVM/DB dashboard.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "line": {
+              "color": "#2196F3"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "showLegend": true,
+          "placement": "bottom",
+          "calcs": [
+            "last"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "sum by(state)(pg_stat_activity_count{datname=\"agentflow\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{state}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Connection utilization (agentflow DB / server max)",
+      "description": "Agentflow-DB backends over the server's global max_connections (pg_settings_max_connections). 0.8 = the S13-17 pool-saturation baseline; 1.0 = refuse-connection territory.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "line": {
+              "color": "#FF9800"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "none",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "sum(pg_stat_activity_count{datname=\"agentflow\"}) / sum(pg_settings_max_connections)",
+          "instant": false,
+          "range": true,
+          "legendFormat": "used / max"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Transactions per second (commits / rollbacks)",
+      "description": "Commits and rollbacks per second on the agentflow database (per-database counters, bounded).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "line": {
+              "color": "#4CAF50"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "showLegend": true,
+          "placement": "bottom",
+          "calcs": [
+            "last"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A1",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "sum(rate(pg_stat_database_xact_commit{datname=\"agentflow\"}[1m]))",
+          "instant": false,
+          "range": true,
+          "legendFormat": "commits/s"
+        },
+        {
+          "refId": "A2",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "sum(rate(pg_stat_database_xact_rollback{datname=\"agentflow\"}[1m]))",
+          "instant": false,
+          "range": true,
+          "legendFormat": "rollbacks/s"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Deadlocks (total)",
+      "description": "Deadlocks detected on the agentflow database, since the last reset (per-database counter).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "line": {
+              "color": "#F44336"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "none",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "pg_stat_database_deadlocks{datname=\"agentflow\"}",
+          "instant": false,
+          "range": true,
+          "legendFormat": "deadlocks"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Database size (bytes)",
+      "description": "Bytes used by the agentflow database (pg_database_size, per-database gauge). Honestly local-only: disk utilization is a Kubernetes-side surface (see the runbook) \u2014 this is the database-side size.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "none",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "pg_database_size_bytes{datname=\"agentflow\"}",
+          "instant": false,
+          "range": true,
+          "legendFormat": "size"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "WAL archive status (archived / failed)",
+      "description": "WAL archive counters since the last reset (per-server, bounded). 0/0 in the local stack (archiving is disabled) \u2014 the honest local state; it arms with the HA/test profile.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "line": {
+              "color": "#9C27B0"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "showLegend": true,
+          "placement": "bottom",
+          "calcs": [
+            "last"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A1",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "pg_stat_archiver_archived_count",
+          "instant": false,
+          "range": true,
+          "legendFormat": "archived"
+        },
+        {
+          "refId": "A2",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "pg_stat_archiver_failed_count",
+          "instant": false,
+          "range": true,
+          "legendFormat": "failed"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Checkpoints per minute (timed / requested)",
+      "description": "Timed and requested checkpoints per minute (pg_stat_checkpointer, PostgreSQL 18).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "line": {
+              "color": "#00BCD4"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "showLegend": true,
+          "placement": "bottom",
+          "calcs": [
+            "last"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A1",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "sum(rate(pg_stat_checkpointer_num_timed_total[1m]))",
+          "instant": false,
+          "range": true,
+          "legendFormat": "timed/m"
+        },
+        {
+          "refId": "A2",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "sum(rate(pg_stat_checkpointer_num_requested_total[1m]))",
+          "instant": false,
+          "range": true,
+          "legendFormat": "requested/m"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Longest active transaction (seconds)",
+      "description": "Seconds since the longest-running active transaction in the agentflow database started.",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "line": {
+              "color": "#F44336"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "none",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "max(pg_stat_activity_max_tx_duration{datname=\"agentflow\",state=\"active\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "longest active"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Replication lag (seconds)",
+      "description": "Replication lag behind the primary (0 with no replicas in the local stack \u2014 honest local state; active for the ha-test profile).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 40
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 12,
+            "showPoints": "never",
+            "line": {
+              "color": "#F44336"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "none",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "pg_replication_lag_seconds",
+          "instant": false,
+          "range": true,
+          "legendFormat": "lag"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Locks held (total)",
+      "description": "Total locks held by the agentflow database (bounded lock modes, no identifiers).",
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "agentflow-prometheus"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "min": 0,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 20,
+            "showPoints": "never",
+            "line": {
+              "color": "#E91E63"
+            }
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "none",
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "agentflow-prometheus"
+          },
+          "expr": "sum(pg_locks_count{datname=\"agentflow\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "locks"
+        }
+      ]
+    }
+  ]
+}

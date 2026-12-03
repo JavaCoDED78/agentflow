@@ -92,7 +92,7 @@ if ! docker compose --file "$COMPOSE_FILE" --profile "$PROFILE" up -d; then
   exit 1
 fi
 
-EXPECTED_CONTAINERS=(agentflow-otel-collector agentflow-observability agentflow-prometheus agentflow-loki agentflow-tempo)
+EXPECTED_CONTAINERS=(agentflow-otel-collector agentflow-observability agentflow-prometheus agentflow-loki agentflow-tempo agentflow-postgres-exporter)
 note "Waiting for every service to become healthy (max ${WAIT_SECONDS}s)"
 DEADLINE=$((SECONDS + WAIT_SECONDS))
 ALL_HEALTHY=0

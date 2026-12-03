@@ -6,8 +6,10 @@
   (the shared Prometheus registry in the app), never a hand-rolled global.
 - **Scope:** the `workflowexecution` family (`S13-11`), the `messaging` family (`S13-12`), the
   `ai` / `usage` / `knowledgebase` / `toolexecution` / `ingestion` families (`S13-13`), the `redis`
-  family (`S12-19`, `S13-22`), the `storage` family (`S07-06I`) and the Boot-native HTTP/JVM/DB-pool
-  meters (`S13-14` — the dashboard's data source).
+  family (`S12-19`, `S13-22`), the `storage` family (`S07-06I`), the Boot-native HTTP/JVM/DB-pool
+  meters (`S13-14` — the dashboard's data source) and the PostgreSQL server metrics (`S13-23` —
+  the exporter's own bounded set, the local-stack sibling of the CloudNativePG built-in metrics
+  endpoint).
 
 ## Machine-checked catalogue (`S13-19`)
 
@@ -209,6 +211,52 @@ custom tag beyond the pool name — bounded, static, never an identifier.
 - The DB pool panels show real data once the app borrows a connection (any authenticated API request);
   a zero-traffic boot keeps the idle/max series only. That is honest, not a defect.
 
+## PostgreSQL server metrics (`S13-23`)
+
+- **Owner:** infra (the `postgres-exporter` service in the local `observability` compose profile — the repo-owned local-stack sibling of the CloudNativePG built-in metrics endpoint on `:9187` in Kubernetes). These are NOT `agentflow.*` custom metrics — they are the standard `postgres_exporter` series, documented without a catalogue entry (same posture as Boot-native meters).
+
+Collectors enabled (bounded, per-server / per-database gauges and counters): `postmaster`, `stat_activity`, `stat_database`, `stat_database_tables`, `stat_bgwriter`, `stat_checkpointer`, `stat_archiver`, `stat_locks`, `stat_replication`, `stat_reload_time`, `tls`.
+
+Disabled to keep the set bounded and avoid per-table / per-role / per-database-id cardinality — each disabled collector is enumerated in the compose file and here, not hidden:
+
+| Disabled collector | Why |
+|---|---|
+| `stat_user_tables` | One series per user table — unbounded, identifier-adjacent. |
+| `statio_user_tables` | Same cardinality problem (I/O per user table). |
+| `roles` | One series per role — not useful for a local stack and repeats the server-wide postmaster signal. |
+| `stat_progress_vacuum` / `stat_activity_autovacuum` | Per-table progress — not a bounded set; table-level vacuum progress is an S15 surface. |
+| `stat_statements` | Per-statement cardinality — never acceptable as a bounded surface. |
+| `buffercache_summary` | Low-signal aggregate; kept off to keep the scrape response small. |
+| `database_wraparound` | Per-database — not rendered here. |
+| `long_running_transactions` | Per-transaction detail — bounded set only. |
+| `process_idle` | Process-level idle detail — the app dashboard already renders JVM/process CPU. |
+| `stat_wal_receiver` / `xlog_location` | HA-side series — irrelevant for the local (single-node) stack. |
+
+The primary metrics consumed by the dashboard (`agentflow-postgresql.json`, S13-23):
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `pg_up` | Gauge | none | 1 = the server is reachable (the exporter's own view). |
+| `pg_postmaster_start_time_seconds` | Gauge | none | Epoch of the server start — drives server uptime (`time() - pg_postmaster_start_time_seconds`). |
+| `pg_settings_max_connections` | Gauge | none | The server's global `max_connections` (shared with the app-pool headroom). |
+| `pg_stat_activity_count` | Gauge | `state` (bounded), `datname` | Backend count by state (`active` / `idle` / `idle in transaction` / …), per database — shown filtered to `datname="agentflow"`. |
+| `pg_stat_activity_max_tx_duration` | Gauge | `state`, `datname` | Longest-running active transaction duration, per database/state. |
+| `pg_stat_database_xact_commit` / `_xact_rollback` / `_deadlocks` | Counter | `datid`, `datname` | Per-database commit/rollback/deadlock counters since the last reset. |
+| `pg_database_size_bytes` | Gauge | `datname` | Bytes used by the database (filtered to `agentflow`). |
+| `pg_wal_segments` / `pg_wal_size_bytes` | Gauge | none | WAL retention (segments and bytes) — the local-stack twin of the CNPG built-in `cluster_wal_files` / `cluster_wal_size` series. |
+| `pg_stat_archiver_archived_count` / `_failed_count` | Counter | none | Archive activity since the last reset (0/0 with archiving disabled — honest local state). |
+| `pg_stat_checkpointer_num_timed_total` / `_num_requested_total` | Counter | none | Checkpoint activity since the last reset. |
+| `pg_replication_lag_seconds` | Gauge | none | Replication lag behind the primary (0 with no replicas — honest local state). |
+| `pg_replication_is_replica` | Gauge | none | 1/0 — whether this node is a replica. |
+| `pg_locks_count` | Gauge | `mode` (bounded: 9), `datname` | Total locks held, per bounded mode, per database — shown filtered to `datname="agentflow"`. |
+
+### Conventions
+
+- Bounded labels only: `state`, `mode`, `datname` (the bounded database name) — no tenant/run/user/document/table IDs, never in labels and never in telemetry.
+- The `agentflow` filter is applied in the query, not after the fact; the system databases (`postgres`, `template0`, `template1`) are deliberately excluded.
+- The **five S13-23 server-side alert rules** (`infra/observability/grafana/provisioning/alerting/agentflow-alerts.yaml`, all `runbook_url` → [`docs/runbooks/postgresql-monitoring.md`](../runbooks/postgresql-monitoring.md)): `agentflow-db-primary-unreachable` (`critical`, `pg_up < 1`, `for: 1m`, `noDataState: Alerting` — a dead series is as alertable as a dead server), `agentflow-db-connection-saturation` (`warning`, `sum(pg_stat_activity_count{datname="agentflow"}) / sum(pg_settings_max_connections) > 0.8`, `for: 5m`), `agentflow-db-database-size` (`warning`, `pg_database_size_bytes{datname="agentflow"} > 1 GiB`, `for: 10m`), `agentflow-db-backup-archive-failure` (`warning`, `increase(pg_stat_archiver_failed_count[5m]) > 0`, `for: 5m`), `agentflow-db-replication-lag` (`warning`, `pg_replication_lag_seconds > 60`, `for: 5m`). The app-side `db-saturation` rule (`agentflow-db-saturation`) stays on the HikariCP pool — the request-path signal; both surfaces coexist deliberately (server side vs request path). A disk/PVC capacity signal is **not** in the local stack by design — the exporter does not carry storage capacity series; the CNPG path (Kubernetes deployment sprint) owns that signal via the built-in metrics endpoint and the backup plugin (see [`docs/architecture/postgresql-kubernetes.md`](../architecture/postgresql-kubernetes.md) §8).
+- The exporter is a **separate service**, not part of the app: it is not in the API's metrics catalogue (`TelemetryCatalogue`) and is not in the machine-checked S13-19 check. Same posture as the Boot-native meters.
+
 ## Dashboard / alert hooks
 
 The **Workflow/Kafka operational dashboard (S13-15)** consumes this family — `agentflow-workflow-kafka.json` — with the following first-consumer mapping:
@@ -234,6 +282,13 @@ The **AI/RAG/cost dashboard (S13-16)** consumes the AI/RAG family — `agentflow
 - `knowledgebase.retrieval.hybrid` vs `knowledgebase.retrieval.chunks.returned.total` — the **empty-retrieval** signal: continuous hybrid calls with zero chunks returned means an empty collection, no close-enough candidate, or a drifted embedding model; no panel is invented to mark it.
 - `ingestion.index.failures.total` — the application-side indexing-failure rate. The **`ingestion-failures`** alert (`agentflow-ingestion-failures`) fires on `rate(agentflow_ingestion_index_failures_total[5m]) > 0` for 5m.
 
+The **PostgreSQL server dashboard (S13-23)** consumes the exporter family — `agentflow-postgresql.json` — with the following first-consumer mapping:
+
+- `pg_up` / `pg_postmaster_start_time_seconds` — server reachable + uptime; a false `pg_up` is a server-death signal (and the `agentflow-db-primary-unreachable` rule treats a missing series as alertable, so a dead exporter is covered the same way).
+- `pg_stat_activity_count` / `pg_settings_max_connections` / `pg_stat_activity_max_tx_duration` — connections by state, the utilization ratio (agentflow DB / server max) and the longest active transaction.
+- `pg_stat_database_xact_*` and `pg_stat_database_deadlocks` — commit/rollback/deadlock pressure on the app database.
+- `pg_database_size_bytes`, `pg_wal_segments`, `pg_stat_archiver_*`, `pg_stat_checkpointer_*`, `pg_replication_lag_seconds`, `pg_locks_count` — storage/WAL/HA shape, all bounded. The five S13-23 alert rules (listed in the conventions above) hook this family: `agentflow-db-primary-unreachable` (`pg_up`), `agentflow-db-connection-saturation` (`pg_stat_activity_count` / `pg_settings_max_connections`), `agentflow-db-database-size` (`pg_database_size_bytes`), `agentflow-db-backup-archive-failure` (`pg_stat_archiver_failed_count`) and `agentflow-db-replication-lag` (`pg_replication_lag_seconds`).
+
 The **API/JVM/DB dashboard (S13-14, extended by S13-22)** consumes the Spring Boot Actuator family (`http_server_requests_seconds_count` / `_bucket`, `jvm_memory_used_bytes`, `jvm_gc_pause_seconds_count`, `process_cpu_usage`, `jvm_threads_*`, `hikaricp_connections_*`) plus the Redis family (`agentflow.redis.command.latency.seconds` p95, `agentflow.redis.command.errors.total`, `agentflow.redis.rate_limit.decision.total`, `agentflow.redis.rate_limit.fallback_open`) — `agentflow-api-jvm-db.json` (panels 13–16). Two alerts hook the same family: **`api-error-rate`** (`agentflow-api-error-rate`, `critical`) fires on `sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m])) > 0.5` for 5m, and **`db-saturation`** (`agentflow-db-saturation`, `critical`) fires on `hikaricp_connections_active / hikaricp_connections_max > 0.8` for 5m; the **`redis-unavailable`** rule (`agentflow-redis-unavailable`, `warning`, S13-22) fires on `rate(agentflow_redis_command_errors_total[5m]) > 0` for 5m.
 
-The S13-17 alert set (`infra/observability/grafana/provisioning/alerting/agentflow-alerts.yaml`) is the first consumer of the alert surface: rules carry a `for` guard, a severity label and a `runbook_url` annotation into `docs/runbooks/` (the scrape-target-down rule from S13-06 plus the eight operational rules listed above). Runbooks are standardized in S13-18; the SLO check is recorded (`S14-16`, [`docs/load-tests/s14-16-slo-assessment.md`](../load-tests/s14-16-slo-assessment.md)) and formal SLO definitions remain later (`S16-14`). (The S13-14 API/JVM/DB, S13-15 Workflow/Kafka and S13-16 AI/RAG/cost dashboards are already provisioned from Git.)
+The S13-17 alert set (`infra/observability/grafana/provisioning/alerting/agentflow-alerts.yaml`) is the first consumer of the alert surface: rules carry a `for` guard, a severity label and a `runbook_url` annotation into `docs/runbooks/` (the scrape-target-down rule from S13-06, the operational set listed above (S13-17: seven rules, S13-22: one), and the five S13-23 server-side PostgreSQL rules). Runbooks are standardized in S13-18; the SLO check is recorded (`S14-16`, [`docs/load-tests/s14-16-slo-assessment.md`](../load-tests/s14-16-slo-assessment.md)) and formal SLO definitions remain later (`S16-14`). (The S13-14 API/JVM/DB, S13-15 Workflow/Kafka, S13-16 AI/RAG/cost and S13-23 PostgreSQL server dashboards are already provisioned from Git.)
