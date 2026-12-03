@@ -61,7 +61,7 @@ import org.springframework.stereotype.Component;
     prefix = "agentflow.worker",
     name = "approval-expiry-enabled",
     havingValue = "true")
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class ApprovalExpiryScheduler {
 
   /** The expiry metric name (invariant 9: the counter carries no tenant / run / approval label). */

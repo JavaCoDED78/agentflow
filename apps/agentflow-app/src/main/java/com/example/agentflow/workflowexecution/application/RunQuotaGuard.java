@@ -12,10 +12,10 @@ import java.util.UUID;
  * compile-depend on {@code usage.application} — {@code usage} is the allowed direction, never the
  * reverse (the module-map arrow for {@code workflowexecution} lists {@code workflowdefinition},
  * {@code messaging} and {@code audit}, not {@code usage}). So the gate is a <em>port</em> here and
- * the {@code usage} module supplies the {@code @ConditionalOnProperty(prefix = "spring.datasource",
- * name = "url")} adapter that implements it - the exact execution-SPI pattern the {@code
- * BudgetGuard} port (S12-04) and the {@code StepHandler} port record. This runtime wiring keeps the
- * module graph acyclic.
+ * the {@code usage} module supplies the {@code @ConditionalOnProperty(prefix =
+ * "agentflow.database", name = "enabled", havingValue = "true")} adapter that implements it - the
+ * exact execution-SPI pattern the {@code BudgetGuard} port (S12-04) and the {@code StepHandler}
+ * port record. This runtime wiring keeps the module graph acyclic.
  *
  * <p>The seam is deliberate: a run <em>acquires</em> its slot when it is created (before any charge
  * is made) and <em>releases</em> it when the run reaches a terminal state through the single

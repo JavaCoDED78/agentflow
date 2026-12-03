@@ -53,10 +53,13 @@ spring:
   # is spring-boot-starter-jdbc's DataSource auto-configuration (S03-08): it
   # creates a HikariDataSource eagerly and FAILS ("Failed to determine a suitable
   # driver class") when no spring.datasource.* is configured. Exclude it here so
-  # the default profile still boots without a database (S01-02). The local profile
-  # re-enables it (spring.autoconfigure.exclude: []) once spring.datasource.* is
-  # supplied from the environment, and the integration suites that need a real
-  # database configure their own DataSource (Testcontainers) later.
+  # the default profile still boots without a database (S01-02). The database is
+  # wired through the typed agentflow.database.* contract (S03-18) — DatabaseConfiguration,
+  # the sole DataSource creator, runs only when agentflow.database.enabled=true (default false).
+  # It composes the JDBC URL from the typed values (host / port / database name) and reads the
+  # password from the standard spring.datasource.password key (bound from the environment) — the
+  # URL and the password are never hardcoded in configuration files or code. The integration
+  # suites that need a real database configure their own DataSource (Testcontainers).
   autoconfigure:
     exclude:
       - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
@@ -141,6 +144,39 @@ agentflow:
     bucket: agentflow
     region: garage
     public-access: disabled
+  # PostgreSQL DataSource + connection pool (S03-18). Opt-in: disabled by default (agentflow.database.enabled=false)
+  # so the skeleton boots and passes readiness with no database (S01-02). A profile (local / kubernetes)
+  # sets enabled=true and supplies host / port / database name / username from the environment
+  # (AGENTFLOW_DB_*); the password comes from the standard spring.datasource.password key (bound from
+  # AGENTFLOW_DB_PASSWORD). DatabaseConfiguration is the sole DataSource creator —
+  # Boot's DataSourceAutoConfiguration stays excluded in the base profile (above) and in the profiles.
+  # The typed config deliberately carries no credential field, so it can never reach the configprops
+  # endpoint, the logs or any toString (invariant 8); the connection string is composed at bean
+  # creation time from the typed values and is never stored in configuration.
+  database:
+    # Disabled by default (matches the typed config default). Set to true in a profile to wire the
+    # pool; the host / name / username are then required and fail startup with a clear message.
+    enabled: false
+    # host is intentionally unset by default (the typed config default is null): it is required
+    # only when enabled=true, supplied per profile, and is never a hardcoded localhost.
+    host: null
+    port: 5432
+    # name is intentionally unset by default: required only when enabled=true, supplied per profile.
+    name: null
+    # username is intentionally unset by default: required only when enabled=true, supplied per profile.
+    username: null
+    # The JDBC-driver connect timeout in seconds (the PostgreSQL driver connectTimeout parameter);
+    # bounded below so the client cannot hang a thread indefinitely.
+    connect-timeout-seconds: 10
+    pool:
+      # The safe defaults (max-size 10, min-idle 2) — tightened per deployment (see the
+      # docs/architecture/database-configuration.md budget: pool max x max replicas per role +
+      # migration job + monitoring/operator reserve against the instance max_connections).
+      max-size: 10
+      min-idle: 2
+      max-lifetime-seconds: 1800
+      connection-timeout-seconds: 30
+      validation-timeout-seconds: 5
   # Redis client (S12-16, ADR-021). Opt-in: disabled by default so the skeleton boots and passes
   # readiness with no Redis running and no connection bean exists. A profile (local / kubernetes)
   # sets agentflow.redis.enabled=true; the agentflow.redis.* host/port/tls/timeouts below are bound

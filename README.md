@@ -299,6 +299,12 @@ Spring Data JDBC with explicit, tenant-filtered SQL (no JPA + jOOQ side by
 side); column, table, index and versioning conventions are in
 [`docs/architecture/database-conventions.md`](docs/architecture/database-conventions.md).
 
+The typed connection contract (`agentflow.database.*` — host/port/name/username,
+a bounded pool, and the `AGENTFLOW_DB_*` environment variables) lives in
+[`docs/architecture/database-configuration.md`](docs/architecture/database-configuration.md);
+it is **disabled by default** and activates when `agentflow.database.enabled=true`. The
+credentials never live in Git — the password is supplied through the environment only.
+
 ## Migrations
 
 Schema changes are forward-only Flyway SQL under `classpath:migrations`, applied

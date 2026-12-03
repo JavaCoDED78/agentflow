@@ -20,11 +20,12 @@ import org.springframework.stereotype.Repository;
  * conflict (invariant 4 / ADR-009 mapping table).
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database in the profiles that have no datasource configured (S01-02).
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database in the profiles that have no
+ * datasource configured (S01-02).
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class WorkflowDefinitionRepository {
 
   private static final String TABLE = "workflow_definitions";

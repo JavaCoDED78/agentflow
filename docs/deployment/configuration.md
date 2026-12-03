@@ -135,8 +135,8 @@ defaults are the fixed envelope in `values.yaml` — change them only with a mea
 | Key | Required | Local default | Notes |
 |---|---|---|---|
 | `SPRING_PROFILES_ACTIVE` | **yes** | `local` | Set by `bootRun`/compose, never committed |
-| `spring.datasource.url` | **yes for the local profile** | — | Re-enabled by the local profile (DataSourceAutoConfiguration is not excluded) — Hikari wires from `spring.datasource.url` / `.username` / `.password` |
-| `spring.datasource.username` / `spring.datasource.password` | **yes for the local profile** | — | Never committed — local defaults live only in `.env` |
+| `AGENTFLOW_DB_HOST` / `AGENTFLOW_DB_PORT` / `AGENTFLOW_DB_NAME` / `AGENTFLOW_DB_USERNAME` | **yes — the local profile** | `localhost` / `5432` / `agentflow` / `agentflow` | The typed PostgreSQL contract — the local profile sets the non-secret four; the URL is composed by the app, host/port/name never leave it |
+| `AGENTFLOW_DB_PASSWORD` | **yes — the local profile** | — | Fail-fast when missing. Never committed — local defaults live only in the git-ignored `.env` |
 | `AGENTFLOW_KEYCLOAK_ISSUER_URI` | no | `http://localhost:8083/realms/agentflow` | The local Keycloak realm (identity profile) |
 | `AGENTFLOW_SERVICE_CLIENT_SECRET` | **yes** — only for an M2M worker path (the `ServiceAccountClientSecret` adapter, the role assigner) | — | The M2M client secret — never in Git, the image, logs or telemetry |
 | `AGENTFLOW_KAFKA_BOOTSTRAP` | no | `localhost:9092` | The local broker (messaging/full profile) — bound by the `agentflow.kafka.producer.bootstrap-servers` key |
@@ -168,7 +168,11 @@ against `application-local.yml` / `application-kubernetes.yml` / `application.ym
 - `AGENTFLOW_REDIS_HOST` / `AGENTFLOW_REDIS_PORT` / `AGENTFLOW_REDIS_PASSWORD`,
   `AGENTFLOW_OBJECT_STORAGE_*`, `AGENTFLOW_SERVICE_CLIENT_SECRET`, `AGENTFLOW_OTLP_ENDPOINT` — the
   local-profile values (the local profile and the S3 client read them directly);
-- `spring.datasource.*` — wired by the local profile (no default; never committed).
+- `AGENTFLOW_DB_HOST` / `AGENTFLOW_DB_PORT` / `AGENTFLOW_DB_NAME` / `AGENTFLOW_DB_USERNAME` — the local
+  profile sets the non-secret four (localhost/5432/agentflow/agentflow), `AGENTFLOW_DB_PASSWORD` —
+  the local profile relies on the git-ignored `.env`; the app composes the URL and wires the pool
+  (`agentflow.database.enabled=true`), and fails startup with the exact missing-key message when a
+  value is absent.
 
 ## Local demo-cluster Redis — `infra/helm/redis` (S15-20)
 
@@ -426,7 +430,7 @@ the runtime credential.
 | Surface | Required at boot | Required at migrate | Optional (with a safe default) |
 |---|---|---|---|
 | Kubernetes (chart) | `image.repository`, `image.tag` (or `image.digest`); `SPRING_PROFILES_ACTIVE`, `AGENTFLOW_DEPLOYMENT_ENVIRONMENT`; `AGENTFLOW_KEYCLOAK_ISSUER_URI` (no default — every deployment) | `migrations.secretRef` + `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` in the referenced Secret; the runtime Secret + its two credential keys (when storage is enabled — see the storage wiring below) | `image.digest`, `image.pullSecrets`, `image.pullPolicy`; `service*`; `probes`; `networkPolicy`; `ingress`; `emptyDirSizeLimit`; `nodeSelector`/`tolerations`/`affinity`; `podAnnotations`; the `storage` block (default: off — the three storage roles need it when storage is enabled) |
-| Local (bootRun + Compose) | `SPRING_PROFILES_ACTIVE`; `spring.datasource.*` | (none — Flyway is never run by bootRun) | `AGENTFLOW_KEYCLOAK_ISSUER_URI`, `AGENTFLOW_KAFKA_BOOTSTRAP`, `AGENTFLOW_REDIS_*`, `AGENTFLOW_OBJECT_STORAGE_*`, `AGENTFLOW_OTLP_ENDPOINT`, `agentflow.ai.provider` + `agentflow.ai.provider.openai.*` |
+| Local (bootRun + Compose) | `SPRING_PROFILES_ACTIVE`; `AGENTFLOW_DB_*` | (none — Flyway is never run by bootRun) | `AGENTFLOW_KEYCLOAK_ISSUER_URI`, `AGENTFLOW_KAFKA_BOOTSTRAP`, `AGENTFLOW_REDIS_*`, `AGENTFLOW_OBJECT_STORAGE_*`, `AGENTFLOW_OTLP_ENDPOINT`, `agentflow.ai.provider` + `agentflow.ai.provider.openai.*` |
 
 > **Never committed:** `FLYWAY_PASSWORD`, `AGENTFLOW_REDIS_PASSWORD`, `AGENTFLOW_SERVICE_CLIENT_SECRET`,
 > `AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `..._SECRET_KEY`, Keycloak realm credentials, any

@@ -30,6 +30,7 @@ import org.springframework.test.context.TestPropertySource;
 @TestPropertySource(
     properties = {
       "spring.autoconfigure.exclude=org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
+      "agentflow.database.enabled=false",
       "agentflow.redis.host=127.0.0.1",
       "agentflow.redis.port=1"
     })

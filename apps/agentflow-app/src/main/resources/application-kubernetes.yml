@@ -13,6 +13,11 @@ spring:
   # silently connecting without auth (invariant 8: no secrets, fail loud).
   redis:
     password: ${AGENTFLOW_REDIS_PASSWORD}
+  # PostgreSQL password (S03-18). Read by DatabaseConfiguration; set from the AGENTFLOW_DB_PASSWORD
+  # Secret (Kubernetes). No default on purpose: an enabled database without a password fails boot
+  # loudly instead of silently connecting without auth (invariant 8: no secrets, fail loud).
+  datasource:
+    password: ${AGENTFLOW_DB_PASSWORD:}
 
 agentflow:
   app-name: agentflow-app
@@ -47,6 +52,28 @@ agentflow:
       linger-ms: 5
       buffer-memory: 33554432
       compression-type: none
+
+  # PostgreSQL DataSource + connection pool (S03-18). Opt-in: enabled only when the chart renders
+  # AGENTFLOW_DB_ENABLED=true (the ADR-028 wiring for the CloudNativePG cluster is a follow-up — the
+  # local demo overlay carries no database by design). host / port / name / username come from the
+  # AGENTFLOW_DB_* environment variables (the runtime Secret via envFrom secretRef) — never a
+  # hardcoded localhost — and the password comes from the AGENTFLOW_DB_PASSWORD Secret (see the
+  # spring.datasource block). The typed contract carries no credential field; a missing host /
+  # name / username / password fails startup with a clear message (never a silent fallback to a
+  # local/embedded database).
+  database:
+    enabled: ${AGENTFLOW_DB_ENABLED:false}
+    host: ${AGENTFLOW_DB_HOST:}
+    port: ${AGENTFLOW_DB_PORT:5432}
+    name: ${AGENTFLOW_DB_NAME:}
+    username: ${AGENTFLOW_DB_USERNAME:}
+    connect-timeout-seconds: 10
+    pool:
+      max-size: 10
+      min-idle: 2
+      max-lifetime-seconds: 1800
+      connection-timeout-seconds: 30
+      validation-timeout-seconds: 5
 
   # Redis client (S12-16, ADR-021). Enabled in Kubernetes; the connection is created by
   # RedisConnectionConfiguration from these values. host comes from the redis service DNS

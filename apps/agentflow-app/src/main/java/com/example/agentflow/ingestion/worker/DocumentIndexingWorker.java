@@ -92,7 +92,7 @@ import org.springframework.transaction.support.TransactionTemplate;
     prefix = "agentflow.worker",
     name = "ingestion-loop-enabled",
     havingValue = "true")
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class DocumentIndexingWorker {
 
   private static final Logger log = LoggerFactory.getLogger(DocumentIndexingWorker.class);

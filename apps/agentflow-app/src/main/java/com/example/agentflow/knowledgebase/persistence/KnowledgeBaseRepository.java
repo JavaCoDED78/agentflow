@@ -15,9 +15,9 @@ import org.springframework.stereotype.Repository;
  * management API lands, the retrieval service is its first read-only consumer. Backed by a plain
  * {@link JdbcTemplate} (Spring Data JDBC is the single persistence approach, {@code ADR-009}); the
  * bean is registered only when a {@link DataSource} exists ({@code @ConditionalOnProperty(prefix =
- * "spring.datasource", name = "url")}), so the application boots without a database ({@code
- * S01-02}) and the caller fails loudly when the repository is absent — the sibling-repository
- * idiom.
+ * "agentflow.database", name = "enabled", havingValue = "true")}), so the application boots without
+ * a database ({@code S01-02}) and the caller fails loudly when the repository is absent — the
+ * sibling-repository idiom.
  *
  * <p>Every read is scoped by the {@code (tenant_id, id)} pair (invariant 1): another tenant's
  * knowledge base is indistinguishable from a missing one, so a cross-tenant id yields {@link
@@ -25,7 +25,7 @@ import org.springframework.stereotype.Repository;
  * lookup of any other resource.
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class KnowledgeBaseRepository {
 
   private static final String TABLE = "knowledge_bases";

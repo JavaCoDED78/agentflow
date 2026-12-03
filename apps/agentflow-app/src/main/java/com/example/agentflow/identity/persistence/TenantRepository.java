@@ -18,15 +18,15 @@ import org.springframework.stereotype.Repository;
  * query itself: <i>does this tenant exist, and with what status?</i>
  *
  * <p>The bean is only registered when a datasource is configured
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), mirroring the other
- * owning-module repositories, so the application still boots without a database (S01-02); the
- * resolver fails closed when this repository is absent.
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), mirroring the other owning-module repositories, so the application still boots without
+ * a database (S01-02); the resolver fails closed when this repository is absent.
  *
  * <p>{@code identity} is the only module that reads or writes the {@code tenants} table ({@code
  * docs/architecture/module-map.md}); no other module imports this class.
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class TenantRepository {
 
   private static final String TABLE = "tenants";

@@ -48,7 +48,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @ConditionalOnProperty(prefix = "agentflow.worker", name = "loop-enabled", havingValue = "true")
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class WorkerLifecycle implements SmartLifecycle {
 
   private static final Logger log = LoggerFactory.getLogger(WorkerLifecycle.class);

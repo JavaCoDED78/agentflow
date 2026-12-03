@@ -1849,4 +1849,32 @@ consumer on the same network reads it back (`LOG-END-OFFSET=1`,
   connects lazily, so no live Postgres is needed for the smoke boot) and fails
   fast with the driver-class error when the env datasource is absent.
 
+## S03-18 — PostgreSQL DataSource + typed connection/pool config (`S03-18`).
+
+
+
+- **PostgreSQL DataSource + typed connection/pool config (`S03-18`).** S03-08 wired
+  `spring-boot-starter-jdbc` behind the generic `DataSourceAutoConfiguration` with raw
+  `spring.datasource.*` keys and Boot's default pool — no typed contract, no pool budget
+  calculation, no credential rule. S03-18 replaces that with a typed contract:
+  `agentflow.database.*` (`enabled`, `host`, `port`, `name`, `username`,
+  `connect-timeout-seconds`, `pool.*`) bound via `AgentFlowProperties.Database` and validated at
+  startup; the password is never a typed field — it is read from `spring.datasource.password`
+  (bound per profile from the environment), so no credential can reach the configprops endpoint,
+  the logs or any toString. The JDBC URL is composed at bean creation time
+  (`DatabaseConfiguration`) and never stored in configuration. HikariCP is the pool (managed by the
+  BOM, no version override); the safe starting defaults (max-size 10 / min-idle 2 / max-lifetime
+  1800s / connection-timeout 30s / validation-timeout 5s) are documented against the connection
+  budget in [`docs/architecture/database-configuration.md`](../../docs/architecture/database-configuration.md)
+  (pool max × max replicas + reserve for the migration job, monitoring and operator). `enabled`
+  defaults to `false` (boots without a database — the S01-02 skeleton); the local profile sets it
+  `true` and reads host / port / name / username from the git-ignored `.env` (AGENTFLOW_DB_*),
+  the kubernetes profile binds it from `AGENTFLOW_DB_ENABLED` (default off) with the
+  host/name/username from the runtime Secret. A missing host / name / username / password when
+  enabled fails the boot with a message naming the missing key — no fallback to a local/embedded
+  database. Every `DataSource`-dependent repository and worker now guards on
+  `agentflow.database.enabled=true` instead of `spring.datasource.url` — the typed flag is the single gate.
+  Verified: `./gradlew check` green; the fail-fast contract, the canary log assertion (no credential
+  ever reaches the log output) and the typed-contract unit tests in `DatabaseConfigurationTest`.
+
 ### Fixed

@@ -55,6 +55,7 @@ public class AgentFlowProperties {
   @Valid private final Mcp mcp = new Mcp();
   @Valid private final RateLimit rateLimit = new RateLimit();
   @Valid private final Redis redis = new Redis();
+  @Valid private final Database database = new Database();
 
   /**
    * @return the API rate-limit policy (S04-16): the per-group per-minute budgets and the
@@ -69,6 +70,13 @@ public class AgentFlowProperties {
    */
   public Redis getRedis() {
     return redis;
+  }
+
+  /**
+   * @return the validated PostgreSQL connection and connection-pool settings (S03-18)
+   */
+  public Database getDatabase() {
+    return database;
   }
 
   /**
@@ -3063,6 +3071,276 @@ public class AgentFlowProperties {
      */
     public void setCommandTimeoutSeconds(long commandTimeoutSeconds) {
       this.commandTimeoutSeconds = commandTimeoutSeconds;
+    }
+  }
+
+  /**
+   * Typed PostgreSQL connection and connection-pool settings (S03-18).
+   *
+   * <p>Bound from {@code agentflow.database.*} and validated at context startup through the {@link
+   * jakarta.validation.Validated} parent plus Bean Validation. The password is deliberately NOT a
+   * field here: it is read from {@code spring.datasource.password} (the standard Spring Boot key,
+   * bound per profile from the environment) so no credential ever travels in typed config, in the
+   * {@code configprops} endpoint, in the logs or in any toString. A missing host, database name or
+   * username when {@link #enabled} is {@code true} fails startup in {@code DatabaseConfiguration}
+   * with a message naming the missing key — it is never defaulted silently.
+   */
+  public static class Database {
+
+    /**
+     * Whether the PostgreSQL DataSource is wired (default {@code false}). When {@code false} no
+     * connection bean exists and the app boots and passes readiness without a database.
+     */
+    private boolean enabled = false;
+
+    /**
+     * The PostgreSQL host. Nullable on purpose: it is required only when {@link #enabled} is {@code
+     * true} (validated in {@code DatabaseConfiguration}), so a disabled profile keeps a safe
+     * default. A missing host when enabled fails startup with a clear message.
+     */
+    private String host = null;
+
+    /**
+     * The PostgreSQL port (default {@code 5432}). A profile may override it; the value is bounded
+     * to the TCP port range.
+     */
+    @Min(value = 1, message = "agentflow.database.port must be at least 1")
+    @Max(value = 65535, message = "agentflow.database.port must not exceed 65535")
+    private Integer port = 5432;
+
+    /**
+     * The database (schema) name. Nullable on purpose: required only when {@link #enabled} is
+     * {@code true}.
+     */
+    private String name = null;
+
+    /**
+     * The database user. Nullable on purpose: required only when {@link #enabled} is {@code true}.
+     */
+    private String username = null;
+
+    /**
+     * JDBC-driver connect timeout, in seconds, before a connection is established (passed to the
+     * PostgreSQL driver as {@code connectTimeout}). Bounded below so the client cannot hang a
+     * thread indefinitely waiting for the server. Bound from {@code
+     * agentflow.database.connect-timeout-seconds}.
+     */
+    @Min(value = 1, message = "agentflow.database.connect-timeout-seconds must be at least 1")
+    private long connectTimeoutSeconds = 10;
+
+    /**
+     * The connection-pool knobs (S03-18). Defaults are the safe starting values — see {@link Pool}.
+     */
+    @Valid private final Pool pool = new Pool();
+
+    /**
+     * @return whether the PostgreSQL DataSource is wired (default {@code false})
+     */
+    public boolean isEnabled() {
+      return enabled;
+    }
+
+    /**
+     * @param enabled whether the PostgreSQL DataSource is wired (default {@code false})
+     */
+    public void setEnabled(boolean enabled) {
+      this.enabled = enabled;
+    }
+
+    /**
+     * @return the PostgreSQL host (nullable; required when enabled)
+     */
+    public String getHost() {
+      return host;
+    }
+
+    /**
+     * @param host the PostgreSQL host (required when enabled)
+     */
+    public void setHost(String host) {
+      this.host = host;
+    }
+
+    /**
+     * @return the PostgreSQL port (default {@code 5432})
+     */
+    public Integer getPort() {
+      return port;
+    }
+
+    /**
+     * @param port the PostgreSQL port (default {@code 5432})
+     */
+    public void setPort(Integer port) {
+      this.port = port;
+    }
+
+    /**
+     * @return the database (schema) name (nullable; required when enabled)
+     */
+    public String getName() {
+      return name;
+    }
+
+    /**
+     * @param name the database (schema) name (required when enabled)
+     */
+    public void setName(String name) {
+      this.name = name;
+    }
+
+    /**
+     * @return the database user (nullable; required when enabled)
+     */
+    public String getUsername() {
+      return username;
+    }
+
+    /**
+     * @param username the database user (required when enabled)
+     */
+    public void setUsername(String username) {
+      this.username = username;
+    }
+
+    /**
+     * @return the JDBC-driver connect timeout in seconds (default {@code 10}, at least 1)
+     */
+    public long getConnectTimeoutSeconds() {
+      return connectTimeoutSeconds;
+    }
+
+    /**
+     * @param connectTimeoutSeconds the JDBC-driver connect timeout in seconds (at least 1)
+     */
+    public void setConnectTimeoutSeconds(long connectTimeoutSeconds) {
+      this.connectTimeoutSeconds = connectTimeoutSeconds;
+    }
+
+    /**
+     * @return the connection-pool settings
+     */
+    public Pool getPool() {
+      return pool;
+    }
+
+    /** The connection-pool knobs (S03-18). Defaults are the safe starting values. */
+    public static class Pool {
+
+      /**
+       * Maximum connections the pool may create. The default (10) is the Boot/Hikari default; the
+       * deployment doc records how to size it against the instance budget. Bound from {@code
+       * agentflow.database.pool.max-size}.
+       */
+      @Min(value = 1, message = "agentflow.database.pool.max-size must be at least 1")
+      private Integer maxSize = 10;
+
+      /**
+       * Minimum connections the pool keeps open (idle). The default (2) is deliberate: the
+       * Boot/Hikari default (max-size) would keep the whole pool warm at all times; 2 keeps a small
+       * warm set while the rest idles out. Must not exceed {@link #maxSize} (validated in {@code
+       * DatabaseConfiguration}). Bound from {@code agentflow.database.pool.min-idle}.
+       */
+      @Min(value = 0, message = "agentflow.database.pool.min-idle must not be negative")
+      private Integer minIdle = 2;
+
+      /**
+       * Maximum lifetime, in seconds, of a connection before the pool replaces it. The default
+       * (1800) matches the Boot/Hikari 30-minute default. Must exceed the validation timeout. Bound
+       * from {@code agentflow.database.pool.max-lifetime-seconds}.
+       */
+      @Min(value = 1, message = "agentflow.database.pool.max-lifetime-seconds must be at least 1")
+      private long maxLifetimeSeconds = 1800;
+
+      /**
+       * Millisecond-to-second borrow timeout: the time a thread waits to acquire a connection from
+       * the pool before failing. The default (30 s) matches the Boot/Hikari 30-000 default. Bound
+       * from {@code agentflow.database.pool.connection-timeout-seconds}.
+       */
+      @Min(
+          value = 1,
+          message = "agentflow.database.pool.connection-timeout-seconds must be at least 1")
+      private long connectionTimeoutSeconds = 30;
+
+      /**
+       * Validation timeout, in seconds, for the pool's connection-validation query. The default (5
+       * s) matches the Boot/Hikari 5-000 default. Must be smaller than the maximum lifetime. Bound
+       * from {@code agentflow.database.pool.validation-timeout-seconds}.
+       */
+      @Min(
+          value = 1,
+          message = "agentflow.database.pool.validation-timeout-seconds must be at least 1")
+      private long validationTimeoutSeconds = 5;
+
+      /**
+       * @return the maximum pool size (default {@code 10})
+       */
+      public Integer getMaxSize() {
+        return maxSize;
+      }
+
+      /**
+       * @param maxSize the maximum pool size (at least 1)
+       */
+      public void setMaxSize(Integer maxSize) {
+        this.maxSize = maxSize;
+      }
+
+      /**
+       * @return the minimum idle connections (default {@code 2})
+       */
+      public Integer getMinIdle() {
+        return minIdle;
+      }
+
+      /**
+       * @param minIdle the minimum idle connections (at least 0)
+       */
+      public void setMinIdle(Integer minIdle) {
+        this.minIdle = minIdle;
+      }
+
+      /**
+       * @return the maximum connection lifetime in seconds (default {@code 1800})
+       */
+      public long getMaxLifetimeSeconds() {
+        return maxLifetimeSeconds;
+      }
+
+      /**
+       * @param maxLifetimeSeconds the maximum connection lifetime in seconds (at least 1)
+       */
+      public void setMaxLifetimeSeconds(long maxLifetimeSeconds) {
+        this.maxLifetimeSeconds = maxLifetimeSeconds;
+      }
+
+      /**
+       * @return the borrow timeout in seconds (default {@code 30})
+       */
+      public long getConnectionTimeoutSeconds() {
+        return connectionTimeoutSeconds;
+      }
+
+      /**
+       * @param connectionTimeoutSeconds the borrow timeout in seconds (at least 1)
+       */
+      public void setConnectionTimeoutSeconds(long connectionTimeoutSeconds) {
+        this.connectionTimeoutSeconds = connectionTimeoutSeconds;
+      }
+
+      /**
+       * @return the validation timeout in seconds (default {@code 5})
+       */
+      public long getValidationTimeoutSeconds() {
+        return validationTimeoutSeconds;
+      }
+
+      /**
+       * @param validationTimeoutSeconds the validation timeout in seconds (at least 1)
+       */
+      public void setValidationTimeoutSeconds(long validationTimeoutSeconds) {
+        this.validationTimeoutSeconds = validationTimeoutSeconds;
+      }
     }
   }
 }

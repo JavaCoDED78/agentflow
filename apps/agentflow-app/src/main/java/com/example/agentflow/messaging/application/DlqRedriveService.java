@@ -55,7 +55,7 @@ import org.springframework.web.server.ResponseStatusException;
  *
  * <p>The {@code DlqMessageRepository} / {@link OutboxEventRepository} / {@link
  * InboxMessageRepository} / {@link DlqRedriveAttemptRepository} beans are only registered when a
- * {@link DataSource} exists ({@code @ConditionalOnProperty(prefix = "spring.datasource", name =
+ * {@link DataSource} exists ({@code @ConditionalOnProperty(prefix = "agentflow.database", name =
  * "url")}); the dependency is {@link Autowired optional} so the application still boots without a
  * database (S01-02). When absent the service fails loud with a {@code 503}, exactly like {@code
  * DlqInspectionService}. The transaction boundary is a manual {@link TransactionTemplate} over a

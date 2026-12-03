@@ -122,7 +122,7 @@ surface — is in [`configuration.md`](configuration.md). The essentials:
 | `AGENTFLOW_KAFKA_BOOTSTRAP` | ConfigMap or Secret | no (default `kafka:9092`) | The Kafka bootstrap server (the chart's egress rule covers `9092`) |
 | `AGENTFLOW_REDIS_HOST` / `AGENTFLOW_REDIS_PORT` | ConfigMap | no (default `redis` / `6379`) | The Redis service DNS |
 | `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` | Secret (`migrations.secretRef`) | required **for the Job** | A missing one → the Job exits `2` with the exact missing-key message |
-| `spring.datasource.*` | env | no | The app boots and passes readiness without a database (skeleton); required once a real workload starts on this chart |
+| `AGENTFLOW_DB_*` | env | no | The typed PostgreSQL contract — the chart is not a database: `enabled` defaults off, so the app boots and passes readiness with no database; the pool and its `HikariPool` metrics activate when `agentflow.database.enabled=true` (the migrations/runtime secrets carry the credentials) |
 
 **Secrets never live in Git, values, ConfigMap, logs, metrics or traces.** The kubernetes profile
 carries no secret default: a missing `AGENTFLOW_KEYCLOAK_ISSUER_URI` or `AGENTFLOW_REDIS_PASSWORD`

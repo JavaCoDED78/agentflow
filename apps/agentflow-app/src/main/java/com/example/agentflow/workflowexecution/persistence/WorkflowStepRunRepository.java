@@ -34,12 +34,12 @@ import tools.jackson.databind.ObjectMapper;
  * ConflictException} (409), so two competing step updates never silently overwrite each other.
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database (S01-02); the transition service fails loudly (reports {@code
- * 503}) when the repository is absent.
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database (S01-02); the transition service
+ * fails loudly (reports {@code 503}) when the repository is absent.
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class WorkflowStepRunRepository {
 
   private static final String TABLE = "workflow_step_runs";

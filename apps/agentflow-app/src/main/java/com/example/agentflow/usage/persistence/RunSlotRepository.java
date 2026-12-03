@@ -12,8 +12,8 @@ import org.springframework.stereotype.Repository;
  * holds.
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database (S01-02); the {@link
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database (S01-02); the {@link
  * com.example.agentflow.usage.application.QuotaService} fails loudly when the repository is absent.
  * {@code tenant_id} / {@code run_id} are plain, tenant-scoped values, not foreign keys - {@code
  * tenants} / {@code workflow_runs} are owned by other modules, and a cross-module FK would couple
@@ -30,7 +30,7 @@ import org.springframework.stereotype.Repository;
  * quota state (invariant 2).
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class RunSlotRepository {
 
   private static final String TABLE = "tenant_run_slots";
