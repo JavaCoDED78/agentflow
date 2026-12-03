@@ -193,6 +193,54 @@ header. The conventions: `documents/<tenantId>/<documentId>[.<ext>]` and
 `checkpoints/<tenantId>/<runId>/<stepRunId>[.<ext>]`. Keys are never accepted from the client; a
 client-supplied key is a contract violation rejected deterministically (`INVALID_KEY`).
 
+### 3.3 Kubernetes runtime credentials (`S15-23`)
+
+The Kubernetes demo cluster wires storage through a dedicated **runtime Secret** — never the
+bootstrap Secret — and a dedicated **provisioning gate**:
+
+- `scripts/garage-provision-k8s.sh` — the admin/provisioning path (`ADR-024` rule 5). It shells
+  into the Garage StatefulSet pod over the container-local RPC and never sees or uses the app's
+  runtime credential beyond the Key ID (a public identifier). It idempotently creates the bucket
+  (if missing), verifies the bucket is private (website access refused otherwise), creates the
+  **runtime key** (least-privilege: `read` + `write` on the bucket, never `--owner`, never
+  `--create-bucket`) when absent, re-verifies the grant (and removes drift), and writes the
+  credential into the **runtime Secret** (`agentflow-garage-runtime-secret` by default —
+  distinct from the bootstrap Secret `agentflow-garage-secret`, never the same object). Every
+  credential value is carried only by temp files (600, deleted at exit) and the `kubectl` stdin
+  pipe — never on a command line, never printed, never in Git or the repo.
+- The app chart's storage block renders the non-secret `AGENTFLOW_OBJECT_STORAGE_*` entries
+  (`ENABLED`/`ENDPOINT`/`BUCKET`/`REGION`) into the ConfigMap and, for the three storage roles
+  (`api` / `workflow-worker` / `ingestion-worker`), one name-only `envFrom: secretRef` entry per
+  role pointing at the runtime Secret. The default render leaves storage off (no runtime Secret
+  reference, no storage ConfigMap entries); the local overlay enables it with the in-cluster
+  endpoint.
+- `application-kubernetes.yml` binds `agentflow.storage.enabled` from the environment
+  (`AGENTFLOW_OBJECT_STORAGE_ENABLED`), and since the kubernetes profile has **no default
+  endpoint**, a missing `endpoint` with storage enabled fails boot loudly at startup.
+
+```bash
+bash scripts/garage-provision-k8s.sh                      # bucket + runtime key + Secret (idempotent)
+bash scripts/garage-provision-k8s.sh --new-key agentflow-runtime-2   # rotation (see below)
+```
+
+**Rotation without losing access** (the app keeps working throughout — the old key is deleted by
+the operator only after the new key serves the app):
+
+1. Run `bash scripts/garage-provision-k8s.sh --new-key <new-name>` — it creates and grants the
+   NEW key, re-points the runtime Secret at it, and leaves the old key untouched.
+2. Restart the app roles — `kubectl rollout restart deploy -n agentflow-local -l app.kubernetes.io/instance=agentflow` — so the pods read the new credentials (envFrom is not hot-reloaded).
+3. Verify the app with the new credentials (the storage health contributor, the document upload
+   path — the same contract as `S10-02`) and confirm the bucket is still reachable.
+4. Delete the OLD key: `kubectl exec -n agentflow-local <garage-pod> -- /garage key delete agentflow-runtime`.
+
+An interrupted rotation can never lock the app out of the bucket — the old key stays valid
+until the operator deletes it explicitly. The Secret is only ever written at key creation time
+(the secret is not re-derivable for an existing key); a re-run of the script is always a safe
+verify-only pass — and it verifies the key the Secret actually references, never the `--key`
+default: when the Secret is provisioned, the script resolves the key it carries (by access key
+ID, a public identifier) and verifies THAT key, so a re-run after an interrupted rotation can
+never re-create a rotated-and-deleted key or re-point the Secret at the wrong one.
+
 ### 4.1 `put` — the streaming upsert
 
 - **Caller side:** the caller transfers stream ownership when the call starts — the adapter must

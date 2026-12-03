@@ -74,6 +74,58 @@ What it never does: enable website access, mint a public URL, create or modify S
 keys, or touch the runtime credential. The `GarageS3AdapterIT` suite proves the
 same contract before any test runs (`verifyBucketPrivacy()`).
 
+## `garage-provision-k8s.sh` (S15-23)
+
+The Kubernetes storage provisioning gate — the admin/provisioning path for the
+demo cluster's Garage. Idempotently ensures the private bucket and the **runtime
+access key** the app's storage roles (api / workflow-worker / ingestion-worker)
+read, and writes the runtime credentials into the runtime Secret:
+
+```bash
+bash scripts/garage-provision-k8s.sh                                          # defaults: agentflow-local / agentflow / agentflow-runtime
+bash scripts/garage-provision-k8s.sh --namespace agentflow-local --bucket agentflow --key agentflow-runtime --secret agentflow-garage-runtime-secret
+bash scripts/garage-provision-k8s.sh --new-key agentflow-runtime-2            # rotation: re-point the runtime Secret at a NEW key
+bash scripts/garage-provision-k8s.sh --help
+```
+
+It is the admin/provisioning path (`ADR-024` rule 5): it shells into the Garage
+StatefulSet pod over the container-local RPC (the RPC secret lives in the pod) and
+never sees or uses the runtime credential beyond the Key ID (a public identifier).
+The bucket + key are created with least privilege by construction:
+
+- the bucket is private (website access refused if enabled — a public bucket is
+  refused with a non-zero exit and a recovery note, never silently "fixed");
+- the runtime key is granted `read` + `write` on the bucket only — never `--owner`
+  (bucket configuration, website, quotas, deletion) and never `--create-bucket`;
+  the script re-verifies the grant and removes drift instead of trusting the
+  first grant;
+- the runtime Secret (`agentflow-garage-runtime-secret`) is **distinct** from the
+  demo bootstrap Secret (`agentflow-garage-secret`) — different Secret references,
+  never the same object; the bootstrap key (admin-ish demo contract) is never
+  reused as the runtime credential;
+- every credential value is carried only by temp files (600, deleted at exit) and
+  the `kubectl` stdin pipe — never on a command line, never printed, never in Git.
+
+Behaviour:
+
+- bucket **absent** — it creates it, then re-verifies;
+- bucket **present** — it changes nothing and re-verifies the privacy and the
+  key grant;
+- key **absent** — it creates it, grants read+write, verifies, captures the secret
+  (creation output is the only place it exists) and writes the runtime Secret by
+  name-only reference;
+- key **present** — it verifies the grant and never re-writes the Secret (the
+  secret is only available at creation time and is never re-printed);
+- `--new-key <name>` — rotation: creates/grants a NEW key under the given name,
+  re-points the runtime Secret at it, and leaves the old key alone — the operator
+  verifies the app with the new credentials and deletes the old key by hand (an
+  interrupted rotation must never lock the app out of the bucket).
+
+What it never does: enables website access, mints a public URL, deletes the old
+runtime key, or touches anything outside the storage provisioning contract. The
+runtime Secret is name-only everywhere in the app chart — no value ever rides in
+values, ConfigMap, Git or logs.
+
 ## `observability-clean-start-test.sh` (S13-20)
 
 The observability clean-start test. Drops the observability stack's state volumes

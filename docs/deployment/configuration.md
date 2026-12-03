@@ -338,8 +338,8 @@ At first boot the chart passes `--single-node --default-bucket` with
 `GARAGE_DEFAULT_ACCESS_KEY` / `GARAGE_DEFAULT_SECRET_KEY` / `GARAGE_RPC_SECRET` — the same
 boot contract as the Compose `core` profile. The bootstrap creates the bucket and a default
 access key — **demo-only**; the runtime-credential provisioning (a least-privilege,
-non-default key for the app's storage role) is **S15-23**'s contract and is deliberately not
-done by this chart.
+non-default key for the app's storage role) is the **app chart's** storage block and
+`scripts/garage-provision-k8s.sh` (S15-23).
 
 ### Secrets
 
@@ -366,13 +366,58 @@ no credential material in the render or the chart, **no external exposure** (no 
 LoadBalancer / NodePort / TLS / cert-manager / admin API), and self-tests (a planted
 LoadBalancer Service and planted `rpc_secret` material must both be rejected).
 
+### App-side storage wiring (S15-23)
+
+The app chart carries the storage wiring in a dedicated `storage` block (`values.yaml`):
+
+```yaml
+storage:
+  enabled: false                    # the default render leaves storage off
+  endpoint: ""                      # required when enabled: true — no default, never a localhost default
+  bucket: "agentflow"
+  region: "garage"
+```
+
+The values schema enforces the contract: `enabled: true` requires a non-empty `endpoint`
+(`pattern: ^https?://.+` — no localhost default anywhere), while `enabled: false` leaves
+`endpoint` absent by construction. When `enabled`, the chart renders the non-secret `AGENTFLOW_OBJECT_STORAGE_*`
+entries (`ENABLED=true`, `ENDPOINT`, `BUCKET`, `REGION`) into the ConfigMap (`AGENTFLOW_OBJECT_STORAGE_ENABLED`,
+`AGENTFLOW_OBJECT_STORAGE_ENDPOINT`, ... — camelCase canonical keys, never values) and, for the
+three storage roles (`api` / `workflow-worker` / `ingestion-worker`), one name-only
+`envFrom: secretRef` entry per role pointing at the runtime Secret
+(`agentflow-garage-runtime-secret` by default). The runtime Secret carries the two credential
+keys (`AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `AGENTFLOW_OBJECT_STORAGE_SECRET_KEY`) and is
+**distinct** from the bootstrap Secret (`agentflow-garage-secret`) — different Secret references,
+never the same object.
+
+The `enabled: false` default (the schema enforces the endpoint rule only when enabled) keeps the
+default render storage-less — no runtime Secret reference, no storage ConfigMap entries, no 3900
+egress beyond the keycloak/postgres/redis/kafka destinations. The local overlay flips storage on
+with the in-cluster endpoint (`http://agentflow-garage-agentflow-garage:3900`) and one
+`secretRef` per storage role, so a local deploy works against the demo Garage without any value
+carrying a credential.
+
+The runtime key is least-privilege: read+write on the bucket, never `--owner`, never
+`--create-bucket` — provisioned by [`garage-provision-k8s.sh`](../../scripts/garage-provision-k8s.sh),
+which shells into the Garage pod (admin path, `ADR-024` rule 5) and never prints credential material:
+
+```bash
+bash scripts/garage-provision-k8s.sh                       # bucket + runtime key + Secret (idempotent)
+bash scripts/garage-provision-k8s.sh --new-key <new>       # rotation: re-point the runtime Secret at a NEW key
+```
+
+The credential is only available at creation time — the script never re-writes the Secret when
+the key already exists, and never prints it. The bootstrap key (demo contract) is never reused as
+the runtime credential.
+
 ### Honest limits
 
 - The local kind cluster cannot enforce NetworkPolicy at the packet level (kindnet CNI) — the
   ingress rules are rendered and applied but not enforced locally (same honest limitation as
   the Redis/Keycloak charts).
-- The app's egress to Garage (port 3900) is **not wired** — the app's storage role is S15-23's
-  wiring. This chart only renders the in-cluster Service the app will point at.
+- The app's egress to Garage (port 3900) is wired by the **app chart's** storage block
+  (S15-23) — the three storage roles egress to the Garage Service, and the app reads
+  `AGENTFLOW_OBJECT_STORAGE_*` from the app chart's ConfigMap + the runtime Secret.
 - The single-node profile is a demo contract — no replication, no backup, no SLO, no HA.
   The `meta`/`data` envelopes (1Gi/5Gi) are starting envelopes, never guarantees.
 
@@ -380,7 +425,7 @@ LoadBalancer Service and planted `rpc_secret` material must both be rejected).
 
 | Surface | Required at boot | Required at migrate | Optional (with a safe default) |
 |---|---|---|---|
-| Kubernetes (chart) | `image.repository`, `image.tag` (or `image.digest`); `SPRING_PROFILES_ACTIVE`, `AGENTFLOW_DEPLOYMENT_ENVIRONMENT`; `AGENTFLOW_KEYCLOAK_ISSUER_URI` (no default — every deployment) | `migrations.secretRef` + `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` in the referenced Secret | `image.digest`, `image.pullSecrets`, `image.pullPolicy`; `service*`; `probes`; `networkPolicy`; `ingress`; `emptyDirSizeLimit`; `nodeSelector`/`tolerations`/`affinity`; `podAnnotations` |
+| Kubernetes (chart) | `image.repository`, `image.tag` (or `image.digest`); `SPRING_PROFILES_ACTIVE`, `AGENTFLOW_DEPLOYMENT_ENVIRONMENT`; `AGENTFLOW_KEYCLOAK_ISSUER_URI` (no default — every deployment) | `migrations.secretRef` + `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` in the referenced Secret; the runtime Secret + its two credential keys (when storage is enabled — see the storage wiring below) | `image.digest`, `image.pullSecrets`, `image.pullPolicy`; `service*`; `probes`; `networkPolicy`; `ingress`; `emptyDirSizeLimit`; `nodeSelector`/`tolerations`/`affinity`; `podAnnotations`; the `storage` block (default: off — the three storage roles need it when storage is enabled) |
 | Local (bootRun + Compose) | `SPRING_PROFILES_ACTIVE`; `spring.datasource.*` | (none — Flyway is never run by bootRun) | `AGENTFLOW_KEYCLOAK_ISSUER_URI`, `AGENTFLOW_KAFKA_BOOTSTRAP`, `AGENTFLOW_REDIS_*`, `AGENTFLOW_OBJECT_STORAGE_*`, `AGENTFLOW_OTLP_ENDPOINT`, `agentflow.ai.provider` + `agentflow.ai.provider.openai.*` |
 
 > **Never committed:** `FLYWAY_PASSWORD`, `AGENTFLOW_REDIS_PASSWORD`, `AGENTFLOW_SERVICE_CLIENT_SECRET`,

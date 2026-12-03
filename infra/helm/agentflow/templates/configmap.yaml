@@ -28,4 +28,15 @@ data:
   AGENTFLOW_KEYCLOAK_ISSUER_URI: {{ .Values.keycloak.issuerUri | quote }}
   AGENTFLOW_SECURITY_AUDIENCE: {{ .Values.keycloak.audience | quote }}
 {{- end }}
+# The storage wiring rendered from the dedicated storage block (S15-23): the non-secret
+# endpoint / bucket / region the kubernetes profile reads (AGENTFLOW_OBJECT_STORAGE_*).
+# The kubernetes profile has no default endpoint, so enabled=true without an endpoint
+# fails the boot loudly (S01-17). Credentials never ride in this block — they arrive via
+# envFrom secretRef (S15-09).
+{{- if .Values.storage.enabled }}
+  AGENTFLOW_OBJECT_STORAGE_ENABLED: "true"
+  AGENTFLOW_OBJECT_STORAGE_ENDPOINT: {{ .Values.storage.endpoint | quote }}
+  AGENTFLOW_OBJECT_STORAGE_BUCKET: {{ .Values.storage.bucket | quote }}
+  AGENTFLOW_OBJECT_STORAGE_REGION: {{ .Values.storage.region | quote }}
+{{- end }}
 {{- end }}

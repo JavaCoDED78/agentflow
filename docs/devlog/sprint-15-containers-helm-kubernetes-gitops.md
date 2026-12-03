@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-23 — Garage bucket and runtime credentials in Kubernetes (P0)](#s15-23--garage-bucket-and-runtime-credentials-in-kubernetes-p0)
 - [S15-22 — Garage in the demo cluster (P0)](#s15-22--garage-in-the-demo-cluster-p0)
 - [S15-21 — Keycloak in the demo cluster (P0)](#s15-21--keycloak-in-the-demo-cluster-p0)
 - [S15-20 — Local-cluster Redis chart (P1)](#s15-20--local-cluster-redis-chart-p1)
@@ -1215,7 +1216,7 @@ The demo cluster (`agentflow-local`) carries an internal Keycloak. The chart liv
 - **ServiceAccount** — created, `automountServiceAccountToken: false`, no RBAC. Garage dials no Kubernetes API.
 - **ConfigMap** — the non-secret `garage.toml`, mounted read-only at `/etc/garage.toml`: `metadata_dir`/`data_dir` under `/var/lib/garage`, `db_engine = "sqlite"`, `replication_factor = 1`, `rpc_bind_addr`, `[s3_api]` with `s3_region = "garage"`, `api_bind_addr`, `root_domain = ".s3.garage.localhost"` (inert for path-style addressing, kept to match the Compose contract). The RPC secret is **never** in the ConfigMap — it arrives via `envFrom: secretRef`.
 - **NetworkPolicy** — `podSelector` on the garage pods, ingress-only on port 3900 from the API/worker roles (`app.kubernetes.io/role` matching `api`/`workflow-worker`/`ingestion-worker`, app-chart identity: `appName=agentflow`, `appReleaseName=agentflow`, release-namespace selector), deny-all egress (`egress: []`). No ipBlock, no host, no external.
-- **Bootstrap** — `--default-bucket` + `GARAGE_DEFAULT_BUCKET=agentflow` (non-secret, in values) + `GARAGE_DEFAULT_ACCESS_KEY` / `GARAGE_DEFAULT_SECRET_KEY` / `GARAGE_RPC_SECRET` from the pre-created Secret `agentflow-garage-secret` — the same boot contract as the Compose `core` profile. This is the **demo** contract: the bucket + default access key are created at first boot from the Secret. The runtime-credential provisioning (a least-privilege, non-default key) belongs to S15-23 — this task does not replace it.
+- **Bootstrap** — `--default-bucket` + `GARAGE_DEFAULT_BUCKET=agentflow` (non-secret, in values) + `GARAGE_DEFAULT_ACCESS_KEY` / `GARAGE_DEFAULT_SECRET_KEY` / `GARAGE_RPC_SECRET` from the pre-created Secret `agentflow-garage-secret` — the same boot contract as the Compose `core` profile. This is the **demo** contract: the bucket + default access key are created at first boot from the Secret. The runtime-credential provisioning (a least-privilege, non-default key) landed with S15-23 — see the S15-23 section below; this task does not replace it.
 - **values.yaml** — non-secret; every credential arrives by name-only `secretRef`. **values.schema.json** — refuses an out-of-range port, an unknown key inside `secretRef` (`password: …` — the schema's `additionalProperties: false`), a missing required key, an out-of-range replica, any `replicas` other than 1, a shape change in the pod/security contexts, and `replication_factor` other than 1.
 - **Gate** — `scripts/check-helm-garage.sh` (executable): 6 gates — helm lint; schema negatives (out-of-range port, secret-bearing unknown key, missing required key — all refused); the rendered shape (one StatefulSet of exactly the expected properties — 1 replica, meta+data volume templates 1Gi/5Gi, pinned digest render, `--single-node` args, non-root, read-only rootfs, drop ALL, no admin API, checksum annotation, startup/liveness/readiness probes, `envFrom` with `optional: false`, the Secret referenced by name only); secrets-never-in-render (no `rpc_secret`/password/`.pem`/token material anywhere); no external exposure (no Ingress/LoadBalancer/NodePort/TLS/cert-manager/admin API); and two self-tests (a planted LoadBalancer Service and planted `rpc_secret` material — the gate must fail on both).
 
@@ -1242,10 +1243,75 @@ The local kind cluster previously **had no Garage at all** — the app chart ren
 ### Honest limits (not done, deliberately)
 
 - **The demo bootstrap is the compose-equivalent contract, not a production path.** The image is pinned and the ingress is bounded, but a single-node `replication_factor = 1` Garage with a Namespaced PVC and a default bucket is a **local demo profile**: no replication, no backup, no HA, no SLO — production uses a real multi-node Garage (or another S3-compatible store) with explicit layout management, which is **not** this chart.
-- **The S3 root credential lives in the demo Secret** — the bucket is created by the `--default-bucket` bootstrap at first boot; the runtime-credential provisioning (a least-privilege, non-default key, an idempotent provisioning Job/script) is **S15-23**'s contract, not this task's. The chart's Secret reference is name-only (`optional: false` — a missing Secret fails loudly, never silently empty).
-- **The app's egress to Garage (port 3900) is not wired here** — the app chart's egress destinations (`postgres`, `redis`, `kafka`, `keycloak`) are unchanged; wiring the app's storage role to the in-cluster Garage is S15-23's work. This chart's ingress Rules are rendered and applied for the app chart to pick up when it declares the destination.
+- **The S3 root credential lives in the demo Secret** — the bucket is created by the `--default-bucket` bootstrap at first boot; the runtime-credential provisioning (a least-privilege, non-default key, an idempotent provisioning script) landed with S15-23 — see the S15-23 section below; this chart still deliberately does not create it. The chart's Secret reference is name-only (`optional: false` — a missing Secret fails loudly, never silently empty).
+- **The app's egress to Garage (port 3900) is wired by the app chart** (S15-23) — the three storage roles (`api` / `workflow-worker` / `ingestion-worker`) egress to the Garage Service. This chart's ingress Rules are rendered and applied for the app chart to pick up — the app chart picks them up when it declares the destination.
 - **NetworkPolicy enforcement** — the local kind cluster (`kindnet` CNI) does **not** enforce NetworkPolicy at the packet level (same honest limitation as the Redis/Keycloak charts, recorded in `infra/helm/README.md`); the ingress rules are rendered and applied but not enforced locally. A managed cluster with a policy-enforcing CNI (Cilium/Calico) would reject a cross-role call by construction.
 - **The pod-restart persistence proof is at the object/sha256 level**, not a data-repair proof — `garage repair` / volume lifecycle are the operator's tools, not this chart's.
 - **No Argo CD sync** — the chart is not a GitOps-managed workload (the app chart is, S15-14); the Redis/Keycloak charts are not either. The whitelist in `infra/argocd/agentflow-project.yaml` covers only the stateless kinds the app chart renders, and the Garage chart is deliberately **not** added to it — a persistent-workload chart would need an explicit recorded approval AND a whitelist change, never a silent one.
 
 **No ADR** — no new module edge, no persistence/schema/contract change; the Garage chart is infrastructure config (the same kind of change as the Redis/Keycloak charts).
+
+---
+
+## S15-23 — Garage bucket and runtime credentials in Kubernetes (P0)
+
+### What changed
+
+**An idempotent admin/provisioning path (`scripts/garage-provision-k8s.sh`) + the app chart's storage wiring.**
+
+- **`scripts/garage-provision-k8s.sh`** (new, executable) — the admin/provisioning path (`ADR-024` rule 5). It shells into the Garage StatefulSet pod over the container-local RPC (never a host-local Garage, never the API's credential) and **idempotently**:
+  - creates the private bucket if missing (website access verified off — refused otherwise);
+  - creates a **least-privilege runtime key** if missing (read+write on the bucket only — never `--owner`, never `--create-bucket` — and re-verifies/removes drift: the key is granted exactly `RW`, cannot create buckets, is not the instance admin);
+  - writes the key credentials into the **runtime Secret** `agentflow-garage-runtime-secret` (distinct from the demo bootstrap Secret `agentflow-garage-secret`, never the same object) — only at key creation time, credential values carried exclusively in temp files (600, deleted at exit) + the `kubectl` stdin pipe, never on a command line, never printed, never in Git;
+  - **rotation mode** (`--new-key <name>`) creates/grants a NEW key, re-points the runtime Secret at it, and leaves the old key untouched — the operator verifies the new key serves the app and deletes the old key by hand;
+  - **re-run is always safe** — when the runtime Secret is already provisioned, the script resolves the key the Secret references (by access key ID, a public identifier) and verifies THAT key, never the `--key` default and never re-creating a rotated-and-deleted key.
+- **App chart storage block**:
+  - `infra/helm/agentflow/values.yaml` — a `storage:` block (`enabled: false` default, `endpoint`/`bucket`/`region` — the default render stays inert).
+  - `infra/helm/agentflow/values.schema.json` — a `storage` schema that **requires** `endpoint` when `enabled: true` (pattern `^https?://`), `bucket` when enabled, `enabled`/`bucket`/`region`/`endpoint` types, and refuses unknown keys inside the block (`additionalProperties: false`).
+  - `infra/helm/agentflow/templates/configmap.yaml` — renders the non-secret `AGENTFLOW_OBJECT_STORAGE_ENABLED`/`ENDPOINT`/`BUCKET`/`REGION` entries into the ConfigMap (the credentials never ride here). Only for roles with `storage: true`, renders one name-only `envFrom: secretRef` entry per role pointing at the runtime Secret.
+  - `infra/helm/agentflow/templates/networkpolicy.yaml` — the three storage roles (`api` / `workflow-worker` / `ingestion-worker`) egress to the Garage Service on port 3900 (`agentflow-garage-agentflow-garage`, namespace selector from the app chart's own release). Keycloak/Redis/Garage are NOT in this destination; the Garage chart's ingress rule is the other half of the contract.
+  - `infra/helm/agentflow/values-local.yaml` — `storage: enabled: true` with the in-cluster endpoint `http://agentflow-garage-agentflow-garage:3900` and `secretName: agentflow-garage-runtime-secret`.
+  - `apps/agentflow-app/src/main/resources/application-kubernetes.yml` — `agentflow.storage.enabled` bound from `AGENTFLOW_OBJECT_STORAGE_ENABLED` (default `false`), `endpoint`/`bucket`/`region` from `AGENTFLOW_OBJECT_STORAGE_ENDPOINT`/`BUCKET`/`REGION` — **no default endpoint**: with storage enabled, a missing endpoint fails boot loudly (S01-17). The credentials come from the runtime Secret via `envFrom` — never from configuration.
+- **Gates** — `scripts/check-helm-secrets.sh` (unchanged behavior, now exercises the storage Secret-ref-only path) and `scripts/check-helm-network-policies.sh` (Gate 5 now requires the Garage egress destination `3900` on the three storage roles and rejects it on the **non-storage** `migrations` role; stale comment 10→3900; the two self-tests remain the planted `ipBlock` egress rule and the planted ingress rule in the `workflow-worker` role).
+- **Docs** — `scripts/README.md` (new `garage-provision-k8s.sh` section), `infra/helm/README.md` (storage block + egress 3900), `docs/deployment/configuration.md` (app-side storage wiring, required/optional table, bootstrap bullet), `docs/storage/garage-s3.md` §3.3 (runtime credentials, rotation), `docs/architecture/object-storage.md` (S15-23 lands), `docs/architecture/README.md` (storage landed — `S15-22`/`S15-23`), `docs/runbooks/deployment.md` (pre-flight bullet + rotation link), `infra/helm/garage/README.md` + `values.yaml` comment (runtime-credentials wiring landed), devlog S15-22/`docs/architecture/README.md` (stale `S15-23`-pending phrasing removed), 406 links — 0 broken.
+
+### Why
+
+S15-23 (P0): "автоматизировать Garage bucket и runtime credentials в Kubernetes. Действия: создать idempotent provisioning Job/script для bucket и runtime access key; хранить admin/provisioning и application credentials в разных Secret references; передавать runtime credentials только API/ingestion/workflow роли, которым нужен storage; не помещать secrets в Helm values, ConfigMap, Git или logs; описать rotation без потери доступа к существующим объектам."
+
+S15-22 shipped the Garage chart; S15-23 wires the app to it. The bootstrap Secret (`agentflow-garage-secret`) is the **demo** root credential — the app must not read it. S15-23 delivers a least-privilege runtime credential for the three storage roles and makes the app chart own the whole wiring: an opt-in storage block (default off — the default render stays storage-inert), a schema-enforced required endpoint (fail-loud), name-only Secret references, bounded egress, and a rotation procedure that never locks the app out of the bucket.
+
+### Verification (all run live in this session)
+
+**Gates (all exit 0)**
+
+- `helm lint infra/helm/agentflow` — **PASS**.
+- `helm template agentflow infra/helm/agentflow` (default) — **PASS** (no storage entries, no secretRef).
+- `helm template agentflow infra/helm/agentflow -f values-local.yaml` — **PASS** (storage enabled, endpoint `http://agentflow-garage-agentflow-garage:3900`, `envFrom: secretRef` name-only per storage role, Garage egress on port 3900 for the three storage roles).
+- Negative schema test — `storage: enabled: true` **without** `endpoint` → **REJECTED** (`storage: endpoint is required`).
+- `bash scripts/check-helm-secrets.sh` — **PASS** (secrets-never-in-render; the runtime Secret is referenced by name only, no credential material).
+- `bash scripts/check-helm-network-policies.sh` — **PASS**, with two self-tests: planted `ipBlock` egress rule → **REJECTED** (an external host must never appear); planted ingress rule in the `workflow-worker` role → **REJECTED** (a worker ingress rule is a leak). Gate 5 now also requires the Garage egress destination `3900` on the three storage roles and rejects it on the **non-storage** `migrations` role.
+- `bash scripts/check-helm-garage.sh` — **PASS**.
+- `bash scripts/check-helm-service-accounts.sh` — **PASS** (three role SAs, no migrations SA, no Job SA).
+- `git diff --check` — clean.
+
+**Live cluster** (all against the local kind cluster, namespace `agentflow-local`)
+
+- **Runtime Secret written + verified** — `garage-provision-k8s.sh` creates the bucket (already existed), verifies it private (`website: false`), creates the runtime key (`agentflow-runtime`, `GK4fe4be334d9f43758848f705`, RW, never owner, never create-buckets) and writes the runtime Secret (`agentflow-garage-runtime-secret`, distinct from `agentflow-garage-secret`).
+- **Image rebuild + load** — `docker build -t agentflow:local -f infra/docker/Dockerfile .` — **PASS** (10m06s, `BUILD SUCCESSFUL`) → `kind load docker-image agentflow:local --name agentflow-local` → `kubectl rollout restart` on the three app deployments — all three pods Running with the new image.
+- **Pod env** — `AGENTFLOW_OBJECT_STORAGE_ENABLED=true`, `ENDPOINT=http://agentflow-garage-agentflow-garage:3900`, `BUCKET=agentflow`, `REGION=garage`, `ACCESS_KEY=GK4fe4be334d9f43758848f705` (runtime key, never the bootstrap key).
+- **App boot log** — `agentflow.storage: S3 client created (endpoint=http://agentflow-garage-agentflow-garage:3900, bucket=agentflow, region=garage, path-style=true, connection-timeout=5s, request-timeout=30s, max-retries=3)` + the streaming-put client (maxAttempts=1) — the runtime credentials bound at startup; no crash.
+- **Bare `/actuator/health`** (port-forward) — **UP** (aggregate) with the new image; `/actuator/health/storage` correctly 404s (no storage group pinned by the kubernetes profile — see honest limits).
+- **Repeat deploy** — `helm upgrade agentflow ... -f values-local.yaml` (revision 16 → 17) — **PASS**, no pod restart (same manifests), and the script verify pass confirms the bucket is private and the runtime key is RW, never owner.
+- **Live rotation** — `bash scripts/garage-provision-k8s.sh --new-key agentflow-runtime-2` — **PASS**: creates/grants the new key (`GKc07ac797578c04acb67b3cab`, RW, never owner, never create-buckets), re-points the runtime Secret at it. `kubectl rollout restart` on the three app deployments → pods running with the new key in env. Bare `/actuator/health` — **UP**. Old key deleted by hand (`/garage key delete agentflow-runtime`) — confirmed gone (`404 NoSuchAccessKey`). New key re-verified — still `RW` on the bucket, never owner. Bare `/actuator/health` — **UP**.
+- **Post-rotation default re-run** — `bash scripts/garage-provision-k8s.sh` (no args) — **PASS**, **verify-only**: resolves the key the Secret actually references (the rotated `agentflow-runtime-2`), verifies it, does **not** re-create the default `agentflow-runtime` key (still absent from the key list) and does **not** re-point the Secret.
+
+### Honest limits (not done, deliberately)
+
+- **The storage health contributor's dedicated group endpoint is not pinned.** The bare `/actuator/health` aggregates the `StorageHealthIndicator` (it reports UP in the aggregate), but no group (`management.endpoint.health.group.storage.include: storage`) is pinned by the kubernetes profile — `/actuator/health/storage` correctly 404s. A dedicated group is a one-line change if the operator wants it; the docs describe the shape, not a claim of a dedicated endpoint.
+- **The app's S3 round-trip on the live cluster is not re-proven by this task.** The app's health is UP and the S3 client is created with the runtime credentials; the document-upload path is proven by the contract suite (`GarageS3AdapterIT`, S10-02G), not by this task. The rotation verification is at the health/env/key level — the round-trip is a `S10-02G` property, not a `S15-23` one.
+- **NetworkPolicy is rendered and applied but not packet-enforced** by the local kind cluster (`kindnet` CNI) — the same honest limitation as the Redis/Keycloak charts.
+- **The image rebuild reported an honest failure first.** The first docker build attempt failed at the gradle-wrapper download phase (~56 min in, SSL read error — a transient network issue inside the container); a re-run succeeded (download completed in 2.4s, `BUILD SUCCESSFUL` in 10m06s). The task is not blocked by this — the first failure is recorded here, not papered over.
+- **The demo bootstrap is the compose-equivalent contract.** The bootstrap Secret `agentflow-garage-secret` (default access key) stays as the chart's first-boot contract and is never reused as the runtime credential — the app reads only the runtime Secret.
+
+**No ADR** — no new module edge, no persistence/schema/contract change; the storage wiring is infrastructure config (the same kind of change as the Garage/Keycloak/Redis charts).

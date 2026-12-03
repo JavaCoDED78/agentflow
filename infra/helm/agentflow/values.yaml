@@ -220,6 +220,23 @@ keycloak:
   #   http://agentflow-keycloak-agentflow-keycloak:8080/realms/agentflow
   audience: "agentflow-api"
 
+# Object storage (Garage, S3-compatible — S15-23) — the app connects to the demo-cluster
+# Garage (infra/helm/garage). This chart does not render the Garage service itself (a
+# sibling chart does); it only renders the non-secret wiring the kubernetes profile reads:
+# AGENTFLOW_OBJECT_STORAGE_ENABLED / _ENDPOINT / _BUCKET / _REGION. Credentials never ride
+# in this block — they arrive via a per-role secretRef (the runtime Secret), naming only the
+# Secret (scripts/garage-provision-k8s.sh provisions it; the runtime key carries read+write —
+# never owner, never bucket creation — and is DISTINCT from the demo bootstrap Secret
+# agentflow-garage-secret). The kubernetes profile has no default endpoint, so enabled=true with
+# a missing endpoint fails boot loudly (S01-17 fail-loud).
+storage:
+  enabled: false
+  # endpoint is REQUIRED when enabled=true (the schema enforces it — the kubernetes
+  # profile has no default endpoint). Set it to the Garage chart's in-cluster Service:
+  #   http://agentflow-garage-agentflow-garage:3900
+  bucket: "agentflow"
+  region: "garage"
+
 # Probes against the actuator health groups (S15-08). Startup proves the app is up and
 # listening — it hits the same process-level availability group as the liveness probe, so a
 # slow boot (and a transient provider outage) never fails it. Readiness reports the same
@@ -354,3 +371,6 @@ networkPolicy:
       - name: keycloak
         ports: [8080]
         roles: [api]
+      - name: garage
+        ports: [3900]
+        roles: [api, workflow-worker, ingestion-worker]

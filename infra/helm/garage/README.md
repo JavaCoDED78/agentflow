@@ -61,7 +61,7 @@ committed to Git. The `garage.toml` (rendered by the chart) carries **no** secre
 — it is not a credential.
 
 The runtime-credential provisioning (a least-privilege, non-default key for the app's
-storage role) is **S15-23's** contract — this chart deliberately does not create it.
+storage role) landed with S15-23 — this chart deliberately does not create it.
 
 ## Deploy / verify
 

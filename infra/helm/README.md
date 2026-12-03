@@ -214,8 +214,8 @@ One **NetworkPolicy per workload** — the API, the workflow-worker, the ingesti
 **Egress is bounded to (namespace, ports).** Every egress rule is a namespace selector with a port set — never a CIDR, never a host, never an external destination:
 
 - every policy egresses to **CoreDNS** (`kube-system`, UDP/TCP 53);
-- the API egresses to postgres (5432), redis (6379), Kafka (9092) and Keycloak (8080) in the release namespace;
-- the workers egress to postgres (5432), redis (6379) and Kafka (9092) — never Keycloak;
+- the API egresses to postgres (5432), redis (6379), Kafka (9092), Keycloak (8080) and the Garage S3 API (3900) in the release namespace;
+- the workers egress to postgres (5432), redis (6379), Kafka (9092) and the Garage S3 API (3900) — never Keycloak;
 - the migration Job egresses to postgres (5432) only — never the rest.
 
 `networkPolicy.egress.destinations` is the only knob — `{name, namespace, ports}` — and is **additive**: the default set is always rendered, so a profile that needs egress to another in-namespace service (e.g. an internal S3/Garage endpoint) declares the extra destination explicitly; nothing is rendered beyond what the values declare. `networkPolicy.egress.namespace` defaults to the release namespace and may be overridden — a prod profile whose infrastructure services live in another namespace sets it once.
@@ -352,7 +352,7 @@ NetworkPolicy):
   forces a rollout), startup/readiness/liveness probes via the bundled CLI (`/garage health` —
   the image ships no shell). The bootstrap `--default-bucket` creates the `agentflow` bucket and a
   default access key from the pre-created Secret at first boot — the same boot contract as the
-  Compose `core` profile (the runtime-credential provisioning is S15-23).
+  Compose `core` profile (the runtime-credential provisioning is wired by the app chart's storage block (S15-23)).
 - **Service** — `ClusterIP` only, port 3900 (the S3 API), `targetPort: 3900`. Never
   LoadBalancer/NodePort. The admin API is **not bound** (no `[admin]` section in the rendered
   `garage.toml`) — no admin endpoint exists by construction.
@@ -367,6 +367,25 @@ NetworkPolicy):
 The Secret is created out of band and is never rendered here — the RPC secret and the demo
 bootstrap access key/secret never live in `values.yaml`, the ConfigMap or Git. A missing Secret
 or a missing key fails `helm lint`/the boot loudly — by design.
+
+The **app-side wiring** is the app chart's storage block (S15-23): one shared `storage` values
+block (`enabled`, `endpoint` — required when `enabled`, `bucket`, `region`) rendered as
+`AGENTFLOW_OBJECT_STORAGE_*` ConfigMap entries, plus one name-only `envFrom: secretRef` per
+storage role (api / workflow-worker / ingestion-worker) pointing at the runtime Secret
+(`agentflow-garage-runtime-secret` by default — **distinct** from the bootstrap Secret above,
+never the same object). The runtime key is least-privilege (read+write on the bucket, never
+`--owner`, never `--create-bucket`) and is provisioned idempotently by
+`scripts/garage-provision-k8s.sh` — it shells into the Garage pod (admin path, `ADR-024` rule 5),
+never through the app, and never prints credential material. The local overlay renders the
+storage wiring (`storage.enabled: true`, an in-cluster endpoint) so a local deploy works against
+the demo Garage; the default render leaves storage off.
+
+Three roles carry the runtime Secret: the API (document upload/finalize), the workflow-worker
+(large-payload checkpoints) and the ingestion-worker (document payload read) — the same three
+roles whose NetworkPolicy egress opens port 3900 to the Garage Service. A missing runtime Secret
+is a **boot failure** (`optional: false` — fail loud, never silently empty). The default render
+leaves `storage` off and no runtime Secret is referenced, so a storage-less deploy keeps the
+S15-15/S15-17 live evidence shapes unchanged.
 
 ### Verify
 
