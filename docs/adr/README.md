@@ -43,6 +43,7 @@ each standing constraint to its ADR, so a reader travels between the two.
 | [`ADR-025`](ADR-025-knowledgebase-audit-edge.md) | The document deletion is audited through a new `knowledgebase -> audit` compile edge (`DELETE` verb / `DOCUMENT` resource) | 2026-11-29 | S10-02E | Accepted |
 | [`ADR-026`](ADR-026-tenant-context-http-edges.md) | The tenant is resolved from the verified `TenantContext` at every business endpoint — `workflowdefinition -> identity` / `workflowexecution -> identity` / `knowledgebase -> identity` / `messaging -> identity` / `common -> identity` and `common -> workflowexecution` — and the `agentflow.local.*` local-skeleton default is removed (supersedes ADR-012) | 2026-11-29 | S04-10 follow-up | Accepted |
 | [`ADR-027`](ADR-027-dependency-cve-fixes.md) | Bounded dependency CVE-fix pass for the security gate: Spring Boot 4.1.3, Tika 3.2.2, explicit transitive constraints (swagger-core-jakarta 2.2.56 / lz4 1.11.4 / snappy 1.1.10.9 / bouncycastle 1.85), legacy non-jakarta swagger-annotations excluded from spring-ai-openai — no waivers, registry stays empty | 2026-12-01 | S14-11 follow-up | Accepted |
+| [`ADR-028`](ADR-028-postgresql-kubernetes.md) | PostgreSQL in Kubernetes: CloudNativePG — operator in a dedicated namespace, database in a separate infrastructure namespace, single-instance local profile vs opt-in ha-test overlay, version pinning with the pgvector verification gate, plugin-based backup path (not the deprecated in-core barmanObjectStore) | 2026-12-03 | S02-22 | Accepted |
 
 ## Statuses
 

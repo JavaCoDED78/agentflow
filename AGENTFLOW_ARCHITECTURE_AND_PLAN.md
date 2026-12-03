@@ -1,9 +1,9 @@
 # AgentFlow — архитектура и план разработки
 
-**Версия документа:** 1.3  
+**Версия документа:** 1.4  
 **Актуальность стека:** 15 октября 2026 года  
 **Горизонт:** 16 недель (2–4 месяца)  
-**Формат:** pet-проект backend/system design, один основной разработчик с AI-ассистентом; backlog из 321 атомарной задачи с acceptance criteria  
+**Формат:** pet-проект backend/system design, один основной разработчик с AI-ассистентом; backlog из 337 атомарных задач с acceptance criteria  
 
 ## 1. Цель проекта
 
@@ -73,6 +73,7 @@ AgentFlow — платформа для создания и надёжного �
 | Security / supply chain | Trivy, OWASP Dependency-Check или эквивалент, SBOM CycloneDX, secret scanning | Поиск уязвимостей в зависимостях, контейнерах и случайно закоммиченных секретах. |
 | Runtime | Docker Compose для локальной разработки; Kubernetes (kind или k3d) для локального production-like профиля | Дешёвый старт и постепенный переход к реальному deployment model. |
 | Packaging / GitOps | Helm 4 и Argo CD версии с поддержкой Helm 4; зафиксировать актуальные stable patches | Версионируемые manifests, декларативный deployment и rollback. Проверить поддержку выбранных версий до интеграции. |
+| Kubernetes PostgreSQL lifecycle | **CloudNativePG Operator** через закреплённый официальный Helm chart; PostgreSQL Cluster через CRD | Оператор управляет PostgreSQL instances, PVC, ролями кластера, switchover/failover и восстановлением; версии Operator, PostgreSQL image и pgvector проверяются совместно. Для MVP — локальная single-instance конфигурация, HA — отдельный проверяемый профиль. |
 | API contracts | OpenAPI для HTTP; JSON Schema/AsyncAPI для событий; Avro + Apicurio Registry как расширение | Эволюция контрактов без тихих несовместимых изменений. Для MVP можно начать с версионированного JSON Schema. |
 
 ### 2.1. Совместимость и управление версиями
@@ -80,7 +81,8 @@ AgentFlow — платформа для создания и надёжного �
 - Не устанавливать Spring Framework, Spring Security, Spring Kafka и Jackson вручную поверх Spring Boot BOM без конкретной причины.
 - Spring AI вести через официальный BOM, подходящий версии Boot; не брать milestone/snapshot версии для основного пути.
 - Версию Kafka broker можно обновлять независимо от Spring Kafka, но каждый upgrade должен проходить smoke-test producer/consumer, retry, headers, shutdown и rebalance.
-- PostgreSQL и pgvector должны быть проверены одним интеграционным тестом на том же Docker image, который используется локально и в CI.
+- PostgreSQL и pgvector должны быть проверены одним интеграционным тестом на том же Docker image, который используется локально и в CI; для Kubernetes дополнительно проверить совместимость этого image с выбранной версией CloudNativePG.
+- Версию CloudNativePG Operator, Helm chart, PostgreSQL image, pgvector extension и backup plugin фиксировать как совместимый набор; перед upgrade повторно проверять официальную compatibility matrix и migration notes.
 - Зафиксировать immutable Docker tags или digests для критичных зависимостей; Dependabot/Renovate поднимает PR, а не автоматически меняет production manifests.
 
 ---
@@ -162,7 +164,7 @@ flowchart TB
 2. **`agentflow-app` / workflow-worker deployment** — consumer событий workflow, исполнение шагов, retries, checkpoints, таймауты и восстановление lease.
 3. **`agentflow-app` / ingestion-worker deployment** — извлечение текста, chunking, embeddings, индексация документов. В первом релизе можно запускать эту роль как worker profile того же image.
 4. **`agentflow-mcp-lab` — опциональный отдельный сервис** — пара безопасных демонстрационных инструментов по MCP для изучения tool discovery и transport. Не должен иметь прямого доступа к внутренней БД приложения.
-5. **Infrastructure containers** — PostgreSQL, Kafka, Redis, Garage, Keycloak, OTel Collector, Prometheus, Grafana, Loki, Tempo и, опционально, Schema Registry/Ollama.
+5. **Infrastructure containers/services** — PostgreSQL (в Kubernetes управляется CloudNativePG Operator), Kafka, Redis, Garage, Keycloak, OTel Collector, Prometheus, Grafana, Loki, Tempo и, опционально, Schema Registry/Ollama.
 
 Не все контейнеры должны запускаться в обычном цикле разработки. Использовать профили Compose: `core`, `messaging`, `ai-local`, `observability`, `full`.
 
@@ -513,7 +515,9 @@ flowchart LR
 
 **Infrastructure**
 - Kafka consumer lag;
-- DB pool utilization, query latency и connection errors;
+- DB pool utilization, query latency и connection errors со стороны приложений;
+- PostgreSQL server metrics: active/idle connections, transactions, locks/deadlocks, database size, WAL/archive status, checkpoint activity, disk/PVC utilization и replication lag при наличии replicas;
+- CloudNativePG: состояние instances/primary election, доступность последнего backup, WAL archiving и recovery point;
 - Redis command latency/errors;
 - JVM heap, GC, thread/virtual-thread related indicators, CPU/memory.
 
@@ -538,12 +542,12 @@ flowchart LR
 | Unit | state machine, retry calculations, schema validation, cost budgets, permissions | JUnit, AssertJ, Mockito |
 | Module/architecture | запрещённые зависимости и публичные границы | Spring Modulith verification, ArchUnit |
 | MVC/API | validation, Problem Details, OIDC claims, pagination, idempotency | Spring Boot Test, MockMvc/WebTestClient по выбранному MVC стэку |
-| Integration | migrations, outbox, repository queries, pgvector/FTS, Kafka headers, Redis | Testcontainers 2.x |
+| Integration | migrations, repositories/transactions, outbox, PostgreSQL-specific SQL, pgvector/FTS, Kafka headers, Redis | Testcontainers 2.x с тем же major PostgreSQL/pgvector image, что Compose; Kubernetes smoke/failure tests для CloudNativePG |
 | Contract | OpenAPI diff, JSON Schema compatibility, event envelope, consumer expectations | OpenAPI validation, JSON Schema/AsyncAPI checks; Pact при необходимости |
 | AI deterministic | tool policy, invalid model output, retries, citation construction | fake model/provider, curated fixture corpus |
 | AI evaluation | retrieval/citation quality, structured output, groundedness | versioned eval dataset; реальные LLM-вызовы вне каждого PR |
 | Security | cross-tenant leakage, privilege escalation, SSRF, prompt injection, upload limits | integration tests + scanners + ручные abuse cases |
-| Failure/recovery | worker kill, broker restart, duplicate event, DB outage, stale lease, model timeout | Testcontainers, fault injection scripts |
+| Failure/recovery | worker kill, broker restart, duplicate event, PostgreSQL connection loss/unknown commit, DB pod restart/failover, PVC/backup restore, stale lease, model timeout | Testcontainers, kind/k3d, CloudNativePG test profile и fault injection scripts |
 | Load | throughput, p95/p99, DB pool pressure, Kafka lag, JVM memory | k6, dashboards, JFR/async-profiler по необходимости |
 | E2E | upload → index → run → citations → result | Compose/Kind environment + smoke tests |
 
@@ -577,6 +581,12 @@ agentflow/
     compose/
     docker/
     helm/
+    postgresql/
+      operator/
+      cluster/
+      bootstrap/
+      backup/
+      monitoring/
     argocd/
     observability/
       otel-collector/
@@ -628,6 +638,10 @@ agentflow/
 - API Deployment не должен запускать consumers; worker deployments не должны публиковать контроллеры как публичный вход.
 - Alembic-like migration ordering не требуется; миграции выполняются контролируемым Job/init phase, исключить одновременный старт migration с нескольких replica.
 - Argo CD применяет состояние из Git; rollback/forward-fix process документирован.
+- CloudNativePG Operator/CRD устанавливается раньше PostgreSQL `Cluster` CR; PostgreSQL Cluster и его PVC принадлежат отдельному infrastructure release/namespace, а не app chart. Для GitOps задать sync ordering/waves и не удалять stateful resources при обычном rollback приложения.
+- База должна пройти Ready и bootstrap до Flyway Job; Flyway Job должен завершиться успешно до rollout API/Worker, требующих новой схемы.
+- Backup plugin, WAL archive destination и Secret references version-controlled без самих credentials; restore drill выполняется в отдельный Cluster.
+- Для PostgreSQL использовать internal read-write/read-only Services; не публиковать DB через Ingress/NodePort.
 - Убедиться в совместимости выбранного Argo CD и Helm 4 до того, как делать их обязательным блокером проекта.
 
 ---
@@ -655,8 +669,8 @@ agentflow/
 | Спринт | Документация, которую создаём или обновляем | Проверка готовности |
 |---|---|---|
 | 1 | README skeleton и quickstart, `docs/README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, шаблоны PR/issue | Новый разработчик запускает проект по README с чистого checkout |
-| 2 | Domain glossary, context/module map, архитектурные диаграммы, ADR index и шаблон, ADR-021 (роль Redis), ADR-024 (Object Storage), `docs/architecture/object-storage.md` | Диаграммы, storage contract и ADR согласованы с реальными границами модулей |
-| 3 | Database/migration guide, API conventions, OpenAPI и примеры ошибок | Миграции и API-контракты проверяются автоматизированно |
+| 2 | Domain glossary, context/module map, архитектурные диаграммы, ADR index и шаблон, ADR-021 (Redis), ADR-024 (Object Storage), ADR-028 (PostgreSQL Kubernetes), `docs/architecture/object-storage.md`, `docs/architecture/postgresql-kubernetes.md` | Module/storage/database boundaries и ADR согласованы с архитектурой и backlog |
+| 3 | Database/migration guide, database configuration reference, schema conventions, persistence/repository guide, API conventions, OpenAPI и примеры ошибок | Пустая БД мигрируется с нуля; repositories/transactions проверяются на PostgreSQL Testcontainers |
 | 4 | Authentication/authorization guide, tenant claims, local login runbook, политика rate limit API, tenant membership и тестовые identities realm | Инструкция проверяется OIDC и cross-tenant тестами |
 | 5 | Workflow DSL reference, schema examples, state-machine diagram | Все примеры графов проходят validator |
 | 6 | Kafka topic/event catalog, event envelope, delivery/idempotency guarantees | Имена, schemas и описания совпадают с тестами и конфигурацией |
@@ -666,9 +680,9 @@ agentflow/
 | 10 | RAG pipeline, ingestion lifecycle, retrieval filters, citations и eval corpus, Garage document storage lifecycle, delete/reconciliation runbook | Описанный сценарий upload → index → retrieve → delete повторяется локально; orphan cleanup и outage recovery проверяются тестами |
 | 11 | Agent security/threat model, MCP setup, human approval lifecycle | Документированы threat boundaries, allowlist и проверка approval |
 | 12 | Usage/cost model, quotas, audit events, DLQ/redrive runbooks, `docs/architecture/redis-usage.md` и `docs/runbooks/redis-outage.md` | Операции бюджета и DLQ имеют проверяемые инструкции и ограничения доступа |
-| 13 | Observability handbook, metric catalogue, dashboards/alerts-as-code и runbooks, метрики Redis и rate limiter | Полный telemetry stack восстанавливается из Git |
+| 13 | Observability handbook, metric catalogue, dashboards/alerts-as-code и runbooks, метрики Redis/rate limiter и PostgreSQL/CloudNativePG | PostgreSQL server и application pool метрики собираются; dashboard/alerts восстанавливаются из Git |
 | 14 | Test strategy, failure matrix, benchmark methodology и отчёт измерений | Все утверждения о надёжности/производительности имеют evidence |
-| 15 | Deployment guide, configuration reference, secrets/rollback/upgrade runbooks, параметры Redis/Keycloak/Garage, Garage backup/restore runbook | Развёртывание выполняется по документации на чистом локальном кластере; Garage PVC и restore проверены |
+| 15 | Deployment guide, configuration reference, secrets/rollback/upgrade runbooks, параметры Redis/Keycloak/Garage/PostgreSQL, CloudNativePG manifests, PostgreSQL backup/PITR и restore runbooks | Чистый k8s deploy создаёт PostgreSQL Cluster/PVC; migration Job, backup и восстановление проверены |
 | 16 | README/release notes/CHANGELOG finalization, broken-link и docs build checks, release readiness | Quickstart и критические инструкции проверены на clean-room окружении |
 
 **Ритм обновления:** по ходу спринта автор меняет профильный документ и `CHANGELOG.md` вместе с кодом; в конце спринта ответственный за задачу проверяет README, ссылки и примеры, а review подтверждает совпадение документа с реализацией. Финальная документационная работа в Sprint 16 — это верификация и выпуск, а не написание документации с нуля.
@@ -735,9 +749,9 @@ agentflow/
 Приёмка: реальные credentials и локальные env files не tracked.
 
 ### S01-12 — настроить PostgreSQL Compose service (P0)
-Действия: выбрать pinned PostgreSQL 18.x image; добавить volume, healthcheck, отдельную dev database и конфигурацию через env.
-Результат: рабочий PostgreSQL container.
-Приёмка: сервис healthy после старта и сохраняет данные между рестартами volume.
+Действия: выбрать pinned PostgreSQL 18.x image; добавить volume, healthcheck, отдельную dev database и конфигурацию через env; использовать Compose service для local development/integration, не считать его Kubernetes deployment. Kubernetes lifecycle основной БД реализуется отдельно через CloudNativePG в Sprint 15.
+Результат: рабочий PostgreSQL Compose service для local development.
+Приёмка: сервис healthy после старта и сохраняет данные между рестартами volume; приложение подключается через Compose service name; Kubernetes manifests не дублируют эту конфигурацию и разрабатываются в Sprint 15.
 
 ### S01-13 — настроить Redis Compose service (P0)
 Действия: добавить pinned Redis 8.x image, healthcheck, dev credentials при необходимости и persistence policy для local profile.
@@ -868,7 +882,7 @@ agentflow/
 Приёмка: применимые архитектурные риски рассматриваются в review.
 
 ### S02-15 — опубликовать архитектурный индекс (P0)
-Действия: собрать `docs/architecture/README.md`; связать context diagram, module map, glossary, error taxonomy и ADR; указать текущие архитектурные ограничения и список отложенных решений; сверить названия модулей и внешних систем с build/repository; добавить ссылки на Object Storage contract и ADR-024.
+Действия: собрать `docs/architecture/README.md`; связать context diagram, module map, glossary, error taxonomy и ADR; указать текущие архитектурные ограничения и список отложенных решений; сверить названия модулей и внешних систем с build/repository; добавить ссылки на Object Storage contract/ADR-024 и PostgreSQL Kubernetes architecture/ADR-028.
 Результат: единая навигационная страница по архитектуре.
 Приёмка: от README до каждой актуальной архитектурной диаграммы/ADR можно дойти по ссылкам; нет противоречащих описаний владельцев модулей.
 
@@ -902,7 +916,12 @@ agentflow/
 Результат: согласованные архитектурные документы и checklist.
 Приёмка: README/architecture index ведут к `docs/architecture/object-storage.md` и ADR-024; diagram, module map и backlog не противоречат друг другу.
 
-**Gate Sprint 2:** модули имеют владельцев, границы защищены тестами, первые ADR отражают фактическую архитектуру; Object Storage contract, module ownership и consistency/security policy утверждены.
+### S02-22 — оформить ADR-028 «PostgreSQL в Kubernetes: CloudNativePG» (P0)
+Действия: сравнить самостоятельный StatefulSet/ручное администрирование с PostgreSQL Operator; принять CloudNativePG как целевой способ управления PostgreSQL в локальном Kubernetes-профиле; зафиксировать отдельный namespace оператора и отдельный `Cluster` custom resource для базы; определить стартовую topology `instances: 1` для обычного local/demo профиля и отдельный `ha-test` overlay с тремя instances для демонстрации репликации/failover; определить правила выбора и pinning версий Operator Helm chart, PostgreSQL 18 image и pgvector extension; явно предусмотреть проверку, что выбранный PostgreSQL image действительно содержит совместимую extension `vector` (при необходимости — собственный воспроизводимый CNPG-compatible image); описать StorageClass/PVC, внутренние read-write/read-only Services, DB roles, Secrets, TLS, NetworkPolicy, migration Job, backup/WAL/PITR и restore; выбрать backup plugin path CloudNativePG и не создавать новую конфигурацию на deprecated in-core `barmanObjectStore`; проверить prerequisites backup plugin (включая cert-manager, если он требуется выбранному chart); рассматривать Garage как backup target только после отдельного S3 compatibility test, иначе выбрать проверенное object storage; записать ограничения single-instance local topology и то, что она не является HA.
+Результат: `docs/adr/ADR-028-postgresql-kubernetes.md` и `docs/architecture/postgresql-kubernetes.md`.
+Приёмка: ADR содержит Context/Alternatives/Decision/Consequences; описан пошаговый порядок Operator → Cluster/PVC → bootstrap roles/database → migration Job → API/Workers; версии и совместимость PostgreSQL 18/pgvector/Operator/backup plugin имеют проверяемый источник; single-instance и HA-test profiles не смешиваются; ADR добавлен в `docs/adr/README.md` и архитектурный индекс.
+
+**Gate Sprint 2:** модули имеют владельцев, границы защищены тестами, первые ADR отражают фактическую архитектуру; Object Storage contract и PostgreSQL Kubernetes decision утверждены, включая module ownership, consistency/security policy и способ управления stateful database.
 
 ---
 
@@ -995,7 +1014,31 @@ agentflow/
 Результат: developer guide для API и PostgreSQL.
 Приёмка: все примеры соответствуют OpenAPI; инструкции миграций соответствуют выбранному Flyway/Liquibase; документация не описывает неподдерживаемые endpoints.
 
-**Gate Sprint 3:** schema строится с нуля, API работает, errors и OpenAPI стабильны; временный local identity bypass удаляется в следующем спринте.
+### S03-18 — реализовать типизированную конфигурацию PostgreSQL DataSource и connection pool (P0)
+Действия: создать отдельную конфигурацию подключения через стандартные Spring Boot properties/`@ConfigurationProperties`, не внедряя JDBC URL и credentials в код; читать host/port/database/user/password из environment/Secret references; настроить Hikari pool через managed dependency versions; определить connect/validation/connection timeout, maximum pool size, minimum idle, max lifetime и безопасные defaults; рассчитать суммарный connection budget как `pool max × максимальное число API/worker replicas` с резервом для migration job, monitoring и operator; различать Compose, Testcontainers и Kubernetes endpoints; запретить автоматический fallback на локальную/embedded БД при ошибке подключения; обеспечить fail-fast для обязательной конфигурации и не печатать credentials/JDBC password в логах.
+Результат: PostgreSQL DataSource configuration и `docs/architecture/database-configuration.md`.
+Проверки: запуск через Compose; запуск integration profile с PostgreSQL Testcontainers; проверка некорректной конфигурации и исчерпания pool.
+Приёмка: API подключается к PostgreSQL через внешнюю конфигурацию; отсутствующие обязательные параметры дают понятную startup error; секреты не попадают в логи; pool limits согласуются с бюджетом соединений и количеством runtime replicas.
+
+### S03-19 — реализовать tenant-aware repositories для базовых workflow definitions (P0)
+Действия: на основании выбора S03-08 реализовать repositories и mapping для `tenants`, `workflow_definitions`, `workflow_definition_versions`; все read/update/delete queries принимать доверенный `tenantId` из application context, а не из пользовательского SQL/JSON; обеспечить tenant-scoped `findById`, list с ограниченной pagination, стабильной сортировкой и maximum page size; обработать unique/FK violations и optimistic-lock conflicts в прикладные ошибки; не возвращать JPA/JDBC persistence entities непосредственно из REST API; написать repository tests на реальные PostgreSQL constraints и generated SQL.
+Результат: базовый PostgreSQL repository layer для tenant/workflow modules.
+Проверки: repository integration tests с двумя tenant; list/get/update и негативный cross-tenant сценарий.
+Приёмка: запросы не могут прочитать/изменить запись другого tenant; pagination ограничена; constraints enforced самой БД; DTO и persistence model разделены.
+
+### S03-20 — определить и реализовать транзакционные границы persistence layer (P0)
+Действия: определить `@Transactional` boundaries для создания и изменения workflow definitions; зафиксировать read-only transactions для запросов; не держать DB transaction открытой во время LLM, HTTP, Kafka network calls или длительной обработки файла; подготовить единый transaction manager для выбранного persistence approach; описать правила атомарного сохранения aggregate state вместе с outbox row (полная outbox реализация выполняется в Sprint 6); проверить rollback при ошибке записи нескольких связанных сущностей; сохранить optimistic locking и unique constraints как защиту от гонок; определить, какие операции допускают повтор по idempotency key.
+Результат: `docs/architecture/database-transactions.md` и транзакционные application services.
+Проверки: commit/rollback integration tests, concurrent update test и проверка отсутствия длинной транзакции вокруг внешнего вызова.
+Приёмка: связанное состояние либо фиксируется целиком, либо полностью откатывается; DB transactions не охватывают долгие внешние вызовы; outbox transaction boundary совместим с S06 реализацией.
+
+### S03-21 — расширить PostgreSQL persistence integration suite (P0)
+Действия: зафиксировать PostgreSQL 18 container image в Testcontainers; использовать тот же major image, что и Compose, и совместимый pgvector image для последующих Sprint 10 tests; проверять Flyway migrations from empty schema, повторный запуск application against migrated schema, repositories, JSONB round-trip, constraints, indexes, pagination, optimistic locking, transaction rollback, tenant predicates и pool shutdown; не использовать H2 как замену PostgreSQL-specific behavior; обеспечить уникальные схемы/базы и cleanup между тестами; собрать читаемую диагностику контейнера при failure.
+Результат: расширенный PostgreSQL integration test suite в `integrationTest`.
+Проверки: повторный запуск suite на чистом checkout и в CI; проверка, что тесты не требуют внешнего PostgreSQL.
+Приёмка: PostgreSQL-specific tests проходят на закреплённом PostgreSQL 18 image; миграции и repositories воспроизводимы; минимум один конкурентный и один cross-tenant negative scenario выполняются автоматически.
+
+**Gate Sprint 3:** schema строится с нуля, PostgreSQL DataSource/repositories/transactions проверены на настоящем PostgreSQL, API работает, errors и OpenAPI стабильны; временный local identity bypass удаляется в следующем спринте.
 
 ---
 
@@ -2069,7 +2112,13 @@ agentflow/
 Результат: Redis и rate limit наблюдаемы.
 Приёмка: cardinality test S13-19 покрывает новые метрики; при остановке Redis растёт метрика ошибок и срабатывает alert в тестовом окружении; dashboard и alert provisioned из Git; в telemetry нет ключей, значений и токенов.
 
-**Gate Sprint 13:** end-to-end trace виден; metrics pipeline, dashboards, alerts и datasources versioned; telemetry stack восстанавливается из Git.
+### S13-23 — инструментировать PostgreSQL и CloudNativePG server metrics (P0)
+Действия: разделить метрики JDBC/Hikari connection pool приложения и метрики PostgreSQL server; для CloudNativePG использовать поддерживаемый текущей версией metrics endpoint/exporter (стандартный metrics port 9187) и внутренний scrape target; если Prometheus Operator/ServiceMonitor не входит в инфраструктуру, добавить явный Prometheus scrape job без зависимости от неустановленных CRD; включить ограниченный набор метрик active/idle connections, transactions, locks/deadlocks, database size, WAL/archive status, checkpoint activity, PVC/disk utilization, backup status и replication lag для HA-test profile; добавить необходимые custom queries через ConfigMap/Secret только после проверки их стоимости; не использовать tenantId, runId, documentId, SQL text или произвольные relation names в labels; создать PostgreSQL dashboard и alerts на connection saturation, disk/PVC capacity, backup/WAL archive failure, replication lag и недоступность primary; создать `docs/runbooks/postgresql-monitoring.md` с диагностикой и безопасными действиями.
+Результат: PostgreSQL/CloudNativePG monitoring config, dashboard, alert rules и runbook.
+Проверки: Prometheus успешно scrape metrics endpoint; test alert срабатывает на контролируемом threshold; cardinality/privacy check проходит.
+Приёмка: видны раздельно app connection pool и server metrics; основные database/backup/storage signals отображаются без высококардинальных labels; dashboard/alerts provisioned из Git; метрики не требуют внешнего доступа к PostgreSQL.
+
+**Gate Sprint 13:** end-to-end trace виден; metrics pipeline, dashboards, alerts и datasources versioned; telemetry stack восстанавливается из Git; PostgreSQL server, storage/backup и application pool metrics доступны с проверенными alerts.
 
 ---
 
@@ -2178,7 +2227,7 @@ agentflow/
 
 ## Sprint 15 — hardening контейнеров, Helm, Kubernetes и GitOps
 
-**Цель:** API и worker roles запускаются как независимые Deployments из одного артефакта; deployment воспроизводим.
+**Цель:** API и worker roles запускаются как независимые Deployments из одного артефакта; PostgreSQL управляется CloudNativePG; stateful deployment, migrations, backup/restore и сетевые границы воспроизводимы.
 
 ### S15-01 — создать multi-stage OCI build (P0)
 Действия: разделить build/runtime stages; копировать только необходимые artifacts; закрепить base image; не передавать secrets через build args/layers.
@@ -2226,9 +2275,9 @@ agentflow/
 Приёмка: Git и rendered manifests не содержат реальные credentials.
 
 ### S15-10 — запускать migrations одним контролируемым Job (P0)
-Действия: создать Kubernetes Job/release step; запретить миграции из каждого app replica; обработать failed migration и диагностику.
-Результат: migration Job.
-Приёмка: параллельный rollout не приводит к конкурентным миграциям.
+Действия: создать Kubernetes Job/release step; запретить миграции из каждого app replica; Job должен запускаться только после готовности PostgreSQL endpoint и provisioning миграционной роли/базы (S15-27…S15-30); передавать миграционные credentials только через Secret reference; задать backoff/deadline и собирать диагностику failed migration; дождаться успешного завершения Job до rollout API/Worker, требующих новой схемы; при ошибке остановить rollout и использовать forward-fix, а не удалять PVC или вручную менять migration history. Детальная привязка Job к CloudNativePG описана в S15-31.
+Результат: контролируемый и повторяемый migration Job.
+Приёмка: migrations выполняются один раз до приложения; параллельный rollout не запускает конкурентные миграции; failed Job блокирует promotion; credentials не попадают в Git, rendered manifests и logs.
 
 ### S15-11 — открыть наружу только API (P0)
 Действия: публиковать API через ingress; DB/Kafka/Redis/Garage и worker endpoints оставить internal; определить исключение для Keycloak: token endpoint доступен клиентам, получающим токен (отдельный ingress host либо документированный port-forward для demo), admin console остаётся internal; определить TLS handling для local/prod-like profiles.
@@ -2305,7 +2354,67 @@ agentflow/
 Результат: Garage NetworkPolicy и storage smoke test.
 Приёмка: разрешённые workloads выполняют CRUD smoke test; произвольный pod/внешний клиент не получает доступ; после restart тестовые данные сохраняются; outage отражается в storage health/metrics без liveness restart loop.
 
-**Gate Sprint 15:** clean Kubernetes deploy проходит, секреты скрыты, API/worker roles отделены, rollback и scale-out протестированы; Garage работает с persistent storage, внутренним доступом и проверенным backup/restore.
+### S15-26 — установить CloudNativePG Operator в Kubernetes (P0)
+Действия: закрепить проверенную stable версию CloudNativePG Operator и официальный Helm chart (версию не задавать как `latest`); установить оператор в отдельный namespace, например `cnpg-system`; version-control Helm values, RBAC и настройки webhook/certificates; убедиться, что CRD `postgresql.cnpg.io` установлены до применения PostgreSQL `Cluster` resource; описать upgrade path оператора и совместимость с Kubernetes/kind/k3d; не устанавливать оператор в namespace приложения; настроить отдельные sync waves/этапы GitOps так, чтобы CRD и controller были готовы до создания database cluster.
+Результат: `infra/postgresql/operator/` с Helm values/инструкцией установки CloudNativePG.
+Проверки: `helm lint`, `helm template`, установка на чистый kind/k3d, проверка CRD и статуса operator Deployment.
+Приёмка: Operator и webhook находятся в Ready; CRD доступен через API server; версии закреплены; повторное применение конфигурации не создаёт дубликаты ресурсов; оператор не публикуется через внешний Ingress.
+
+### S15-27 — создать PostgreSQL Cluster CR на PostgreSQL 18 с pgvector (P0)
+Действия: создать декларативный `Cluster` custom resource в отдельном namespace базы; для обычного local/demo профиля начать с одной instance, а трёхинстансный topology вынести в отдельный `ha-test` overlay; выбрать PostgreSQL 18 image с закреплённым tag/digest; проверить наличие и совместимость pgvector extension в выбранном image, а если extension отсутствует — создать воспроизводимый custom image на базе CNPG-compatible image и прогнать Trivy/SBOM; задать UTF-8, UTC, разумные connection/memory/WAL parameters с учётом requests/limits; определить внутренние read-write/read-only Service endpoints, не привязываясь к Pod IP; задать startup/readiness/liveness settings согласно поддерживаемой модели CloudNativePG; описать владельца и lifecycle CR через Git.
+Результат: `infra/postgresql/cluster/` с `Cluster` manifests и values для local/demo/ha-test профилей.
+Проверки: `kubectl cnpg status`; SQL `SELECT version()`; `CREATE EXTENSION vector`; подключение через read-write Service; проверка pod/service состояния.
+Приёмка: кластер становится Ready; работает именно PostgreSQL 18; extension `vector` создаётся в целевой database; read-write service маршрутизирует на primary; обычный local profile явно помечен как single-instance без HA.
+
+### S15-28 — настроить PostgreSQL PVC, StorageClass и ресурсы (P0)
+Действия: выбрать и задокументировать StorageClass, реально доступный выбранному kind/k3d tool; задать PVC size, access mode и storage configuration в `Cluster` resource; настроить requests/limits для PostgreSQL instance и оценить memory budget относительно `shared_buffers`/JVM workloads на локальной машине; определить storage capacity warning threshold и процедуру расширения PVC, если её поддерживает StorageClass; проверить reclaim/retention behavior при удалении Helm release, Cluster CR и namespace; запретить автоматическое удаление production-like data volume при обычном upgrade/rollback; не считать PVC backup. WAL storage разделять только при измеримом обосновании и поддержке выбранного storage profile.
+Результат: versioned storage/resource configuration для PostgreSQL Cluster.
+Проверки: PVC Bound; после удаления PostgreSQL Pod и его пересоздания данные сохраняются; Helm/Argo операции не удаляют PVC неожиданно; проверка заполнения диска в тестовом профиле.
+Приёмка: PostgreSQL использует persistent volume, а не ephemeral filesystem; Pod restart не теряет committed rows; reclaim/retention policy документирована и протестирована; requests/limits и PVC size заданы явно.
+
+### S15-29 — автоматизировать database bootstrap, roles и credentials (P0)
+Действия: создать целевую database `agentflow`; разделить owner/bootstrap, `agentflow_migrator` и runtime `agentflow_app` роли; при необходимости отдельную database/role Keycloak не совмещать с application schema; выдать мигратору права DDL, приложению — минимальные runtime DML/sequence права без superuser и CREATE DATABASE; выбрать поддерживаемый CloudNativePG declarative role management или идемпотентный bootstrap Job и зафиксировать способ в ADR; пароли получать из Kubernetes Secret references, не помещать в `Cluster` YAML, Helm values или Git; определить secret rotation и минимальный доступ к Secrets для workload; настроить default privileges для будущих таблиц/sequence.
+Результат: `infra/postgresql/bootstrap/` с database/role provisioning и Secret contract.
+Проверки: повторный bootstrap не ломает существующие объекты; приложение не может выполнить запрещённый DDL/superuser command; migrator успешно применяет DDL; проверка отсутствия credentials в rendered manifests/logs.
+Приёмка: database и роли создаются автоматически и идемпотентно; app и migrator имеют разные credentials и права; runtime application не использует суперпользователя; rotation выполняется по runbook без хранения секретов в Git.
+
+### S15-30 — подключить API и Worker к CloudNativePG read-write Service (P0)
+Действия: передать JDBC host/port/database и role credentials через конфигурацию и Secret references; использовать CloudNativePG read-write Service DNS, а не имена Pod/IP; включить TLS на соединении и настроить проверку сертификата/hostname для выбранного профиля; согласовать Hikari pool limits с PostgreSQL `max_connections` и суммарным количеством API/Worker/ingestion replicas; определить connection timeout, validation и reconnect behavior после primary switch; разделить liveness и readiness: краткий DB outage не должен вызывать бесконечный liveness restart loop, но API не должен быть Ready для операций, требующих БД; проверить доступ только из разрешённых namespaces.
+Результат: Kubernetes database connectivity configuration для API/workflow/ingestion roles и `docs/deployment/postgresql.md` (connection section).
+Проверки: из API и Worker выполнить authenticated DB query; остановить/пересоздать PostgreSQL Pod; проверить повторное соединение через Service; проверить отказ подключения с неразрешённого pod.
+Приёмка: приложения не используют Pod IP и admin credentials; подключения идут через read-write service с TLS verification; pool budget не превышает согласованную capacity; поведение readiness/liveness при DB outage документировано и тестируется.
+
+### S15-31 — связать Flyway Job с CloudNativePG lifecycle (P0)
+Действия: дополнить существующую S15-10 конкретной интеграцией с PostgreSQL Cluster: Job ждёт Cluster Ready и успешный bootstrap S15-29; использует только migrator Secret; подключается через read-write Service; запускать его как pre-deploy этап/Argo CD sync wave или эквивалентный контролируемый pipeline stage; задать activeDeadlineSeconds, backoffLimit, TTL после завершения и сбор logs; запретить миграции при старте каждой API/Worker replica; обеспечить блокировку повторного конкурентного запуска; дождаться `Complete` перед обновлением app pods; при несовместимых schema changes применять expand/contract и соблюдать backward compatibility со старой версией приложения.
+Результат: `infra/postgresql/bootstrap/` или `infra/helm/agentflow/templates/` migration Job и описание release ordering.
+Проверки: чистая установка с пустым PVC; повторный deploy без повторной конкурентной миграции; намеренно сломанная migration блокирует rollout; корректная миграция завершает Job.
+Приёмка: порядок `Operator → Cluster/PVC → database/roles → Flyway Job → API/Workers` воспроизводим; Job выполняется ровно одним контролируемым deployment step; failure блокирует promotion; app replicas не запускают собственные миграции.
+
+### S15-32 — настроить PostgreSQL backup, WAL archiving и PITR (P0)
+Действия: выбрать поддерживаемый текущей версией CloudNativePG backup method; для object-store backup использовать официальный CNPG-I Barman Cloud Plugin и закрепить совместимую версию plugin/chart; проверить его prerequisites (включая cert-manager, если он нужен выбранной версии); включить WAL archiving и расписание base backups; определить retention/recovery window и on-demand backup процедуру; хранить S3 credentials в Secret references; выбрать S3-compatible target только после проверки совместимости plugin, Garage API и выбранного endpoint — при несовместимости использовать другой надёжный object store; не создавать новую конфигурацию на deprecated `.spec.backup.barmanObjectStore`; сохранить необходимые database credentials/Secret material в общей стратегии backup Kubernetes secrets; описать RPO/RTO как целевые измеряемые значения, а не гарантии.
+Результат: `infra/postgresql/backup/` и `docs/runbooks/postgresql-backup-restore.md`.
+Проверки: создать base backup; убедиться, что WAL архивируется; поднять отдельный test Cluster из backup; выполнить PITR на выбранную временную отметку; проверить schema, extensions, row counts и контрольные записи.
+Приёмка: успешные base backup и WAL archive наблюдаемы; retention соблюдается; PITR восстановлен в отдельный кластер и подтверждён запросами; backup находится вне исходного PVC/failure domain; runbook включает backup status, failure diagnosis и restore evidence.
+
+### S15-33 — защитить PostgreSQL сетевым доступом и TLS (P0)
+Действия: оставить PostgreSQL services только internal ClusterIP; не создавать внешний Ingress/NodePort/LoadBalancer; создать NetworkPolicy, разрешающую DB traffic только от API, workflow/ingestion workers, migration Job и monitoring scraper; ограничить namespace/pod selectors; включить TLS для client connections и проверку server certificate; разделить admin и application secrets; определить rotation procedures; исключить password/connection string из logs, traces, Helm rendered artifacts и support bundles.
+Результат: PostgreSQL NetworkPolicy, TLS configuration и security runbook.
+Проверки: разрешённые workloads подключаются; запрещённый pod и внешний клиент не подключаются; invalid certificate/hostname отклоняется; secret scan manifests и logs проходит.
+Приёмка: DB недоступна снаружи кластера; подключаться могут только необходимые workload identities; TLS verification включена для защищённого профиля; секреты отсутствуют в Git и rendered manifests.
+
+### S15-34 — проверить PostgreSQL restart, failover и restore recovery (P0)
+Действия: для single-instance local профиля удалить/перезапустить PostgreSQL Pod и доказать восстановление с того же PVC без потери committed данных; для отдельного `ha-test` профиля с тремя instances проверить primary termination, replica promotion, обновление read-write endpoint, восстановление replica и reconnect приложения; проверить, что нет split-brain и старый primary не принимает записи после fencing; измерить и записать RTO/RPO для каждого сценария; отдельно проверить восстановление из backup/PITR после имитации потери PVC; зафиксировать ограничения kind/k3d и single-node host storage, не выдавая локальный тест за multi-zone HA.
+Результат: `docs/testing/postgresql-kubernetes-recovery.md` и автоматизированные/воспроизводимые recovery scripts.
+Проверки: pod restart с сохранением данных; controlled primary failover в HA-test; backup restore в новый Cluster; API/Worker повторно подключаются без изменения Pod IP.
+Приёмка: single-instance recovery не теряет подтверждённые записи; HA-test выполняет failover только при наличии здоровой реплики и исключает split-brain; RTO/RPO замерены и задокументированы; PVC loss восстанавливается только через проверенный backup/PITR, а не предположением, что volume snapshot всегда достаточен.
+
+### S15-35 — документировать PostgreSQL operations, upgrades и clean deployment (P1)
+Действия: создать operational runbook для `kubectl cnpg`/`psql`, проверки cluster status, primary/replica, connections, WAL, backup и events; описать minor PostgreSQL image updates и Operator upgrades; major upgrade проводить только по проверенному CloudNativePG procedure с pre-upgrade backup, совместимостью extensions, rehearsal и post-upgrade validation; документировать rollback limitations и forward-fix, не откатывать major version удалением PVC; описать scale change, maintenance window, secret rotation, restore drill и troubleshooting; добавить PostgreSQL параметры в `docs/deployment/configuration.md` и связать с общим deployment guide.
+Результат: `docs/runbooks/postgresql-operations.md`, `docs/runbooks/postgresql-upgrade.md` и актуальный deployment guide.
+Проверки: clean install с пустого kind/k3d cluster; Helm lint/template; миграция; smoke query; backup/restore drill; проверка runbook другим разработчиком.
+Приёмка: PostgreSQL устанавливается из Git без ручной настройки; upgrade/rollback ограничения понятны; документация соответствует manifest/Secret/config keys; critical operational actions имеют воспроизводимую процедуру и evidence.
+
+**Gate Sprint 15:** clean Kubernetes deploy проходит; CloudNativePG Operator и PostgreSQL Cluster Ready; PVC сохраняет committed data; Flyway Job выполняется до rollout приложения; DB доступна только через internal Service/TLS; backup/WAL/PITR и restore проверены; PostgreSQL restart и HA-test failover имеют измеренные evidence; Garage работает с persistent storage, внутренним доступом и проверенным backup/restore.
 
 ---
 
@@ -2430,7 +2539,7 @@ agentflow/
 | G12 — Sprint 12 | budget races, audit, DLQ permissions | quota bypass или открытый DLQ |
 | G13 — Sprint 13 | trace continuity и telemetry restored from Git | ручной UI config или нет end-to-end trace |
 | G14 — Sprint 14 | fault suite, security scan, benchmark report | critical gaps или недоказанные claims |
-| G15 — Sprint 15 | clean K8s deployment, rollback, scale-out | secrets/ingress problems или race при scale-out |
+| G15 — Sprint 15 | clean K8s deployment, CloudNativePG/PG Cluster/PVC, migration ordering, DB backup/PITR/restore, rollback, scale-out | DB state не сохраняется, migration запускается до DB readiness, не проверен restore или secrets/ingress problems |
 | G16 — release | clean-room E2E и evidence | основной сценарий невоспроизводим |
 
 ## 15.2. Правило оценки micro-tasks
@@ -2470,7 +2579,7 @@ agentflow/
 - Document ingestion + pgvector/FTS + citations.
 - Usage/cost budget и audit.
 - OTel/Prometheus/Grafana dashboards как code.
-- CI, Testcontainers, security tests, Docker Compose и Kubernetes smoke deploy.
+- CI, Testcontainers, security tests, Docker Compose и Kubernetes smoke deploy с CloudNativePG-managed PostgreSQL, PVC, контролируемыми миграциями и проверенным backup/restore.
 
 ### P1 — делать, если P0 стабилен
 
@@ -2553,7 +2662,8 @@ agentflow/
 | System design | C4/context diagram, ADR, module boundaries, state machine, API/event contracts |
 | Durable execution | kill/restart worker, stale lease fencing, retry, cancel, checkpoints, duplicate-event tests |
 | Event-driven | transactional outbox, inbox deduplication, versioned events, Kafka lag dashboard |
-| Data engineering | PostgreSQL migrations, indexes, pgvector/FTS, object storage, ingestion pipeline |
+| Data engineering | PostgreSQL migrations, repositories/transactions, indexes, pgvector/FTS, object storage, ingestion pipeline |
+| Database operations | CloudNativePG Operator, PostgreSQL Cluster, PVC/StorageClass, internal Services/TLS, migration Job, backup/WAL/PITR, recovery/upgrade runbooks |
 | AI | structured planning, tool allowlist, RAG citations, evaluation dataset, budget cap |
 | Security | OIDC, tenant isolation, authorization tests, prompt-injection tests, SSRF defense, secret scan |
 | Observability | traces across API/Kafka/worker/model calls; metrics, logs, dashboards, alert rules as code |
@@ -2567,9 +2677,14 @@ agentflow/
 
 ## 21. Официальные источники по версиям и возможностям
 
-Проверено 15 октября 2026 года; непосредственно перед реализацией повторно проверить patch versions и security advisories.
+Базовый стек документа датирован 15 октября 2026 года. CloudNativePG/backup approach дополнительно сверены с официальной документацией 3 декабря 2026 года; непосредственно перед реализацией повторно проверить stable patch versions и security advisories.
 
 - Oracle Java SE Support Roadmap (Java 25 обозначена LTS): https://www.oracle.com/java/technologies/java-se-support-roadmap.html
+- CloudNativePG documentation — installation, Cluster resources, lifecycle and operations: https://cloudnative-pg.io/docs/current/
+- CloudNativePG official Helm charts (operator, cluster and Barman Cloud plugin): https://cloudnative-pg.io/charts/
+- CloudNativePG backup documentation — plugin-based backup path and migration away from deprecated in-core Barman configuration: https://cloudnative-pg.io/documentation/current/backup/
+- CloudNativePG Barman Cloud Plugin usage — base backup and WAL/PITR configuration: https://cloudnative-pg.io/plugin-barman-cloud/docs/usage/
+- CloudNativePG monitoring documentation — exporter metrics and custom metrics: https://cloudnative-pg.io/documentation/current/monitoring/
 - Spring Boot reference — стабильная ветка 4.1.1, 4.2.x пока preview: https://docs.spring.io/spring-boot/reference/
 - Spring Boot 4.1.1 release announcement: https://spring.io/blog/2026/08/20/spring-boot-4-1-1-available-now/
 - Spring AI 2.0.1 release announcement: https://spring.io/blog/2026/08/21/spring-ai-2-0-1-available-now/
