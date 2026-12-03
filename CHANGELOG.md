@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S02-22 — PostgreSQL Kubernetes decision (ADR-028)** — [detailed](docs/adr/ADR-028-postgresql-kubernetes.md)
 - **S15-25 — Garage NetworkPolicy + storage smoke test** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-25--garage-networkpolicy--storage-smoke-test-p0)
 - **S15-24 — Garage backup/restore: strategy, restore runbook, checksum-verified live drill** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-24--garage-backuprestore-strategy-restore-runbook-checksum-verified-live-drill-p0)
 - **S15-23 — Garage bucket and runtime credentials in Kubernetes** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-23--garage-bucket-and-runtime-credentials-in-kubernetes-p0)
