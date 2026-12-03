@@ -384,7 +384,7 @@ These are the cross-module scenarios that exercise the contract end to end. The
 | 15 | `S15-22` | Garage deployed in the local Kubernetes cluster (Helm StatefulSet, internal Service, PVC) |
 | 15 | `S15-23` (landed) | Kubernetes bucket + runtime credentials provisioning (`Secret` references, rotation) — `scripts/garage-provision-k8s.sh`, the app chart's storage block + runtime `envFrom` secretRef, the Garage egress destination; least-privilege runtime key (RW, never owner), distinct runtime Secret, rotation procedure |
 | 15 | `S15-24` (landed) | Garage backup/restore — strategy, restore runbook (`docs/runbooks/garage-backup-restore.md`), checksum verification of originals/checkpoints |
-| 15 | `S15-25` | NetworkPolicy + smoke test — only API/ingestion/workflow roles reach Garage; CRUD smoke via `GarageS3Adapter` |
+| 15 | `S15-25` (landed) | NetworkPolicy + smoke test — only API/ingestion/workflow roles reach Garage; live CRUD smoke per role via the app's `GarageS3Adapter` + bounded clients, restart-persistence probe, outage drill, in-cluster egress probe, credential redaction — `scripts/smoke-storage-k8s.sh` + `com.example.agentflow.tooling.StorageSmokeRunner` |
 
 
 ### 11.2 The storage access policy (landed — `S07-06G`)

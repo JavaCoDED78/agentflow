@@ -495,3 +495,70 @@ or the chart; **no external exposure** (no Ingress / LoadBalancer / NodePort / T
 cert-manager / admin API — the admin API is not bound by construction); and self-tests
 proving the gate fails on planted external exposure and planted credential material —
 a gate that cannot fail is not a gate.
+
+## `smoke-storage-k8s.sh` (S15-25)
+
+The live in-cluster storage smoke — the proof that the storage path actually works
+in the deployed cluster, driven per role through the same adapter and the same
+bounded clients the application uses. It needs a deployed release (the demo cluster,
+`scripts/kind-cluster.sh up` + the Helm install), `kubectl` (+ `helm` not required)
+and `curl` on PATH. It is the runtime counterpart of the S15-22 chart gate.
+
+```bash
+bash scripts/smoke-storage-k8s.sh                                  # namespace=agentflow-local, release=agentflow
+bash scripts/smoke-storage-k8s.sh --namespace agentflow-prod --release agentflow
+bash scripts/smoke-storage-k8s.sh --help
+```
+
+Walks the acceptance criterion end to end:
+
+1. **CRUD smoke per role** — the one-shot runner (`com.example.agentflow.tooling.StorageSmokeRunner`,
+   `verify` mode) driven per enabled storage role (api / workflow-worker / ingestion-worker):
+   put → head (size + checksum) → get (bytes + checksum) → delete → head (absent), with
+   bounded cleanup on failure. The runner shares the exact bounded-client construction
+   with the app (`StorageClientConfiguration.buildClient`, now `public static` — same body,
+   same defaults; no duplicate builder).
+2. **Garage pod-restart persistence probe** — `put` a fixed `smoke/persist-<stamp>.txt`,
+   delete the Garage pod (same PVC + PV), wait for the rescheduled pod to reach Running
+   (bounded retry of the `get` — the pod comes up fast but Garage is not serving until
+   the pod is healthy), verify the object survived (bytes + checksum), then `delete`
+   (idempotent, honestly reported). Deleting the StatefulSet pod triggers a reschedule —
+   the StatefulSet keeps the same `agentflow-garage-agentflow-garage-0` identity and
+   re-attaches the same PVC + PV.
+3. **Provider outage drill** — scale Garage to 0 → wait until the bare
+   `/actuator/health` reports `status: DOWN` (not merely until it answers — a stale UP
+   is not evidence) → cache group stays UP (the DOWN is storage, not cache) → liveness
+   stays 200 (no restart loop) → api pod restartCount unchanged → scale back to 1 →
+   wait until the bare health reports UP again → the CRUD re-passes. An `EXIT` trap
+   scales Garage back to 1 and kills any live port-forward even on failure — a mid-drill
+   failure can never leave the cluster with Garage at 0.
+4. **In-cluster egress probe** — one busybox pod in the same namespace (arbitrary pod,
+   no role labels): the admin/meta port 3903 must be refused (by construction the Garage
+   Service exposes only the S3 port 3900 — nothing else is routable at the Service level —
+   genuinely provable), the S3 port 3900 from the arbitrary pod is **reported, never
+   asserted green** (the local `kindnet` CNI cannot enforce the NetworkPolicy at the
+   packet level — the S15-22 gate-checked policy remains the correct contract for
+   policy-enforcing clusters), and the Garage Service must stay `ClusterIP` with no
+   Ingress (no external exposure — genuinely provable). The authorized roles'
+   reachability of the S3 port is proven by the per-role CRUD smoke (the app cannot work
+   without it). The NetworkPolicy is unchanged and already landed with S15-22 (gate-
+   checked by `scripts/check-helm-garage.sh`); this smoke proves the runtime boundary.
+   **Honest limitation:** the local kind cluster (`kindnet` CNI) does not enforce
+   NetworkPolicy at the packet level — the probe proves the Service-level boundary and
+   the no-external-exposure contract, not the policy-enforcing behavior (the policy
+   remains the correct contract for policy-enforcing clusters; a CNI with NetworkPolicy
+   enforcement is the upgrade path).
+5. **Credential redaction** — the access/secret keys never appear in the captured smoke
+   output (they are read server-side by the runner and never printed — only the
+   bounded step/key/checksum lines + the pass/fail report).
+
+Every check is fail-closed: a probe that does not pass fails the gate, never a SKIP
+or an equivalent fake-pass. On any failure the script prints the failing role's
+runner output and the pod state, and exits 1.
+
+**Not run (honest).** The smoke is operator-driven, not a CI job — the release pipeline
+does not exist in this repository yet. The destructive steps (pod deletion, scale 0/1)
+are scoped to the Garage StatefulSet + one busybox ephemeral pod; the app pods are
+never deleted, never restarted, never scaled. The demo cluster's storage roles are
+api / workflow-worker / ingestion-worker only (the mcp-lab role is intentionally
+absent — no storage path, ADR-019).
