@@ -648,3 +648,331 @@ groups:
           runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/redis-outage.md"
         labels:
           severity: warning
+      # --- S13-23 PostgreSQL server alerts (server-side twin of the app-side pool rule)
+
+      - uid: agentflow-db-primary-unreachable
+        title: AgentFlow PostgreSQL primary unreachable
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: pg_up
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: Alerting
+        execErrState: Error
+        for: 1m
+        annotations:
+          summary: "AgentFlow PostgreSQL is unreachable (pg_up < 1)"
+          description: "pg_up < 1 for 1 minute - the server is unreachable (or the exporter is down; either way the primary cannot be reached from the stack). noDataState: Alerting - a missing series is as alertable as a false one, mirroring the scrape-target-down rule. This is the server-side twin of the app-side db-saturation/scrape signals; the pool rule stays on the app side."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/postgresql-monitoring.md"
+        labels:
+          severity: critical
+      - uid: agentflow-db-connection-saturation
+        title: AgentFlow PostgreSQL connections saturating
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: sum(pg_stat_activity_count{datname="agentflow"}) / sum(pg_settings_max_connections)
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0.8
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "AgentFlow PostgreSQL connections: {{ $value }} of max"
+          description: "Agentflow-DB backends over the server max (> 0.8 for 5m) - the server-side twin of the app-side db-saturation rule (hikaricp); this one covers connections BEYOND the app pool (leaks, server-side sessions, monitoring). noDataState: OK."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/postgresql-monitoring.md"
+        labels:
+          severity: warning
+      - uid: agentflow-db-database-size
+        title: AgentFlow PostgreSQL database size
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: pg_database_size_bytes{datname="agentflow"}
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1073741824
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 10m
+        annotations:
+          summary: "AgentFlow PostgreSQL database size: {{ $value }} bytes"
+          description: "The agentflow database exceeds 1 GiB for 10m (baseline threshold - tune in SLO work). The Kubernetes-side PVC/capacity signal belongs to the CNPG path (deployment sprint); this rule is the local-stack database-side size signal. noDataState: OK."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/postgresql-monitoring.md"
+        labels:
+          severity: warning
+      - uid: agentflow-db-backup-archive-failure
+        title: AgentFlow PostgreSQL WAL archive failure
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: increase(pg_stat_archiver_failed_count[5m])
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "AgentFlow PostgreSQL WAL archive failures: {{ $value }} in 5m"
+          description: "WAL archive failures (increase over 5m > 0) - backup/PITR integrity is broken. Honestly 0 in the local stack (archiving is disabled); this arms with the HA/test profile and the backup plugin. noDataState: OK."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/postgresql-monitoring.md"
+        labels:
+          severity: warning
+      - uid: agentflow-db-replication-lag
+        title: AgentFlow PostgreSQL replication lag
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: pg_replication_lag_seconds
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 60
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "AgentFlow PostgreSQL replication lag: {{ $value }}s"
+          description: "Replication lag behind the primary > 60s for 5m (HA-test profile). Honestly 0 in the local stack (single node, no replicas); the rule arms with replicas. noDataState: OK."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/postgresql-monitoring.md"
+        labels:
+          severity: warning
+

@@ -48,6 +48,7 @@ declare -A SERVICE_DISPLAY=(
   [agentflow-prometheus]="Prometheus|9090"
   [agentflow-loki]="Loki|3100"
   [agentflow-tempo]="Tempo|3200"
+  [agentflow-postgres-exporter]="PostgreSQL server metrics exporter|9187"
 )
 
 usage() {
@@ -62,8 +63,8 @@ expected_services() {
     messaging)     echo "agentflow-kafka" ;;
     identity)      echo "agentflow-keycloak" ;;
     ai-local)      echo "agentflow-ollama" ;;
-    observability) echo "agentflow-otel-collector agentflow-observability agentflow-prometheus agentflow-loki agentflow-tempo" ;;
-    full)          echo "agentflow-postgres agentflow-redis agentflow-garage agentflow-kafka agentflow-keycloak agentflow-ollama agentflow-otel-collector agentflow-observability agentflow-prometheus agentflow-loki agentflow-tempo" ;;
+    observability) echo "agentflow-otel-collector agentflow-observability agentflow-prometheus agentflow-loki agentflow-tempo agentflow-postgres-exporter" ;;
+    full)          echo "agentflow-postgres agentflow-redis agentflow-garage agentflow-kafka agentflow-keycloak agentflow-ollama agentflow-otel-collector agentflow-observability agentflow-prometheus agentflow-loki agentflow-tempo agentflow-postgres-exporter" ;;
     *)
       echo "error: unknown profile '$PROFILE' (choose core, messaging, identity, ai-local, observability or full)" >&2
       exit 2
