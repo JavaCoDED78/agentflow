@@ -39,13 +39,13 @@ import org.springframework.transaction.annotation.Transactional;
  *
  * <p>Bean gating (S01-02): the checkpoint feature is only present when a database is configured, so
  * the application still boots without one. The step repository is
- * {@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}; when no database is
- * configured this whole bean is absent, so the checkpoint methods are never called &mdash; there is
- * no step repository to persist or read a checkpoint from. The object-storage port is
- * <b>optional</b>: when no {@link ObjectStoragePort} bean is wired (a DB-less / storage-less
- * skeleton, or a deploy without a Garage configured), the large-payload path degrades honestly
- * &mdash; a too-large output is <em>not</em> persisted and recovery re-executes the step &mdash;
- * rather than the application failing to boot.
+ * {@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}; when no database is configured this whole bean is absent, so the checkpoint methods are
+ * never called &mdash; there is no step repository to persist or read a checkpoint from. The
+ * object-storage port is <b>optional</b>: when no {@link ObjectStoragePort} bean is wired (a
+ * DB-less / storage-less skeleton, or a deploy without a Garage configured), the large-payload path
+ * degrades honestly &mdash; a too-large output is <em>not</em> persisted and recovery re-executes
+ * the step &mdash; rather than the application failing to boot.
  *
  * <p>Each {@link #saveCheckpoint} call:
  *
@@ -78,7 +78,7 @@ import org.springframework.transaction.annotation.Transactional;
  * {@code findStepOutputs}), so the input mapping sees large payloads too. The same schema-version
  * strictness applies as {@link #canReuseCheckpoint}: a stale-schema checkpoint is never replayed.
  */
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 @Service
 public class CheckpointAdapter {
 

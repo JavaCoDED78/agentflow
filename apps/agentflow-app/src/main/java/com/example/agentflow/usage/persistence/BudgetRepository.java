@@ -22,8 +22,8 @@ import org.springframework.stereotype.Repository;
  * reservations an operation makes against them).
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database (S01-02); the {@link
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database (S01-02); the {@link
  * com.example.agentflow.usage.application.BudgetService} fails loudly when the repository is
  * absent. {@code tenant_id} / {@code run_id} are plain, tenant-scoped values, not foreign keys -
  * {@code tenants} / {@code workflow_runs} are owned by other modules, and a cross-module FK would
@@ -37,7 +37,7 @@ import org.springframework.stereotype.Repository;
  * the {@code reservation_id} primary key makes a duplicate reservation a no-op too (invariant 3).
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class BudgetRepository {
 
   private static final String BUDGET_TABLE = "tenant_budgets";

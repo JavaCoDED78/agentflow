@@ -16,23 +16,26 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
  * Boot 4.x registers only the generic {@code jdbc.connections.*} gauges and never wires the
  * HikariCP-specific tracker.
  *
- * <p>The class is guarded by {@code @ConditionalOnProperty(prefix = "spring.datasource", name =
- * "url")} so the DB-less skeleton (S01-02) and the test profiles never instantiate it — this test
- * pins both halves: the guard is present, and the wiring actually happens when the class is
- * created.
+ * <p>The class is guarded by {@code @ConditionalOnProperty(prefix = "agentflow.database", name =
+ * "enabled", havingValue = "true")} so the DB-less skeleton (S01-02) and the test profiles never
+ * instantiate it — this test pins both halves: the guard is present, and the wiring actually
+ * happens when the class is created.
  */
 class HikariDataSourceMetricsConfigurationTest {
 
   @Test
-  void the_class_is_guarded_by_a_spring_datasource_url_property_condition() {
+  void the_class_is_guarded_by_an_agentflow_database_enabled_property_condition() {
     ConditionalOnProperty guard =
         HikariDataSourceMetricsConfiguration.class.getAnnotation(ConditionalOnProperty.class);
 
     assertThat(guard).as("the wiring must be skipped without a configured datasource").isNotNull();
     assertThat(guard.prefix())
-        .as("the guard must key off spring.datasource")
-        .isEqualTo("spring.datasource");
-    assertThat(guard.name()).as("the guard must require the datasource url").containsExactly("url");
+        .as("the guard must key off agentflow.database")
+        .isEqualTo("agentflow.database");
+    assertThat(guard.name())
+        .as("the guard must key off the enabled flag")
+        .containsExactly("enabled");
+    assertThat(guard.havingValue()).as("the guard must require enabled=true").isEqualTo("true");
   }
 
   @Test

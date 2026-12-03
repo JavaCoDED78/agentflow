@@ -480,7 +480,7 @@ then needs, in the Secret (`agentflow-local-secrets` in the local overlay):
 | `AGENTFLOW_KEYCLOAK_ISSUER_URI` | yes (no default) | Keycloak realm URL. Non-secret, so it lives in the ConfigMap (values-local.yaml), not in the Secret |
 | `AGENTFLOW_REDIS_PASSWORD` | yes (no default) | Redis auth; fail-closed when missing — lives in the Secret |
 | `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` | the migration Job | the three values the Job's `envFrom` (name-only, via `migrations.secretRef`) injects for the migration step; a missing one makes the Job fail loudly (exit 2) |
-| `spring.datasource.url` / `spring.datasource.username` / `spring.datasource.password` / `spring.datasource.driver-class-name` | no | the app boots and passes readiness without a database (skeleton); required once a real workload starts on this chart |
+| `AGENTFLOW_DB_HOST` / `AGENTFLOW_DB_PORT` / `AGENTFLOW_DB_NAME` / `AGENTFLOW_DB_USERNAME` / `AGENTFLOW_DB_PASSWORD` | no (skeleton) | the typed PostgreSQL contract — `enabled` defaults off, so the app boots and passes readiness with no database; the migrations job carries the same credentials via its `envFrom` Secret |
 | `AGENTFLOW_REDIS_HOST` / `AGENTFLOW_REDIS_PORT` | no | kubernetes defaults: `redis` / `6379` |
 | `AGENTFLOW_KAFKA_BOOTSTRAP` | no | kubernetes default: `kafka:9092` |
 

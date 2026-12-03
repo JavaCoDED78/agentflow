@@ -46,12 +46,12 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  *
  * <p>This is a <strong>controlled standalone</strong> test: instead of booting the full Spring
  * context (which pulls in the {@code messaging} outbox / inbox beans that the skeleton wires only
- * when external {@code spring.datasource.*} is supplied), it starts one Testcontainers PostgreSQL
- * container, applies the migrations and constructs the handful of beans the worker path actually
- * touches. That keeps the test deterministic and focused on the claim &rarr; load-graph &rarr;
- * schedule &rarr; execute &rarr; checkpoint &rarr; transition &rarr; reconcile loop over real SQL
- * with real lease/fencing, without depending on Kafka, Keycloak or the application's config
- * binding.
+ * when external {@code agentflow.database.enabled=true} is supplied), it starts one Testcontainers
+ * PostgreSQL container, applies the migrations and constructs the handful of beans the worker path
+ * actually touches. That keeps the test deterministic and focused on the claim &rarr; load-graph
+ * &rarr; schedule &rarr; execute &rarr; checkpoint &rarr; transition &rarr; reconcile loop over
+ * real SQL with real lease/fencing, without depending on Kafka, Keycloak or the application's
+ * config binding.
  *
  * <p>The graph is stored as a {@code DRAFT} version directly (the {@code NOOP} demo node type is
  * not in the closed validator set, which is {@code S05-07}'s concern, not S07-08's), then activated

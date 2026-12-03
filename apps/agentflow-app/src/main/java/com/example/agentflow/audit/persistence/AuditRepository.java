@@ -13,12 +13,12 @@ import org.springframework.stereotype.Repository;
  *
  * <p>This is the single inserter for the append-only audit trail: each {@link #insert} adds exactly
  * one row. The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database (S01-02); the {@link
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database (S01-02); the {@link
  * com.example.agentflow.audit.application.AuditService} fails loudly when the repository is absent.
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class AuditRepository {
 
   private static final String TABLE = "audit_events";

@@ -24,8 +24,8 @@ import org.springframework.stereotype.Repository;
  * <p>Backed by a plain {@link JdbcTemplate} (Spring Data JDBC is the single persistence approach,
  * <code>ADR-009</code>; the row is a small, tenant-scoped insert, not an aggregate with a rich read
  * model). The bean is registered only when a {@link DataSource} exists (<code>
- * @ConditionalOnProperty(prefix = "spring.datasource", name = "url")</code>), so the application
- * boots without a database (<code>
+ * @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
+ * </code>), so the application boots without a database (<code>
  * S01-02</code>) and the transition service fails loudly (reports <code>503</code>) when the
  * repository is absent — exactly as {@code workflowexecution} does for its repositories.
  *
@@ -38,7 +38,7 @@ import org.springframework.stereotype.Repository;
  * is enforced by PostgreSQL, not by a pre-check that would need a second read.
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class DocumentRepository {
 
   private static final String TABLE = "documents";

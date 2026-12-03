@@ -30,8 +30,8 @@ import org.springframework.stereotype.Repository;
  * missing one (invariant 1).
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database (S01-02).
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database (S01-02).
  *
  * <p>The decision path (S11-04) is the approve endpoint's half of the table: a tenant-scoped read
  * ({@link #find}), the conditional decision write guarded on {@code status = 'PENDING'} and the
@@ -45,7 +45,7 @@ import org.springframework.stereotype.Repository;
  * deadline) and the overdue scan it drives ({@link #findOverduePending}).
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class ApprovalRepository {
 
   private static final String TABLE = "approvals";

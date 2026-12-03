@@ -22,8 +22,8 @@ import org.springframework.stereotype.Repository;
  * outbox_events} row and the audit row (invariant 3 / S12-12: the redrive, the re-publish and the
  * audit are one atomic unit), so the attempt can never be recorded without its re-publish and vice
  * versa. The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database (S01-02); {@link
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database (S01-02); {@link
  * com.example.agentflow.messaging.application.DlqRedriveService} fails loudly when the repository
  * is absent.
  *
@@ -32,7 +32,7 @@ import org.springframework.stereotype.Repository;
  * a second envelope.
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class DlqRedriveAttemptRepository {
 
   private static final String TABLE = "dlq_redrive_attempts";

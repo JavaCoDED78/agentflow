@@ -21,8 +21,8 @@ import org.springframework.stereotype.Repository;
  * neither the business state change nor its side effect &mdash; only the first claim proceeds.
  * {@link #markProcessed} is fenced to {@code status = 'PENDING'} so a row is completed only once.
  * The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database (S01-02).
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database (S01-02).
  *
  * <p>The inbox is keyed by {@code (consumer, event)}, not by tenant: there is no {@code tenant_id}
  * column, and tenant isolation is enforced by the consumer, which processes in its own tenant
@@ -31,7 +31,7 @@ import org.springframework.stereotype.Repository;
  * re-checks against.
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class InboxMessageRepository {
 
   private static final String TABLE = "inbox_messages";

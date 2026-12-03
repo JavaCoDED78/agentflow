@@ -15,10 +15,11 @@ import org.springframework.stereotype.Component;
  * <p>It reuses the sanctioned {@code usage} → {@code workflowexecution} module pair (module-map
  * edge 9, the same edge the S12-04 {@code UsageBudgetGuard} already implements) - the execution-SPI
  * pattern: {@code workflowexecution} owns the port, {@code usage} owns the durable store and the
- * adapter. The bean is {@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}
- * so it is absent when no database is configured (the application still boots without a database,
- * S01-02); {@code workflowexecution.RunService} / {@code RunStateMachineService} then receive a
- * {@code null} guard and the quota acquire / release is skipped.
+ * adapter. The bean is {@code @ConditionalOnProperty(prefix = "agentflow.database", name =
+ * "enabled", havingValue = "true")} so it is absent when no database is configured (the application
+ * still boots without a database, S01-02); {@code workflowexecution.RunService} / {@code
+ * RunStateMachineService} then receive a {@code null} guard and the quota acquire / release is
+ * skipped.
  *
  * <p>Every call is keyed by {@code (tenantId, runId)}, passed explicitly (no {@code ThreadLocal},
  * invariant 1), and delegated to the durable service that performs the tenant-scoped, row-lock
@@ -28,7 +29,7 @@ import org.springframework.stereotype.Component;
  * @see QuotaService
  */
 @Component
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class UsageRunQuotaGuard implements RunQuotaGuard {
 
   private final QuotaService quotaService;

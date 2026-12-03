@@ -20,13 +20,13 @@ import org.springframework.stereotype.Repository;
  * so a cross-tenant id is indistinguishable from a missing run (invariant 1).
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database (S01-02); {@link
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database (S01-02); {@link
  * com.example.agentflow.messaging.application.WorkflowEventService} fails loudly when the
  * repository is absent.
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class WorkflowEventRepository {
 
   private static final String TABLE = "workflow_events";

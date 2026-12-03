@@ -14,8 +14,8 @@ import org.springframework.stereotype.Repository;
  * usage} module owns (S12-01 / {@code V3_3_24}).
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database (S01-02); the {@link
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database (S01-02); the {@link
  * com.example.agentflow.usage.application.UsageMeteringService} fails loudly when the repository is
  * absent, and the caller treats a metadata write as non-fatal observability. The {@code run_id} /
  * {@code tenant_id} columns are plain values, not foreign keys — {@code workflow_runs} is owned by
@@ -30,7 +30,7 @@ import org.springframework.stereotype.Repository;
  * stored as unknown, never coerced to {@code 0} (S12-02).
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class UsageRepository {
 
   private static final String TABLE = "usage_records";

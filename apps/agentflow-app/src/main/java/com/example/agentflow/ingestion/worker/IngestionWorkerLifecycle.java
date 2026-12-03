@@ -42,7 +42,7 @@ import org.springframework.stereotype.Component;
     prefix = "agentflow.worker",
     name = "ingestion-loop-enabled",
     havingValue = "true")
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class IngestionWorkerLifecycle implements SmartLifecycle {
 
   private static final Logger log = LoggerFactory.getLogger(IngestionWorkerLifecycle.class);

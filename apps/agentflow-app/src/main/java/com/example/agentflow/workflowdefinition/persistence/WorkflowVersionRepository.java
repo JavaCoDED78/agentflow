@@ -36,7 +36,7 @@ import org.springframework.transaction.annotation.Transactional;
  * {@code null} bean as "no database" and answers {@code 503}.
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class WorkflowVersionRepository {
 
   private static final String COLUMN_LIST =

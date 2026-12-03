@@ -24,11 +24,11 @@ import org.springframework.stereotype.Repository;
  * (invariant 1) — a cross-tenant run is indistinguishable from a missing one.
  *
  * <p>The bean is only registered when a {@link DataSource} exists
- * ({@code @ConditionalOnProperty(prefix = "spring.datasource", name = "url")}), so the application
- * still boots without a database (S01-02).
+ * ({@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =
+ * "true")}), so the application still boots without a database (S01-02).
  */
 @Repository
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class WorkflowStepAttemptHistoryRepository {
 
   private static final String TABLE = "workflow_step_attempt_history";

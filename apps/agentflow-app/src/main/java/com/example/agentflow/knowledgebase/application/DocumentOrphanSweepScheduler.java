@@ -38,7 +38,7 @@ import org.springframework.stereotype.Component;
  * @see DocumentOrphanReconciliationService the reconciliation pass the scheduler drives
  */
 @Component
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 @ConditionalOnProperty(
     prefix = "agentflow.worker",
     name = "orphan-sweep-enabled",

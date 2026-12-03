@@ -52,9 +52,9 @@ import org.springframework.stereotype.Component;
  * re-claimed run. Like {@link com.example.agentflow.workflowexecution.application.RunLeaseService}
  * and {@link com.example.agentflow.workflowexecution.application.RunHeartbeatService}, it needs a
  * {@link WorkflowRunRepository}, which is {@code @ConditionalOnProperty(prefix =
- * "spring.datasource", name = "url")}; when no database is configured the repository dependency is
- * {@link org.springframework.beans.factory.annotation.Autowired optional} and {@link #recoverPass}
- * fails loudly rather than doing nothing silently (S01-02).
+ * "agentflow.database", name = "enabled", havingValue = "true")}; when no database is configured
+ * the repository dependency is {@link org.springframework.beans.factory.annotation.Autowired
+ * optional} and {@link #recoverPass} fails loudly rather than doing nothing silently (S01-02).
  *
  * @see RunLeaseService the atomic claim the recovery re-uses
  * @see WorkflowRunRepository#findExpiredLeaseRuns the expired-lease scan
@@ -62,7 +62,7 @@ import org.springframework.stereotype.Component;
  */
 @Component
 @ConditionalOnProperty(prefix = "agentflow.worker", name = "recovery-enabled", havingValue = "true")
-@ConditionalOnProperty(prefix = "spring.datasource", name = "url")
+@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
 public class WorkflowRecoveryScheduler {
 
   /** The recovery metric name (invariant 9: the counter carries no tenant / run label). */
