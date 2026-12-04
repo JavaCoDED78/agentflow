@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-35 — PostgreSQL operations and upgrade runbooks (P1)](#s15-35--postgresql-operations-and-upgrade-runbooks-p1)
 - [S15-34 — Verify PostgreSQL restart, failover and restore recovery (P0)](#s15-34--verify-postgresql-restart-failover-and-restore-recovery-p0)
 - [S15-33 — Secure PostgreSQL network access and TLS (P0)](#s15-33--secure-postgresql-network-access-and-tls-p0)
 - [S15-32 — PostgreSQL backup, WAL archiving and PITR (P0)](#s15-32--postgresql-backup-wal-archiving-and-pitr-p0)
@@ -1626,6 +1627,54 @@ reconciled with the cluster cap, and liveness/readiness are split deliberately.
   the `readinessState` member stays first; a mis-wired group (e.g. a duplicate readiness group
   declaration) is rejected by the schema/render, not by luck.
 
+---
+
+## S15-35 — PostgreSQL operations and upgrade runbooks (P1)
+
+**Status:** implemented — documentation landing, **plus a live verification pass and one in-tree fix**. The stale kind registration was deleted (zero containers) and the cluster was re-brought up; the operator / cert-manager / plugin / Garage were installed from the pinned manifests; the backup path was verified live; the region defect the re-verification surfaced was fixed in-tree (`objectstore.yaml`). The major-upgrade path remains documented-not-re-verified (no major jump has happened); the second-developer runbook check is not claimed.
+
+### What changed
+
+**`docs/runbooks/postgresql-operations.md`** (new) — the everyday operations surface for the `agentflow` CloudNativePG Cluster: the cluster status check (phase → `cnpg status` → pods/Services/endpoints → `kubectl get events`), the primary/replica contract (the three Services and their routing semantics, the `ha-test` overlay shape, the single-instance fail-closed posture), the connections/pool contract (host `agentflow-rw`, `verify-full` TLS, the S15-30 per-role budget, the capacity threshold table), WAL/backup (the `cnpg status` backup block, the on-demand backup command, the pointer to the S15-32 runbook rather than a duplicate), the failure-diagnosis table, and the day-to-day procedures — status check, restart/reconnect, capacity, secret-rotation pointer, the scale-change manifest swap (`cluster-local.yaml` vs `cluster-ha-test.yaml`, deliberate, maintenance-window-scheduled, never `kubectl edit`), the maintenance window (the single-instance outage-by-design contract), the restore drill pointer (S15-34), the upgrade pointer, the never-do list (never delete the PVC, never hand-edit the manifest, never delete the PVC/namespace, never relax TLS, no credentials on argv, no HA claim) and the honest limits + the fresh-verification pass (§9 — the re-created cluster, its go-live checks, and the residuals, recorded honestly).
+
+**`docs/runbooks/postgresql-upgrade.md`** (new) — the three-layer changes surface: the **operator chart** upgrade (compatibility re-check — Kubernetes ≥ 1.29, PostgreSQL 14 EOL → stay on PG18, `standard` image, re-apply with the new `--version`, verify Deployment/CRDs/webhooks, downgrade = re-apply the old pin never uninstall); the **minor image** update (tag + index-digest re-check, the pgvector verification gate on the new pin, the rolling-restart caveat for the single-instance profile, rollback by re-apply of the previous pin); the **major image** update (pre-upgrade backup + verification, the extension-compatibility gate — CNPG never manages extensions, a missing pgvector on the target image invalidates the in-place path, the rehearsal-on-a-scratch-Cluster requirement, the maintenance window, the declarative offline pg_upgrade via the operator, the post-upgrade validation — version, extension, Flyway history, control records, `VACUUM ANALYZE` — the honest rollback limits: no Flyway undo, no PVC deletion, the documented revert-by-pin path, forward fix), the never-do list (never PVC/namespace deletion, never `kubectl edit` of the pin, never a floating-tag bump, never skip backup/rehearsal/validation) and the maintenance-window checklist.
+
+**`docs/deployment/configuration.md`** (modified) — the PostgreSQL section now carries the full `spec.postgresql.parameters` table (the seven parameters verbatim from the manifest with their rationale — shared cap, memory base, the WAL-archiver plugin note, the S15-30 pool-budget link), plus the two-new-runbook pointers and the backup runbook pointer.
+
+**`docs/deployment/README.md`** (modified) — new "PostgreSQL — the demo-cluster database" section (the contract owner, the table of the operational surfaces, the operator/app-chart separation) and two new reference entries.
+
+**Indexes** — `docs/README.md` (the runbooks line + two table rows) and `docs/runbooks/README.md` (the two new runbooks + the scaffolded-in line).
+
+### Why
+
+S15-26 through S15-34 landed the database's posture and proved it against actual failures, but no single document answers the operational questions the plan asks for (status, primary/replica, connections, WAL, backup, events, capacity, scale change, maintenance window, secret rotation, restore drill, troubleshooting) or the upgrade questions (operator, minor, major, rollback, forward fix). The two runbooks land that surface as two documents with a consistent provenance contract plus the deployment-guide wiring (parameters + links). The 2026-12-04 session also re-ran the cluster end-to-end (clean re-install), which surfaced and fixed one live defect in the backup path (missing region, `objectstore.yaml`) — the record in §9 and the backup README carry both the drill-time and the live-verification evidence.
+
+### Verification (gates + live drill — all in this session)
+
+- **`helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml`** — PASS (0 charts failed).
+- **`bash scripts/check-cnpg-operator.sh`** — PASS (pinned 0.29.2 / 1.30.2).
+- **`bash scripts/check-cnpg-migration.sh`** — PASS (hooks + bounds + envFrom).
+- **`bash scripts/check-cnpg-bootstrap.sh`** — PASS (manifests, no credential material, self-tests).
+- **`bash scripts/check-cnpg-network-policy.sh`** — FAIL in this session: `No module named 'yaml'` — a pre-existing environment gap (python3 in this session lacks PyYAML; the documented `pip→python3.11` mismatch), **not** a docs regression. The gate is unchanged by this task; it requires `python3.11` with PyYAML or a `yaml`-capable interpreter.
+- **Link resolver** — the 10 changed/new docs carry 0 broken relative links (83 relative links checked via the repo's `check-links.py`).
+- **`git diff --check`** — clean.
+- **Claims fact-check** — every command and every value in the two new runbooks was re-verified live in this session against the re-created cluster (details in the live-drill record below) or read from the manifests/runbooks/scripts; the `ha-test` overlay and the major-upgrade path carry drill-provenance and are not claimed fresh.
+- **Live drill (in this session)** — `bash scripts/kind-cluster.sh up` (node Ready) → operator 0.29.2 / 1.30.2 installed (1/1) → cert-manager v1.21.3 → plugin 0.9.0 / v0.16.0 installed (1/1) → Garage deployed + `agentflow-backups` bucket + least-privilege backup key provisioned → `agentflow` Cluster healthy (`Cluster in healthy state`, `agentflow-1` 2/2 Running) → smoke query `PostgreSQL 18.7` → capacity (data dir 128M, database 7910 kB) → `agentflow-ro` no endpoints (single-instance contract) → `agentflow-rw` → the primary → `agentflow-r` 10.244.0.17:5432 → events show the completed backup → WAL archiving `OK` (0 WALs waiting, `Last Archived WAL: 000000010000000000000005 … @ 20:16:59Z`) → on-demand backup `agentflow-20261204201649` **completed** → recovery window populated (`First Point of Recoverability: 2026-12-04 23:16:58 +03`) → **region bug surfaced and fixed** (`Bad request … unexpected scope: '.../us-east-1/s3/aws4_request'`; fix: `AWS_DEFAULT_REGION=garage` in `instanceSidecarConfiguration.env`; after pod recreate the sidecar injected the region and WAL archiving went `OK`) → ADR-028 / backup README / backup-restore runbook updated to record the fix.
+
+### Honest limits (not done, deliberately)
+
+- **The major upgrade path is documented from the official CNPG guide, not re-verified live** — no major jump has happened against this profile; the first live major upgrade is the real gate and must be rehearsed on a scratch Cluster first.
+- **The minor path is the routine, verifiable one** — a tag bump + rolling restart; not live-re-verified in this session (no image change has happened).
+- **The operator upgrade is re-verified at S15-28 (0 restarts), not re-run live here.**
+- **The `ha-test` overlay** — the failover mechanics were proven by the S15-34 scratch-Cluster drill (`scripts/recovery-failover.sh`), not by an apply of `cluster-ha-test.yaml` to the demo cluster; not re-run live.
+- **The §3 app-credential path** — the app is not deployed on this cluster; the authenticated app-credential drill is not re-run live here (drill provenance from S15-33/S15-34).
+- **The PITR drill is not re-run in this session** — the S15-32 drill evidence is the record; the region fix makes the live path green but the PITR drill boundary is not re-measured.
+- **No second-developer runbook check** — the task's verification gate ("runbook verified by another developer") is not claimed; the two runbooks are written by one developer (this session) with the fresh-live record in §9.
+- **One defect was surfaced by the re-verification and is now fixed in-tree** — the ObjectStore manifest did not carry the region Garage requires; every S3 request was rejected until the `AWS_DEFAULT_REGION=garage` env entry was added. Recorded in the backup README, ADR-028 and the backup-restore runbook. The S15-32 green claim (recorded in the S15-32 section and the README) was made before this re-verification — the record shows both rounds, deliberately.
+- **No ADR change beyond recording the fix** — ADR-028's topology contract is unchanged; the region fix is recorded as one of its pitfalls (recorded in ADR-028 §6) rather than as a new decision.
+
+---
+
 ## S15-34 — Verify PostgreSQL restart, failover and restore recovery (P0)
 
 **Status:** implemented — three drills run live in this session against the kind profile (2026-12-04); the drills are scripts, the doc records the evidence and the honest limits.
@@ -1906,5 +1955,3 @@ ADR-028 decided *where* PostgreSQL runs; S15-27/S15-28 landed the Cluster and th
 - **Reclaim is retain.** Deleting a role resource leaves the role in the database; the operator never drops it. This is the deliberate fail-safe choice — the roles are never torn down by ordinary apply/rollback.
 - **No TLS / NetworkPolicy / TLS verification here.** ADR-029's role/Secret contract is orthogonal to connection security (S15-30/S15-33) — it establishes *who may exist*, not *how they connect*. TLS verification and the readiness/liveness split landed with S15-30 (see the S15-30 section); the NetworkPolicy/TLS gate landed in S15-33 (2026-12-04 — see the S15-33 section).
 - **No ADR change to ADR-028.** ADR-028's topology decision is unchanged; ADR-029 records the bootstrap/roles decision alongside it.
-
----

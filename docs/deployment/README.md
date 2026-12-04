@@ -106,6 +106,26 @@ Key values blocks:
 credentials); the migration Job reads its own name-only `migrations.secretRef`. A production
 profile would give each role its own Secret via its own ref — never a shared one.
 
+## PostgreSQL — the demo-cluster database
+
+The app chart never renders a database. The demo cluster's database is a CloudNativePG `Cluster` in the dedicated
+`agentflow-data` namespace (S15-27/S15-28, ADR-028) — one single-instance profile (`cluster-local.yaml`,
+non-HA by design, fail-closed) plus a 3-instance `ha-test` overlay for failover drills. The app connects over the
+read-write Service `agentflow-rw` with TLS `verify-full`; the app-side contract is
+[`postgresql.md`](postgresql.md).
+
+| Surface | Where |
+|---|---|
+| Contract + capacity, parameters, reclaim/retention | [`infra/postgresql/cluster/README.md`](../../infra/postgresql/cluster/README.md) |
+| App-side connection (host, TLS, pool budget, readiness) | [`postgresql.md`](postgresql.md) |
+| Configuration reference (table + parameters) | [`configuration.md`](configuration.md) |
+| **Everyday operations** — status, primary/replica, connections, WAL/backup, events, capacity, scale change, maintenance window, restore drill, troubleshooting | [`../runbooks/postgresql-operations.md`](../runbooks/postgresql-operations.md) (S15-35) |
+| **Changes** — operator upgrade, minor update, major upgrade (pre-backup / extension gate / rehearsal / validation / rollback) | [`../runbooks/postgresql-upgrade.md`](../runbooks/postgresql-upgrade.md) (S15-35) |
+| Backup / retention / restore drills | [`../runbooks/postgresql-backup-restore.md`](../runbooks/postgresql-backup-restore.md) |
+
+The operator is installed separately from the Helm chart (`infra/postgresql/operator/`, S15-26) — a chart upgrade
+never touches the database, and a database upgrade never touches the chart.
+
 ## Required environment and config keys
 
 The app reads **typed `@ConfigurationProperties`** (validated at startup — a missing required value
@@ -294,6 +314,8 @@ smoke.
 - [`infra/argocd/README.md`](../../infra/argocd/README.md) — the GitOps manifests (S15-14): pins, apply order, sync safety
 - [`infra/postgresql/cluster/README.md`](../../infra/postgresql/cluster/README.md) — the demo-cluster PostgreSQL Cluster contract (S15-27/S15-28): the pinned image, explicit PV/StorageClass/accessMode/size, memory budget, capacity threshold, reclaim/retention
 - [`postgresql.md`](postgresql.md) — the app-side connection contract (S15-30): read-write Service DNS, TLS verify-full, the pool budget, liveness/readiness split, reconnect behavior
+- [`../runbooks/postgresql-operations.md`](../runbooks/postgresql-operations.md) — the everyday operations surface (S15-35): status, primary/replica, connections, WAL/backup, events, capacity, scale change, maintenance window, restore drill, troubleshooting
+- [`../runbooks/postgresql-upgrade.md`](../runbooks/postgresql-upgrade.md) — the changes surface (S15-35): operator upgrade, minor image update, major image update (pre-backup / extension gate / rehearsal / post-upgrade validation / rollback limits + forward fix), the maintenance-window checklist
 - [`docs/architecture/postgresql-kubernetes.md`](../architecture/postgresql-kubernetes.md) — the CNPG architecture view (operator, version pinning, storage/resources §9)
 - [`infra/compose/README.md`](../../infra/compose/README.md) — per-service compose detail
 - [`../runbooks/redis-outage.md`](../runbooks/redis-outage.md), [`../runbooks/workflow-recovery.md`](../runbooks/workflow-recovery.md) — operational runbooks the deployment surface depends on

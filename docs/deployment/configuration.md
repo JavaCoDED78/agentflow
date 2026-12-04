@@ -457,6 +457,40 @@ recovery point — the off-cluster backup path (S15-32) is the recovery point, a
 reclaim stays `Delete` on this demo profile. The PVC size is an accounting envelope, not
 an enforced quota — kind local-path does not enforce it at the filesystem level.
 
+### PostgreSQL parameters — `spec.postgresql.parameters`
+
+The demo profile sets (verbatim from the manifest — the `ha-test` overlay carries the same set):
+
+| Parameter | Value | Why |
+|---|---|---|
+| `timezone` | `UTC` | Deterministic, timezone-independent timestamps (ADR-028) |
+| `max_connections` | `100` | The shared cap the API/Worker pools (S15-30) must respect — never raise without re-deriving the per-role pool budget |
+| `shared_buffers` | `256MB` | Fixed base sized against the memory budget (the README's capacity table) |
+| `work_mem` | `8MB` | Burst memory; not 800MB — 100 connections are a cap, not a simultaneous-sort baseline |
+| `maintenance_work_mem` | `128MB` | VACUUM/ANALYZE headroom |
+| `effective_cache_size` | `1GB` | Honest hint, not an allocation |
+| `wal_buffers` | `16MB` | Fixed base |
+
+The WAL-archiver plugin (S15-32) sets `archive_mode` and related parameters at reconcile
+time — the defaults above are deliberately not overridden.
+
+### Day-to-day and upgrade procedures
+
+The PostgreSQL operational surface is split between two runbooks:
+
+- **Everyday operation** — status, primary/replica, connections, WAL/backup, events,
+  capacity, scale change, maintenance window, restore drill, troubleshooting:
+  [`docs/runbooks/postgresql-operations.md`](../runbooks/postgresql-operations.md)
+  (S15-35).
+- **Changes** — operator upgrade, minor image update, major image update (pre-backup /
+  extension gate / rehearsal / post-upgrade validation / rollback limits + forward fix):
+  [`docs/runbooks/postgresql-upgrade.md`](../runbooks/postgresql-upgrade.md)
+  (S15-35).
+
+The backup/PITR procedure stays in
+[`docs/runbooks/postgresql-backup-restore.md`](../runbooks/postgresql-backup-restore.md) —
+the ops runbook points at it rather than duplicating it.
+
 ## App-side connectivity — the chart → app wiring (S15-30)
 
 The app-side connection contract lives in [`postgresql.md`](postgresql.md) — this section is the

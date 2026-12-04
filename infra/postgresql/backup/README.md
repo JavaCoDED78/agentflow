@@ -77,16 +77,45 @@ kubectl cnpg backup agentflow --namespace agentflow-data   --method plugin --plu
 
 ## Verified (2026-12-04, demo cluster)
 
-| Check | Status |
-|---|---|
-| WAL archiving | **OK** — `Working WAL archiving: OK`, `WALs waiting to be archived: 0`, `Last Archived WAL: 00000001000000000000001C @ 2026-12-04T14:12:37Z` (`kubectl cnpg status`) |
-| Base backup (on demand) | **OK** — `Backup/backup-20261204135728` (`backupId: 20261204T135728`) completed |
-| Recovery window | **populated** — `firstRecoverabilityPoint` / `lastSuccessfulBackupTime` in the ObjectStore status (`agentflow`) |
-| ScheduledBackup | configured — `0 0 4 * * *`, `method: plugin` |
-| PITR drill (live, separate cluster) | **verified** — `agentflow-pitr-drill` recovered to `2026-12-04T14:10:30Z` in ~50s: identical system ID (`7715338999497089047`)/schema/extensions (`plpgsql, vector`), 32/32 Flyway rows, control record A (committed 14:08:54Z) present, control record B (committed 14:12:11Z) absent — the recovery boundary lands exactly where it should. The drill cluster was deleted afterwards; the scratch table was dropped from the live DB (22 tables, 32 rows). Evidence: `docs/runbooks/postgresql-backup-restore.md` |
+Two independent verification rounds live against the demo profile:
+
+**Round 1 — S15-32 (2026-12-04 13:57Z, on the original cluster — not re-verifiable, the
+cluster was deleted):** `Working WAL archiving: OK`, `WALs waiting to be archived: 0`,
+`Last Archived WAL: 00000001000000000000001C @ 2026-12-04T14:12:37Z`,
+`Backup/backup-20261204135728` completed, recovery window populated. This is the recorded
+evidence from the S15-32 session only; the manifest it was verified against is unchanged and
+reproduced the S15-35 failure at re-verification (Round 2).
+
+**Round 2 — S15-35 (2026-12-04 20:14-20:16Z, live, re-verified after the region fix):** the ObjectStore
+manifest had been applied without the region that Garage requires (`s3_region = "garage"`), so every S3
+request was rejected with `Bad request … unexpected scope: '20261204/us-east-1/s3/aws4_request'` (upstream
+issue #9724 — the `s3Credentials.region` reference does not propagate `AWS_DEFAULT_REGION` to the
+sidecar). The fix is the `AWS_DEFAULT_REGION=garage` env entry in `instanceSidecarConfiguration`
+(`objectstore.yaml`); after the pod was recreated the sidecar injected the region and
+`kubectl cnpg status` reports:
+
+- WAL archiving **OK** — `WALs waiting to be archived: 0`, `Last Archived WAL: 000000010000000000000005.00000028.backup @ 2026-12-04T20:16:59Z`;
+- base backup `agentflow-20261204201649` **completed** (on demand);
+- recovery window **populated** — `First Point of Recoverability: 2026-12-04 23:16:58 +03` (`agentflow-backups/agentflow`);
+- the stale `Last Failed WAL: 000000010000000000000001 @ 2026-12-04T20:14:49Z` stamp belongs to the
+  pre-fix window — not an open failure (the WAL was archived successfully after the fix).
+
+| Check | Round 1 | Round 2 (re-verified) |
+|---|---|---|
+| WAL archiving | **OK** | **OK** — `0` waiting, `Last Archived WAL: …005 @ 20:16:59Z` |
+| Base backup (on demand) | **OK** — `backup-20261204135728` | **OK** — `agentflow-20261204201649` |
+| Recovery window | **populated** | **populated** — `First Point of Recoverability` / `Last Successful Backup` 23:16:58 +03 |
+| ScheduledBackup | configured — `0 0 4 * * *`, `method: plugin` | configured (unchanged) |
+| PITR drill (live, separate cluster) | **verified** — `agentflow-pitr-drill` recovered to `2026-12-04T14:10:30Z` in ~50s: identical system ID (`7715338999497089047`)/schema/extensions (`plpgsql, vector`), 32/32 Flyway rows, control record A (committed 14:08:54Z) present, control record B (committed 14:12:11Z) absent — the recovery boundary lands exactly where it should. The drill cluster was deleted afterwards; the scratch table was dropped from the live DB (22 tables, 32 rows). Evidence: `docs/runbooks/postgresql-backup-restore.md` | not re-run (drill provenance from Round 1) |
 
 ## Honest limits (not done, deliberately)
 
+- **The S15-35 re-verification surfaced a live defect** — the ObjectStore manifest did not
+  carry the region Garage requires, so every S3 request was rejected (`Bad request … unexpected
+  scope: '.../us-east-1/s3/aws4_request'`). The fix (`AWS_DEFAULT_REGION=garage` in
+  `instanceSidecarConfiguration.env`, `objectstore.yaml`) is in-tree; Round 2 (above) shows the
+  green outcome. This is recorded honestly because the S15-32 session's green claim was made
+  before this re-verification — the two cannot be reconciled, so the record shows both.
 - **Single-node Garage, demo profile** — no replication, no multi-node
   layout. The plugin's sidecar is also single-node (it lives next to the
   single instance).

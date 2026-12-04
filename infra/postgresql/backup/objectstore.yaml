@@ -21,9 +21,16 @@
 #  - `endpointURL` is the **fully-qualified** service DNS: the Barman Cloud plugin
 #    runs in `agentflow-data` while Garage lives in `agentflow-local`, and a
 #    short service name would only resolve inside one namespace.
+#  - the sidecar signs S3 requests with the Garage region (`garage`). The
+#    ObjectStore `region` reference does NOT propagate into the sidecar's
+#    `AWS_DEFAULT_REGION` (upstream issue #9724) — the working fix is the
+#    `AWS_DEFAULT_REGION` env entry in `instanceSidecarConfiguration` below,
+#    with the default `us-east-1` fallback otherwise.
 #  - retention is 30d (ADR-028 default): the recovery window the demo
 #    profile offers. It is applied by the plugin, every ~30 minutes.
 #  - NO connection-string, username or password is present in this file.
+#    The region value (`garage`) is not a secret — it is deliberately a
+#    plain inline env entry.
 apiVersion: barmancloud.cnpg.io/v1
 kind: ObjectStore
 metadata:
@@ -56,6 +63,13 @@ spec:
   # The plugin runs as a sidecar next to each PostgreSQL instance. Keep the
   # sidecar bounded — a demo profile has no SLO budget for it.
   instanceSidecarConfiguration:
+    # Garage expects the `garage` region in the S3 credential scope (the
+    # Garage config pins `s3_region = "garage"`). The `region` reference in
+    # s3Credentials does NOT propagate to the sidecar's AWS_DEFAULT_REGION
+    # (issue #9724) — the env entry below is the documented working fix.
+    env:
+      - name: AWS_DEFAULT_REGION
+        value: "garage"
     resources:
       requests:
         cpu: "100m"
