@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-33 — Secure PostgreSQL network access and TLS** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-33--secure-postgresql-network-access-and-tls-p0)
 - **S15-32 — PostgreSQL backup, WAL archiving and PITR** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-32--postgresql-backup-wal-archiving-and-pitr-p0)
 - **S15-31 — Wire the Flyway migration Job to the CloudNativePG lifecycle** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-31--wire-the-flyway-migration-job-to-the-cloudnativepg-lifecycle-p0)
 - **S15-30 — Connect API and Workers to the CloudNativePG read-write Service** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-30--connect-api-and-workers-to-the-cloudnativepg-read-write-service-p0)

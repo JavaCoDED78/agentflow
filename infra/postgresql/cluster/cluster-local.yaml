@@ -137,5 +137,6 @@ spec:
       parameters:
         barmanObjectName: agentflow-backups
 
-  # No monitoring, no networkPolicy — separate tasks (S15-33). The operator
-  # defaults are kept.
+  # No monitoring — separate task. The ingress NetworkPolicy landed separately in
+  # infra/postgresql/networkpolicy/ (S15-33); the Cluster CR itself stays deploy-only.
+  # The operator defaults are kept.

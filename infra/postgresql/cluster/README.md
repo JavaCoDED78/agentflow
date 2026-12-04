@@ -55,7 +55,7 @@ The operator generates ClusterIP Services; the app (S15-30) connects via the
 
 The app/migration Job uses `agentflow-rw`. Read-only off-load is an `ha-test`-only
 concern. All services are internal ClusterIP — no Ingress, no NodePort, no LoadBalancer
-(NetworkPolicy is S15-33).
+(NetworkPolicy landed in S15-33 — `infra/postgresql/networkpolicy/`).
 
 ## Configuration
 
@@ -86,7 +86,9 @@ concern. All services are internal ClusterIP — no Ingress, no NodePort, no Loa
   No WAL separation (no measured justification — see the Storage and resources
   section below). Size is **not** in-place expandable on this profile (see below).
 - **Monitoring, NetworkPolicy, backup** — deliberately absent / landed. Monitoring
-  needs the Prometheus Operator CRDs (pending); NetworkPolicy and TLS are S15-33 (pending);
+  needs the Prometheus Operator CRDs (pending); NetworkPolicy and TLS **landed in S15-33**
+  (2026-12-04 — ingress contract + verify-full TLS; see `infra/postgresql/networkpolicy/` and
+  `docs/runbooks/postgresql-security.md`);
   backup/WAL/PITR **landed in S15-32** (2026-12-04 — WAL archiving + nightly base
   backup + 30d retention + a PITR drill, verified live; see
   `infra/postgresql/backup/README.md` and `docs/runbooks/postgresql-backup-restore.md`).
@@ -346,7 +348,8 @@ kubectl cnpg status agentflow -n agentflow-data   # current-write LSN, primary r
 
 ## Not in this directory
 
-- **TLS/NetworkPolicy/secret rotation** — S15-33.
+- **TLS/NetworkPolicy/secret rotation** — landed in S15-33 (`infra/postgresql/networkpolicy/`;
+  runbook in `docs/runbooks/postgresql-security.md`).
 - **Backup/WAL/PITR** — landed in S15-32 (2026-12-04, WAL archiving + base backups + PITR,
   verified live; see `infra/postgresql/backup/README.md` and
   `docs/runbooks/postgresql-backup-restore.md`). **The failover drill** — S15-34.

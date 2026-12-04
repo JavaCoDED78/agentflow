@@ -183,8 +183,8 @@ validation), never part of this operator upgrade.
 - **The database itself** — the `Cluster` CR and the `agentflow-data` namespace landed with
   S15-27 (`infra/postgresql/cluster/`; local single-instance profile verified live);
   PVC/StorageClass/resources landed with S15-28; bootstrap roles/credentials landed with
-  S15-29 (`infra/postgresql/bootstrap/`; ADR-029); TLS/NetworkPolicy (S15-33) is still
-  pending. ADR-028 owns the database design; this directory owns the operator.
+  S15-29 (`infra/postgresql/bootstrap/`; ADR-029); TLS/NetworkPolicy landed in
+  S15-33 (`infra/postgresql/networkpolicy/`; runbook `docs/runbooks/postgresql-security.md`). ADR-028 owns the database design; this directory owns the operator.
 - **Backup plugin** — the Barman Cloud Plugin (S15-32) in the `cnpg-system` namespace,
   requiring cert-manager; not installed by this chart (deliberately — the plugin is a separate
   prerequisite with its own verification gate).

@@ -608,6 +608,35 @@ It is the local S15-31 acceptance check, wired as the `cnpg-migration-gate` job 
 actually runs in the release (`pre-install`/`pre-upgrade` hook), and the release deploy is
 the live proof.
 
+## `check-cnpg-network-policy.sh` (S15-33)
+
+The read-only PostgreSQL NetworkPolicy acceptance gate — no cluster access, no changes.
+
+```bash
+bash scripts/check-cnpg-network-policy.sh
+```
+
+Four gates, fail-closed:
+1. **Shape** — `infra/postgresql/networkpolicy/networkpolicy.yaml` is a
+   `networking.k8s.io/v1` NetworkPolicy in the `agentflow-data` namespace, selecting the
+   CNPG pods (`cnpg.io/cluster: agentflow`), carrying `policyTypes: [Ingress]` only (no
+   egress rule — the WAL archiver plugin needs egress).
+2. **Bounded ingress** — every rule admits exactly one (namespaceSelector + podSelector)
+   identity: the release namespace (`agentflow-local`) with the chart identity
+   (`app.kubernetes.io/name` + `app.kubernetes.io/instance`) and role
+   {`api`, `workflow-worker`, `ingestion-worker`, `migrations`} on port 5432, or the
+   documented `monitoring` namespace with the Prometheus scrape identity on port 9187.
+   No ipBlock, no host, no CIDR, no external namespace, no wildcard selector, no port
+   outside {5432, 9187}.
+3. **Credential scan** — no password/private-key/API-key shapes anywhere in
+   `infra/postgresql/networkpolicy/`.
+4. **Self-test** — planted tampering (an ipBlock rule, a wildcard rule, an external
+   namespace) must ALL be rejected. A gate that cannot fail is not a gate.
+
+It is the local S15-33 acceptance check, wired as the `cnpg-network-policy-gate` job in
+`.github/workflows/security.yml` — it never applies anything to the cluster (the manifest
+is applied via `kubectl apply -f`, not by the gate).
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

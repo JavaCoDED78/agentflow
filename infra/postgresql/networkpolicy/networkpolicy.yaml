@@ -1,0 +1,114 @@
+# AgentFlow PostgreSQL NetworkPolicy — ingress contract for agentflow-data (S15-33).
+#
+# The database is the one surface that must never be reachable from outside the
+# cluster or from an unauthorized identity. This policy is the single source of
+# truth for that contract:
+#
+#   * ALL Services of the CNPG cluster (agentflow-rw / agentflow-r / agentflow-ro)
+#     are ClusterIP-only — no Ingress, nothing published, nothing on the node.
+#     There is no external path to the server at all, by construction.
+#   * Ingress is admitted only from the workload identities that legitimately
+#     reach the database:
+#       - the API / workflow-worker / ingestion-worker pods (release namespace,
+#         role labels carried by the app chart) on port 5432;
+#       - the migration Job pod (release namespace, role: migrations) on port 5432;
+#       - the future monitoring scraper (the Prometheus Operator scrape target on
+#         the built-in metrics endpoint) on port 9187 — matches NOTHING today
+#         (no monitoring stack is installed), documented as a contract, never
+#         presented as live state.
+#   * Everything else — every other namespace, every other pod, the outside
+#     world — is denied. Deny-by-default ingress, fail-closed by construction.
+#
+# No egress rule is declared: the policyTypes list carries Ingress only, so egress
+# is deliberately unrestricted. The WAL archiver plugin (an init container in the
+# same pod) dials out to the Garage object store in `agentflow-local`, and a
+# deny-all egress here would break WAL archiving. The ingress side is the
+# security-critical direction — the task scopes the policy to it.
+#
+# No ipBlock, no host, no CIDR, no `Egress`, no external destination — the
+# boundary is (namespace + pod identity), not a range.
+#
+# Applied via `kubectl apply -f` — the same Git-owned convention as cluster/ and
+# bootstrap/. Never `kubectl edit`.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentflow-postgresql
+  namespace: agentflow-data
+  labels:
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: database
+    agentflow.io/security: network-policy
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: agentflow
+  policyTypes:
+    - Ingress
+  ingress:
+    # API role (release namespace) — 5432, the read-write path.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentflow-local
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agentflow
+              app.kubernetes.io/instance: agentflow
+              app.kubernetes.io/role: api
+      ports:
+        - protocol: TCP
+          port: 5432
+    # workflow-worker role (release namespace) — 5432.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentflow-local
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agentflow
+              app.kubernetes.io/instance: agentflow
+              app.kubernetes.io/role: workflow-worker
+      ports:
+        - protocol: TCP
+          port: 5432
+    # ingestion-worker role (release namespace) — 5432.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentflow-local
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agentflow
+              app.kubernetes.io/instance: agentflow
+              app.kubernetes.io/role: ingestion-worker
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Migration Job (release namespace) — 5432, the migrator credential path.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentflow-local
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agentflow
+              app.kubernetes.io/instance: agentflow
+              app.kubernetes.io/role: migrations
+      ports:
+        - protocol: TCP
+          port: 5432
+    # Monitoring scraper — the CNPG built-in metrics endpoint (:9187), the Prometheus
+    # Operator scrape target when it lands. A namespaceSelector for the documented
+    # monitoring namespace + the Prometheus scrape identity; matches NOTHING in the
+    # local cluster today (no monitoring stack is installed), which is the honest state.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9187
