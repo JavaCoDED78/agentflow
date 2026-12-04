@@ -31,6 +31,10 @@
 # S15-21: the Keycloak surface (default/prod-like render, schema-negatives, name-only
 # Secret reference, byte-identical realm import from Git, no external exposure, no admin
 # console, NetworkPolicy from api only) is gated by the `helm-keycloak-gate` job.
+# S15-26: the CloudNativePG operator surface (pinned chart 0.29.2 / app 1.30.2, the
+# cnpg-system namespace, cluster-wide RBAC, fail-closed webhooks, 11 CRDs, no external
+# exposure, no credential material, no admin aggregation) is gated by the
+# `cnpg-operator-gate` job.
 name: security
 
 on:
@@ -210,6 +214,32 @@ jobs:
         # secrets are rendered anywhere. The gate is the local S15-14 acceptance
         # check; see scripts/check-argocd-gitops.sh.
         run: bash scripts/check-argocd-gitops.sh
+
+  cnpg-operator-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. Helm is pinned (HELM_VERSION) and the gate script
+    # is read-only over the checkout and pulls the pinned chart from the official
+    # chart repository at a fixed version.
+    name: cnpg operator gate (S15-26)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install helm
+        run: |
+          set -euo pipefail
+          curl -sSfL -o helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tar.gz linux-amd64/helm
+          chmod +x linux-amd64/helm
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+      - name: CloudNativePG operator gate
+        # The pinned operator chart (cnpg/cloudnative-pg 0.29.2, app 1.30.2):
+        # lint, pin consistency, render shape (one Deployment pinned image
+        # non-root bounded, one ClusterIP Service, one SA, 3 ClusterRoles + 1
+        # ClusterRoleBinding without admin aggregation, 11 CRDs incl.
+        # clusters.postgresql.cnpg.io, 2 fail-closed webhook configurations),
+        # no secrets / external exposure, and self-tests. The gate is the local
+        # S15-26 acceptance check; see scripts/check-cnpg-operator.sh.
+        run: bash scripts/check-cnpg-operator.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

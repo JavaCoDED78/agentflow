@@ -1,0 +1,69 @@
+# CloudNativePG Operator — AgentFlow demo cluster (S15-26).
+#
+# Pinned chart: cnpg/cloudnative-pg 0.29.2 (appVersion 1.30.2, released 2026-11-17),
+# installed from the official chart repository (cloudnative-pg.github.io/charts) —
+# never a `latest` tag. The pin lives in the install command and the README, never in
+# a floating version. The operator is installed in the dedicated `cnpg-system`
+# namespace, never in the app namespace (see README.md).
+#
+# Deliberately minimal: the chart's defaults carry the self-managed webhook
+# certificate (cnpg-webhook-cert is created and renewed by the operator itself, never
+# by hand), the fail-closed failurePolicy and the non-root / drop-ALL container
+# security context. This file pins the image scope, the resource budget and the
+# cluster-wide scope, and holds no credential material anywhere.
+
+# One operator instance — the CNPG HA is the database's replication, never the
+# operator's replica count. The chart default is 1; pin it so it cannot float.
+replicaCount: 1
+
+image:
+  repository: ghcr.io/cloudnative-pg/cloudnative-pg
+  # The tag defaults to the chart's appVersion (1.30.2) — the actual image pin is
+  # the chart pin (0.29.2), not a floating tag. Do NOT set `image.tag: latest`.
+  pullPolicy: IfNotPresent
+
+# Cluster-wide scope (the chart default): the operator watches every namespace, so
+# the database Cluster in the separate `agentflow-data` namespace (S15-27, ADR-028)
+# is managed by the operator in cnpg-system. Single-namespace mode (config.clusterWide:
+# false) would watch only cnpg-system and would not manage agentflow-data.
+config:
+  clusterWide: true
+
+# Bounded resource budget — a starting envelope (same convention as the app chart:
+# defaults are starting envelopes, never SLOs). Re-tune from real measurements,
+# never invent a needed size silently.
+resources:
+  requests:
+    cpu: "100m"
+    memory: "256Mi"
+  limits:
+    cpu: "500m"
+    memory: "512Mi"
+
+# The CRDs (incl. clusters.postgresql.cnpg.io) MUST be installed by this chart before
+# any PostgreSQL Cluster resource is applied — this is the acceptance contract of
+# S15-26. `create: true` is the chart default; pinned here explicitly so the gate
+# (scripts/check-cnpg-operator.sh) can assert it.
+crds:
+  create: true
+
+# Monitoring is OFF: the chart would create a PodMonitor that fails without the
+# Prometheus Operator CRDs installed, and the operator exposes nothing the app
+# needs beyond its own metrics endpoint. Do not enable without the Prometheus
+# Operator CRDs in the cluster.
+monitoring:
+  podMonitorEnabled: false
+
+# The webhook stays fail-closed (failurePolicy: Fail, the chart default): a Cluster
+# create/update is rejected when the webhook cannot be reached — never silently
+# accepted. The mutating and validating configurations are rendered by the chart
+# with the cert served from cnpg-webhook-cert (self-managed, renewed by the operator).
+# Do not set webhook.mutating.create / webhook.validating.create to false — the
+# fail-closed gate would silently disappear.
+webhook:
+  mutating:
+    create: true
+    failurePolicy: Fail
+  validating:
+    create: true
+    failurePolicy: Fail

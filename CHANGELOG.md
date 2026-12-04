@@ -19,10 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Expand PostgreSQL persistence integration suite (`S03-21`)** — [detailed](docs/changelog/changed.md#s03-21--expand-postgresql-persistence-integration-suite-s03-21)
-- **Transaction boundaries & single transaction manager (`S03-20`)** — [detailed](docs/changelog/changed.md#s03-20--transaction-boundaries--single-transaction-manager-s03-20)
-- **Tenant-aware repositories for base workflow definitions (`S03-19`)** — [detailed](docs/changelog/changed.md#s03-19--tenant-aware-repositories-for-base-workflow-definitions-s03-19)
-- **PostgreSQL DataSource + typed connection/pool config (`S03-18`)** — [detailed](docs/changelog/changed.md#s03-18--postgresql-datasource--typed-connectionpool-config-s03-18)
+- **S15-26 — CloudNativePG operator installed in Kubernetes** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-26--cloudnativepg-operator-installed-in-kubernetes-p0)
+- **S03-21 — Expand PostgreSQL persistence integration suite** — [detailed](docs/changelog/changed.md#s03-21--expand-postgresql-persistence-integration-suite-s03-21)
+- **S03-20 — Transaction boundaries & single transaction manager** — [detailed](docs/changelog/changed.md#s03-20--transaction-boundaries--single-transaction-manager-s03-20)
+- **S03-19 — Tenant-aware repositories for base workflow definitions** — [detailed](docs/changelog/changed.md#s03-19--tenant-aware-repositories-for-base-workflow-definitions-s03-19)
+- **S03-18 — PostgreSQL DataSource + typed connection/pool config** — [detailed](docs/changelog/changed.md#s03-18--postgresql-datasource--typed-connectionpool-config-s03-18)
 - **S02-22 — PostgreSQL Kubernetes decision (ADR-028)** — [detailed](docs/adr/ADR-028-postgresql-kubernetes.md)
 - **S15-25 — Garage NetworkPolicy + storage smoke test** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-25--garage-networkpolicy--storage-smoke-test-p0)
 - **S15-24 — Garage backup/restore: strategy, restore runbook, checksum-verified live drill** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-24--garage-backuprestore-strategy-restore-runbook-checksum-verified-live-drill-p0)
