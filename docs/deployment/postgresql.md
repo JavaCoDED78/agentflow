@@ -209,8 +209,9 @@ app role reaches the read-write Service, not any other namespace or external end
 
 ## 7. Verification (live, the deployment-level drill)
 
-The chart and code are verified statically (unit tests + gates); the cluster-level checks are the
-deployment drill (S15-34 owns the restart/failover/restore story):
+The chart and code are verified statically (unit tests + gates); the cluster-level checks landed with
+S15-34 (2026-12-04 — `bash scripts/recovery-restart.sh` / `recovery-failover.sh` / `recovery-restore.sh`; see
+[`docs/testing/postgresql-kubernetes-recovery.md`](../testing/postgresql-kubernetes-recovery.md)):
 
 1. **Authenticated query from API and worker** — a client pod in the release namespace (envFrom)
    runs `psql -h agentflow-rw -d agentflow` with the app credential → succeeds.
@@ -221,8 +222,10 @@ deployment drill (S15-34 owns the restart/failover/restore story):
    (connection refused); a cross-tenant/cross-namespace client never reaches the server, and an
    impostor endpoint fails the TLS handshake.
 
-The behavioral verification of the in-cluster contract (S15-34) is the honest boundary of this
-document — this task does not claim it as landed.
+The behavioral verification of the in-cluster contract (S15-34) landed 2026-12-04 — the restart,
+failover and restore cluster-level contracts are verified live with measured RTO/RPO (see the recovery
+doc); the live app-deploy drill (the actual API/Worker pods running the service, stop/recreate + reconnect)
+remains unlanded.
 
 ---
 
@@ -231,9 +234,10 @@ document — this task does not claim it as landed.
 - **The migration Job is documented here, not re-validated here** — its wiring, ordering and
   lifecycle are S15-31's own contract (`infra/postgresql/bootstrap/` + the chart Job, gated
   by `scripts/check-cnpg-migration.sh`) and is landed (see the S15-31 devlog section).
-- **Kubernetes readiness/liveness under live failover** — S15-34 owns the restart/failover drill;
-  the readiness/liveness split and the pool behavior are verified by unit tests, not by a live
-  cutover.
+- **Kubernetes readiness/liveness under live failover** — the S15-34 failover drill landed 2026-12-04
+  (measured RTO on the scratch 3-instance Cluster — see the recovery doc); the readiness/liveness split
+  and the pool behavior remain verified by unit tests, not by a live cutover (the app is not deployed
+  on this cluster).
 - **NetworkPolicy enforcement depends on the CNI** — the database-side ingress contract landed
   in S15-33 (`infra/postgresql/networkpolicy/` + `scripts/check-cnpg-network-policy.sh`); the
   render/self-test gate is the check, and live enforcement still depends on the CNI — on kind's

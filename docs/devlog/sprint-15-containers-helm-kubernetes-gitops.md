@@ -4,6 +4,8 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-34 — Verify PostgreSQL restart, failover and restore recovery (P0)](#s15-34--verify-postgresql-restart-failover-and-restore-recovery-p0)
+- [S15-33 — Secure PostgreSQL network access and TLS (P0)](#s15-33--secure-postgresql-network-access-and-tls-p0)
 - [S15-32 — PostgreSQL backup, WAL archiving and PITR (P0)](#s15-32--postgresql-backup-wal-archiving-and-pitr-p0)
 - [S15-31 — Wire the Flyway migration Job to the CloudNativePG lifecycle (P0)](#s15-31--wire-the-flyway-migration-job-to-the-cloudnativepg-lifecycle-p0)
 - [S15-30 — Connect API and Workers to the CloudNativePG read-write Service (P0)](#s15-30--connect-api-and-workers-to-the-cloudnativepg-read-write-service-p0)
@@ -1454,7 +1456,7 @@ ADR-028 decided the database topology; S15-27 landed the Cluster CR with startin
 - **The 10 Gi envelope is an accounting contract, never a proven quota.** kind `local-path` is a plain node-local directory with no filesystem-level size enforcement: the kind node shares the host's root filesystem (`df` → `overlay 1007G`), so an ENOSPC drill at 10 Gi cannot occur on this profile — the full-size drill was never meaningful, and the honest evidence is the bounded probes: the 1 Gi data-dir fill (112M → 1.2G → 112M) and the throwaway 512Mi PVC written 1 Gi — the write **succeeds** (no enforcement — documented, not attempted further). The capacity threshold is **human-checked** (warning 8 Gi / critical 9 Gi), never a Prometheus-operated alert. A production-like profile needs a quota-capable StorageClass — recorded as a follow-up (S15-32, ADR-028 §6).
 - **No in-place expansion** — `allowVolumeExpansion` is intentionally absent; size is fixed at creation. A bigger envelope means a consciously larger `size` at creation, not an attempt at a resize.
 - **No WAL separation** — `spec.walStorage` is unset; WAL stays inside the single data volume. Separation is only with a measured justification + support from the chosen storage profile (S15-32/backup).
-- **The `ha-test` overlay is validated, not live-deployed** — it passes server-side dry-run and shares the same contract; it is never applied on the local cluster (opt-in). The failover drill is S15-34.
+- **The `ha-test` overlay is validated, not live-deployed** — it passes server-side dry-run and shares the same contract; it is never applied on the local cluster (opt-in); the failover drill itself landed with S15-34 (2026-12-04, see the S15-34 section).
 - **Capacity alerting and retention are out of scope** — the human-checked threshold is honest; a Prometheus-operated threshold and a Retain-reclaim StorageClass + backup (S15-32) remain pending, as before.
 - **No ADR change** — ADR-028 already pins the target state; this task executes its Storage/Resources contract, it does not change the decision.
 
@@ -1495,9 +1497,9 @@ ADR-028 (S02-22) decided the database topology; S15-26 installed and gated the o
 
 - **pgvector version drift** — the baked extension is **0.8.7**; the Compose/Testcontainers pin is `pgvector/pgvector:0.8.6-pg18` (0.8.6). The one-patch drift is recorded in `docs/architecture/postgresql-kubernetes.md` §3 and the README, kept as-is; bumping the compose/test pin to 0.8.7 is a separate, unassigned decision — not silently absorbed here.
 - **Bootstrap roles/credentials, TLS/NetworkPolicy — landed after this task** (S15-29 landed the role contract; S15-33 landed the TLS/NetworkPolicy gate, 2026-12-04 — see the S15-33 section). The PVC/StorageClass/accessMode/size and the 250m/512Mi/1000m/1Gi envelope are now final (S15-28, landed and verified). The `agentflow-app` Secret is the operator-provisioned app credential (S15-29 landed the role contract; `postInitSQL` is deliberately empty here; S15-30 landed the app-side connection).
-- **No backup/WAL/PITR, no restore drill** — S15-32/S15-34. `kubectl cnpg status` reports `Continuous Backup not configured` and `Streaming Replication status: Not configured` — that is the honest local-profile state, not a hidden gap.
+- **Streaming Replication is not configured** — the live profile is a single instance; `kubectl cnpg status` reports `Continuous Backup status (Barman Cloud Plugin): OK` (S15-32, 2026-12-04) and `Streaming Replication status: Not configured`. The backup/PITR restore drill landed with S15-34 (2026-12-04 — see the S15-34 section).
 - **No TLS hardening** — CNPG generates self-signed CA/server certs automatically (renewed by the operator); plain-HTTP is not a supported path. App-side TLS trust of the operator-generated CA is landed with S15-30 (see the S15-30 section); the NetworkPolicy/TLS verification gate landed in S15-33 (2026-12-04 — see the S15-33 section).
-- **The `ha-test` topology is validated, not live-deployed** — `cluster-ha-test.yaml` passes server-side dry-run (webhook-accepted) but is never applied on the local cluster (it would triple the demo resources and is a separate opt-in path). The failover drill is S15-34.
+- **The `ha-test` topology is validated, not live-deployed** — `cluster-ha-test.yaml` passes server-side dry-run (webhook-accepted) but is never applied on the local cluster (it would triple the demo resources and is a separate opt-in path); the failover drill itself landed with S15-34 (2026-12-04, see the S15-34 section).
 - **No ADR change** — ADR-028 already covers the target state and is unchanged; this task is the executable landing of its Stage 2.
 
 ---
@@ -1549,7 +1551,7 @@ ADR-028 (S02-22) decided the Kubernetes database target: CloudNativePG Operator 
 
 **Status:** implemented — in code, chart and docs; unit tests and gates run green; the live
 cluster drill (authenticated query from API/Worker, Pod stop/recreate, unauthorized pod) is
-the S15-33/S15-34 verification boundary and is **not** claimed as landed — the S15-33 drill (NetworkPolicy + TLS verification) landed 2026-12-04 (see the S15-33 section); the S15-34 recovery drill remains.
+the S15-33/S15-34 verification boundary and is **not** claimed as landed — the S15-33 drill (NetworkPolicy + TLS verification) landed 2026-12-04 (see the S15-33 section); the S15-34 recovery drill landed 2026-12-04 (see the S15-34 section) — the cluster-level contracts (restart, failover, restore, RW reconnect) are verified live; the live app-deploy drill (API/Worker pods running the actual service) is not part of this landed task.
 
 ### What changed
 
@@ -1612,17 +1614,54 @@ reconciled with the cluster cap, and liveness/readiness are split deliberately.
 - **The live cluster drill is not run in this session.** The authenticated query from API/Worker,
   the Pod stop/recreate + reconnect, the unauthorized pod, and the readiness-under-failover
   evidence are the S15-33/S15-34 verification boundary — the S15-33 drill (NetworkPolicy + TLS
-  verification) landed 2026-12-04 (see the S15-33 section); the S15-34 drill remains. The unit tests + gates prove the wiring,
-  the URL contract, the probe split and the gate shape — not a live cutover.
+  verification) landed 2026-12-04 (see the S15-33 section); the S15-34 drill landed 2026-12-04 (see the S15-34 section) — the cluster-level contracts (restart, failover, restore, RW reconnect via the app credential) are verified live; the unit tests + gates prove the wiring,
+  the URL contract, the probe split and the gate shape — not a live app deploy.
 - **The migration Job is not wired.** S15-31 owns the Job, its ordering and its Secret; the
   bootstrap deliberately leaves the migration Secret out of scope.
 - **TLS verification against a real cluster is not exercised live** — `verify-full` is proven by
   unit tests (the URL contract + `SslAlgorithm`/`SslMode` composition) and by the rendered
-  manifests; the actual handshake against the CNPG server is part of the S15-34 drill.
+  manifests; the actual handshake against the CNPG server (client pod, `verify-full`, the RW service) is part of the S15-34 drill — landed 2026-12-04 (see the S15-34 section); the live app-deploy drill remains unlanded.
 - **NetworkPolicy enforcement is not exercised live** — the S15-33 gate proves the rendered contract (`scripts/check-cnpg-network-policy.sh`); live enforcement depends on the CNI, and the gate does not claim otherwise.
 - **The readiness post-processor extends, never replaces, the base process-level readiness** —
   the `readinessState` member stays first; a mis-wired group (e.g. a duplicate readiness group
   declaration) is rejected by the schema/render, not by luck.
+
+## S15-34 — Verify PostgreSQL restart, failover and restore recovery (P0)
+
+**Status:** implemented — three drills run live in this session against the kind profile (2026-12-04); the drills are scripts, the doc records the evidence and the honest limits.
+
+### What changed
+
+**`scripts/recovery-restart.sh`** (new) — Drill 1: single-instance Pod restart. Pre-flight the live `agentflow` Cluster; seed a scratch control table (`s15_34_recovery_control`, 1 row) via peer auth on the primary; delete the primary Pod and measure the recovery time (T0 → Cluster `in healthy state` + Pod Ready); verify the committed row survived on the same PVC and Flyway history is unchanged; reconnect through the stable RW service (`agentflow-rw`) with the least-privilege `agentflow-app-credentials` credential (`agentflow_app` role, TLS `verify-full`) via a temp pod — `SELECT count(*) FROM flyway_schema_history WHERE success=true` must match; drop the scratch table (the live database returns to its pre-drill state).
+
+**`scripts/recovery-failover.sh`** (new) — Drill 2: controlled HA failover against a **scratch 3-instance Cluster** (never the live single-instance profile). Create the scratch Cluster (3 instances, `bootstrap.initdb`, 10 Gi `standard` PVC); seed a control row (`s15_34_ha_control`) through the RW service via a temp pod; verify replication — both replicas carry the committed row and are in recovery mode (`pg_is_in_recovery=t`); delete the primary Pod and measure the RTO; verify the RW service endpoints re-resolve to the new primary; **fencing** — attempt an `INSERT` on the re-appeared old primary and require it to be rejected (`cannot execute INSERT in a read-only transaction`), the no-split-brain check; verify the committed row survived on the new primary; **negative path** — delete ALL instances, require the RW service to go empty while zero instances are healthy (fail-closed), then wait for the Cluster to recover and verify the row is still intact; delete the scratch Cluster and verify no residue remains.
+
+**`scripts/recovery-restore.sh`** (new) — Drill 3: PVC loss → restore. Create a scratch recovery Cluster rebuilt from the verified object-store backup (`agentflow-backups`, the S15-32 path — **never** a volume snapshot); verify **compared** against the source live Cluster — System ID match, identical schema, identical Flyway history; reconnect through the RW service (`agentflow-restored-rw`) with the least-privilege `agentflow-app-credentials` credential; delete the scratch Cluster and verify no residue remains.
+
+**`docs/testing/postgresql-kubernetes-recovery.md`** (new) — the recovery document: the three drills, what each proves, the measured RTO/RPO, the re-run commands, and the honest limits (kind/single-node, warm-machine once-per-drill numbers, no multi-zone HA, not a PVC-loss mechanical restart).
+
+**Docs** — `docs/testing/README.md` (the infra-recovery-drills row in the Levels table), `scripts/README.md` (three new sections), `infra/postgresql/cluster/README.md` (the S15-34-pending phrases swept to the landed state), `docs/architecture/postgresql-kubernetes.md`, `docs/deployment/postgresql.md`, `docs/runbooks/postgresql-backup-restore.md` (S15-34-pending sentences swept to the landed state), `CHANGELOG.md` (`Unreleased` entry), `docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md` (this section + Contents). The predecessor sections (S15-26/S15-29/S15-30/S15-31/S15-32/S15-33) had their pending `S15-34` sentences swept in the same change.
+
+### Why
+
+The S15-26 through S15-33 work delivered the database's posture (HA contract, bootstrap + roles, backup/PITR, TLS, ingress) — but none of it was proven against actual failure. The plan's S15-34 requires a restart, a failover and a restore, each with a measured RTO/RPO and recorded honestly. Drill 1 proves the live single-instance path; Drill 2 proves the replication/promotion/fencing mechanics of the same operator + image + storage contract (on a scratch Cluster, never the live profile); Drill 3 proves the recovery path a lost PVC would actually take — the verified backup, never a snapshot assumption.
+
+### Verification (all three drills run live in this session — kind v1.37.0, operator 1.30.2, 2026-12-04)
+
+- **Drill 1 — single-instance restart** — `bash scripts/recovery-restart.sh` — **PASS** (exit 0). Live `agentflow` Cluster: pre-flight healthy; seeded `s15_34_recovery_control` (1 row), Flyway 32 rows; deleted `agentflow-1` at 17:04:37Z; recovered after RTO=19s; scratch row preserved on the same PVC; Flyway unchanged (32); reconnect via `agentflow-rw` with the app credential → `flyway rows=32`; RPO=0 (committed row preserved on the same PVC).
+- **Drill 2 — HA failover (scratch 3-instance)** — `bash scripts/recovery-failover.sh` — **PASS** (exit 0). Scratch `agentflow-ha-drill` (3 instances, initdb, 10 Gi `standard`): control row seeded via the RW service; both replicas replicate + in recovery mode; deleted primary at 16:55:20Z; new primary `agentflow-ha-drill-2`, RTO=16s; RW endpoints re-resolved to the new primary (`10.244.0.223`); fencing — INSERT on the re-appeared old primary rejected (`cannot execute INSERT in a read-only transaction`); row survived on the new primary (control rows=1); negative path — all instances deleted, RW service went empty (fail-closed), cluster recovered, row intact (control rows=1); scratch Cluster deleted, no residue. RTO=16s, RPO=0.
+- **Drill 3 — PVC loss → backup restore** — `bash scripts/recovery-restore.sh` — **PASS** (exit 0). Scratch recovery Cluster created from the verified backup (`agentflow-backups`, `serverName: agentflow`); recovered after RTO=88s; System ID match (`7715338999497089047`); schema identical (22 tables); Flyway history identical (32 rows); reconnect via `agentflow-restored-rw` with the app credential → `flyway rows=32`; scratch Cluster deleted, no residue. RTO=88s, RPO=0.
+
+### Honest limits (not done, deliberately)
+
+- **kind is not multi-zone HA** — one node, one disk, no cross-zone partition, no real network-partition drill. Drill 2 proves the operator's promotion/fencing mechanics, not a production failover; the measured numbers are warm-machine, once-per-drill, and carried as targets, not SLOs.
+- **Drill 3 is not a PVC-loss mechanical restart** — the scripts never delete the live Cluster's PVC (the live single-instance profile is untouched); the drill proves the recovery path (a fresh Cluster rebuilt from the verified backup lands on identical committed data, reachable through the RW service with the app credential), not the mechanical app-reconnect-after-PVC-loss sequence.
+- **No fresh backup created by the drill** — the demo backup path supports exactly one server name per bucket (see the S15-32 section); the restore drill consumes the verified S15-32 backup, never a new write to the shared ObjectStore.
+- **Not a readiness-under-failover proof** — the `ha-test` profile's readiness posture under live failover is not exercised here; the drill records the data-level contract (promotion, fencing, data survival, fail-closed negative path), not the HTTP-level probe sequence.
+- **The app is not deployed on this cluster** — the reconnect checks use stand-in client pods carrying the app role's credential (`agentflow-app-credentials`), the same path the app would take (stable RW service, `verify-full` TLS), not a live app restart.
+- **No ADR change** — ADR-028's access contract and the storage contract already cover the topology; this task lands verification, not a new design decision.
+
+---
 
 ## S15-33 — Secure PostgreSQL network access and TLS (P0)
 
@@ -1653,7 +1692,7 @@ The database had no enforceable network boundary: the CNPG Services are internal
 - **Live — negatives** — the same pod with a throwaway self-signed CA → `SSL error: certificate verify failed` (exit 2); the same pod connecting with the ClusterIP the certificate does not name → `server certificate for "agentflow-rw" (and 12 other names) does not match host name "10.96.129.73"` (exit 2). The wrong-CA and wrong-host negatives are exactly the failure modes `verify-full` exists to catch.
 - **Live — secret split** — release namespace (`agentflow-local`): `agentflow-app-credentials` carries `AGENTFLOW_DB_PASSWORD` only; `agentflow-postgresql-ca-secret` carries `ca.crt` only (never the private key). Data namespace (`agentflow-data`): `agentflow-app` (operator-managed admin credential, all keys), `agentflow-app-credentials` / `agentflow-migrator-credentials` (consumer role credentials, password+username), `agentflow-ca` (ca.crt + ca.key — never referenced by the app).
 - **Secret-scan posture** — `scripts/check-helm-secrets.sh` (PASS) + the network-policy gate: no credential material in Git, in the networkpolicy tree, or in the rendered manifests (only Secret **names**).
-- **Not exercised live** — packet-level denial on kind (see Honest limits); the authenticated query from the real app pod (the app is not deployed on this cluster — its wiring is verified by unit tests and rendered manifests; the live app drill is the S15-34 boundary, not claimed here).
+- **Not exercised live** — packet-level denial on kind (see Honest limits); the authenticated query from the real app pod (the app is not deployed on this cluster — its wiring is verified by unit tests and rendered manifests; the S15-34 drills land the cluster-level contracts, not the live app-deploy drill).
 
 ### Honest limits (not done, deliberately)
 
@@ -1661,7 +1700,7 @@ The database had no enforceable network boundary: the CNPG Services are internal
 - **The monitoring scraper is a contract, not a live state.** No monitoring stack exists in the local cluster (no Prometheus Operator is installed); the `9187` rule matches nothing today. Enabling the Prometheus Operator and re-verifying the scrape is a separate, measured decision.
 - **Egress is unrestricted by this policy** — a deny-all egress would break the WAL archiver plugin (an init container in the same pod, calling the Garage endpoint). Egress bounding is a separate, measured decision and needs the plugin's own egress rules.
 - **The Garage-side sidecar admission is open** — the database-side ingress rule is the S15-33 deliverable; the Garage chart's ingress (S15-25) admits only `agentflow-local` app-pod identities, so the backup plugin sidecar in `agentflow-data` is not admitted on a real cluster. The demo works because kind's `kindnet` does not enforce NetworkPolicy at the packet level. Honestly recorded in `infra/postgresql/backup/README.md` and the backup runbook.
-- **The app/migration pods are not deployed on this cluster** — the live handshake drill uses a temp pod with the exact mirrors the app would use; the live authenticated-query drill (API/Worker, Pod stop/recreate + reconnect, unauthorized pod) remains the S15-34 boundary.
+- **The app/migration pods are not deployed on this cluster** — the live handshake drill uses a temp pod with the exact mirrors the app would use; the live authenticated-query drill (API/Worker, Pod stop/recreate + reconnect, unauthorized pod) — the S15-34 drills prove the cluster-level recovery contracts and the RW-service reconnect with the app credential (see the S15-34 section), not the live app-deploy drill.
 - **No ADR change** — ADR-028's access contract already is the target state; this task lands it. The ADR's caveat was updated to the landed state with the honest limits recorded.
 
 ## S15-32 — PostgreSQL backup, WAL archiving and PITR (P0)
@@ -1819,7 +1858,7 @@ with a visible failure state and an honest release abort.
   zero applied). The fresh-apply path (32 migrations applied to an empty database) is verified
   by the live drill.
 - **NetworkPolicy enforcement is not exercised live** — the S15-33 gate proves the rendered contract (`scripts/check-cnpg-network-policy.sh`); packet-level enforcement still depends on the CNI.
-- **No restore/failover drill** — S15-34.
+- **No restore/failover drill in this section** — the S15-34 drills landed 2026-12-04 (see the S15-34 section).
 
 ## S15-29 — Automate database bootstrap, roles and credentials (P0)
 

@@ -24,7 +24,7 @@ Cluster alongside it.
 **The single-instance profile is not HA.** A pod restart loses the primary and the
 app is down (fail-closed, never a silent fallback). It is **backed up** — WAL archiving
 and the base-backup plugin landed with S15-32 (2026-12-04: WAL archiving + nightly base
-backup + 30d retention + a PITR drill); the failover drill is S15-34. Do not present
+backup + 30d retention + a PITR drill); the failover drill — and the full restart / failover / restore story — landed with S15-34 (2026-12-04; see `docs/testing/postgresql-kubernetes-recovery.md`). Do not present
 this profile as production.
 
 ## Pinned versions (stable, never `latest`)
@@ -221,7 +221,7 @@ problem.
 **Retention** — nothing in this profile is retained automatically. **The PVC is not a
 backup** — a PVC holds committed data that dies with the cluster; it is not an
 off-cluster recovery copy. The only recovery paths are the S15-32 backup/WAL plugin
-(base backup + WAL archive + PITR) and the S15-34 drills — deliberately not this task.
+(base backup + WAL archive + PITR) and the S15-34 drills (2026-12-04, landed — see `docs/testing/postgresql-kubernetes-recovery.md`) — the drills record the verified recovery contracts, never a runtime mechanism.
 Do not treat a `Delete`-reclaim PVC as a recovery point.
 
 **Forbid automatic deletion of the production-like data volume** — ordinary
@@ -240,7 +240,8 @@ code: `infra/postgresql/cluster/` is the single source of truth, applied via
 
 **Never** delete the PVC or the namespace to "fix" a problem — that destroys the database
 (forward-fix, not PVC deletion; the backup/restore drill landed in S15-32 and is
-documented in `docs/runbooks/postgresql-backup-restore.md`; the failover drill is S15-34).
+documented in `docs/runbooks/postgresql-backup-restore.md`; the failover and restore drills landed with S15-34
+(2026-12-04 — see `docs/testing/postgresql-kubernetes-recovery.md`)).
 
 **Apply order** (ADR-028): the operator is Ready (S15-26) → this Cluster CR (S15-27) →
 PVC is fixed in this manifest (S15-28) → roles/bootstrap (S15-29 — `infra/postgresql/bootstrap/`,
@@ -352,6 +353,8 @@ kubectl cnpg status agentflow -n agentflow-data   # current-write LSN, primary r
   runbook in `docs/runbooks/postgresql-security.md`).
 - **Backup/WAL/PITR** — landed in S15-32 (2026-12-04, WAL archiving + base backups + PITR,
   verified live; see `infra/postgresql/backup/README.md` and
-  `docs/runbooks/postgresql-backup-restore.md`). **The failover drill** — S15-34.
+  `docs/runbooks/postgresql-backup-restore.md`). **The failover/restore drill** — landed in S15-34
+  (2026-12-04, see `docs/testing/postgresql-kubernetes-recovery.md`).
 - **App wiring to `agentflow-rw` (JDBC host/port/credentials, Hikari pools)** — S15-30.
-- **The `ha-test` failover drill** — S15-34.
+- **The `ha-test` overlay** — validated, never applied; the failover drill (S15-34) uses a scratch
+  3-instance Cluster, not the `ha-test` manifest.

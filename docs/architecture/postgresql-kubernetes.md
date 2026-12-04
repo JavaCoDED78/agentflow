@@ -320,11 +320,5 @@ owner-facing contract and live evidence live in the cluster README
   PITR drill in a separate Cluster, verified 2026-12-04 — see
   [`infra/postgresql/backup/README.md`](../../infra/postgresql/backup/README.md),
   [`docs/runbooks/postgresql-backup-restore.md`](../runbooks/postgresql-backup-restore.md) and
-  [ADR-028](../adr/ADR-028-postgresql-kubernetes.md)) — all in the local kind cluster, verified live.
-- **Follow-ups (not done by `S02-22`, not landed yet):**
-  - The restore drill against the `ha-test` overlay + PVC-loss restore (`recovery` bootstrap
-    into a separate Cluster after a simulated PVC loss) + measured RTO/RPO — `S15-34` owns it.
-    (S15-32 verified the backup path against the local single-instance profile — WAL archiving,
-    a completed base backup, a PITR drill with schema/extensions/Flyway rows/control records.)
-  - The deployment/configuration reference for the plugin/image versions is pinned in
-    `docs/deployment/configuration.md` (the Backup row, S15-32); nothing stays pending with this task.
+  [ADR-028](../adr/ADR-028-postgresql-kubernetes.md)), and the recovery drills (`S15-34` — single-instance restart, HA failover on a scratch 3-instance Cluster, PVC-loss restore via the verified backup, with measured RTO/RPO — verified live 2026-12-04, see [`docs/testing/postgresql-kubernetes-recovery.md`](../testing/postgresql-kubernetes-recovery.md) and the S15-34 devlog section) — all in the local kind cluster, verified live.
+- **Follow-ups:** the deployment/configuration reference for the plugin/image versions is pinned in `docs/deployment/configuration.md` (the Backup row, S15-32); nothing else stays pending with this task.
