@@ -106,13 +106,18 @@ storage:
 #
 # Credentials never ride in this overlay — the runtime password arrives via the per-role
 # secretRef (agentflow-app-credentials, provisioned by scripts/bootstrap-roles.sh — the
-# `agentflow_app` role, ADR-029). The CA Secret is created out of band (it is the
-# operator-generated CA of the cluster — never written by the app).
+# `agentflow_app` role, ADR-029). The CA Secret is the operator-generated CA of the cluster;
+# the bootstrap mirrors its ca.crt (never the private key) into the release namespace as
+# agentflow-postgresql-ca-secret (a name reference here — the chart renders only the name).
 postgresql:
   enabled: true
   # The CNPG cluster's read-write Service — NEVER the Pod IP or the primary Service.
-  # The cluster lives in the agentflow-data namespace (ADR-028).
-  host: "agentflow-rw"
+  # The cluster lives in the agentflow-data namespace (ADR-028) and the app release lives
+  # in the release namespace (agentflow-local), so the Service is named cross-namespace:
+  # `agentflow-rw` (bare) does NOT resolve from the release namespace — the release-scoped
+  # short name `agentflow-rw.agentflow-data` does (verified by a probe pod in the release
+  # namespace, S15-31).
+  host: "agentflow-rw.agentflow-data"
   port: 5432
   name: "agentflow"
   username: "agentflow_app"
@@ -120,13 +125,21 @@ postgresql:
     enabled: true
     caSecretRef: "agentflow-postgresql-ca-secret"
 
-# Migrations — the LOCAL demo has no migrator Secret yet (S15-31 wires the migration Job to
-# CloudNativePG lifecycle — the default chart renders it enabled against the read-write Service).
-# Until that task lands, the Job stays disabled: running it would fail loudly without the
-# migrator Secret (no passwords in Git). Point the default chart's migrations block at the
-# real local database when you are about to run real migrations.
+# Migrations (S15-31) — the ONE controlled Flyway Job, rendered by the same chart as the
+# workloads (a pre-install/pre-upgrade Helm hook, one step per release). It runs the same
+# image and the same Flyway line as the app (FlywayMigrate) and connects through the same
+# read-write Service contract as the app, reusing the same CA mount and the same networking
+# destination. It is wired against the migrator credential
+# (agentflow-migrator-credentials — the agentflow_migrator role, DDL-capable, ADR-029),
+# mirror-provisioned by scripts/bootstrap-roles.sh --release-namespace agentflow-local;
+# the CNPG-side Secret is the operator-consumed source of truth, the release-namespace
+# mirror is what the envFrom renders in. The Job fails loudly (exit 1/2) and blocks the
+# release when the migration cannot be applied — it never hangs a rollout.
 migrations:
-  enabled: false
+  enabled: true
+  secretRef:
+    name: "agentflow-migrator-credentials"
+    optional: false
 
 # External exposure (S15-11) — DISABLED in the local overlay. The local kind cluster
 # carries no ingress controller (the data platform is the Compose `core` stack; the

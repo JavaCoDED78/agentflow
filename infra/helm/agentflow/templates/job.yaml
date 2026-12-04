@@ -77,11 +77,14 @@ spec:
             - /app/agentflow-app.jar
             - -Dloader.main=com.example.agentflow.tooling.FlywayMigrate
             - org.springframework.boot.loader.launch.PropertiesLauncher
+          # Self-sufficient migration step: the ONLY env the Job consumes is the
+          # FLYWAY_* contract from migrations.secretRef. The ConfigMap carries the
+          # app's runtime config (SPRING_PROFILES_ACTIVE, the DB wiring, the keycloak
+          # issuer), which the migration never reads — and it is a normal release
+          # document that does not exist when a pre-install/pre-upgrade hook runs,
+          # so wiring it into the Job would make the hook depend on documents that
+          # only exist after the release is created.
           envFrom:
-            {{- if $.Values.configMap.create }}
-            - configMapRef:
-                name: {{ $.Values.configMap.name | default (printf "%s-config" (include "agentflow.fullname" $)) | quote }}
-            {{- end }}
             {{- with $.Values.migrations.secretRef }}
             - secretRef:
                 name: {{ .name }}
@@ -100,16 +103,36 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if $.Values.containerSecurityContext.readOnlyRootFilesystem }}
+          {{- if or $.Values.containerSecurityContext.readOnlyRootFilesystem (and $.Values.postgresql.enabled $.Values.postgresql.tls.caSecretRef) }}
           volumeMounts:
+            {{- if $.Values.containerSecurityContext.readOnlyRootFilesystem }}
             - name: app-tmp
               mountPath: /app/tmp
+            {{- end }}
+            {{- if and $.Values.postgresql.enabled $.Values.postgresql.tls.caSecretRef }}
+            # The TLS CA (S15-30): mounted read-only so the migration step verifies the
+            # server certificate against it (sslmode=verify-full) — the same path the app
+            # uses. The Secret name is the only thing rendered — never a value.
+            - name: postgresql-ca
+              mountPath: /etc/agentflow/db-ca
+              readOnly: true
+            {{- end }}
           {{- end }}
-      {{- if $.Values.containerSecurityContext.readOnlyRootFilesystem }}
+      {{- if or $.Values.containerSecurityContext.readOnlyRootFilesystem (and $.Values.postgresql.enabled $.Values.postgresql.tls.caSecretRef) }}
       volumes:
+        {{- if $.Values.containerSecurityContext.readOnlyRootFilesystem }}
         - name: app-tmp
           emptyDir:
             sizeLimit: {{ $.Values.emptyDirSizeLimit | quote }}
+        {{- end }}
+        {{- if and $.Values.postgresql.enabled $.Values.postgresql.tls.caSecretRef }}
+        - name: postgresql-ca
+          secret:
+            secretName: {{ $.Values.postgresql.tls.caSecretRef | quote }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
       {{- end }}
       securityContext:
         runAsNonRoot: {{ $.Values.podSecurityContext.runAsNonRoot }}

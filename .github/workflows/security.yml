@@ -263,6 +263,38 @@ jobs:
         # runs from scripts/bootstrap-roles.sh.
         run: bash scripts/check-cnpg-bootstrap.sh
 
+  cnpg-migration-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. The migration gate is read-only over the checkout and
+    # asserts the S15-31 contract: the Flyway Job is rendered as one controlled
+    # pre-deploy step (hooks, bounds, the app image + FlywayMigrate entrypoint, the
+    # read-only TLS CA mount, the migrations envFrom with a name-only secretRef),
+    # the local overlay wires it against the CloudNativePG read-write Service
+    # (cross-namespace short name, TLS, the migrations egress role), the bootstrap
+    # script mirrors the app/CA/migrator Secrets into the release namespace (CA
+    # carrying ca.crt only, never the private key), and self-tests reject planted
+    # tampering. The gate is the local S15-31 acceptance check;
+    # see scripts/check-cnpg-migration.sh.
+    name: cnpg migration gate (S15-31)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install helm
+        run: |
+          set -euo pipefail
+          curl -sSfL -o helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tar.gz helm-v${HELM_VERSION}-linux-amd64/linux-amd64/helm
+          chmod +x helm-v${HELM_VERSION}-linux-amd64/linux-amd64/helm
+          sudo mv helm-v${HELM_VERSION}-linux-amd64/linux-amd64/helm /usr/local/bin/helm
+          helm version
+      - name: CloudNativePG migration gate
+        # Render assertions (hooks/bounds/CA mount/secretRef/no material), overlay
+        # wiring, bootstrap-script mirror hygiene, and self-tests that reject planted
+        # tampering (hook narrowing, ca.key rendered, wrong secretRef). Notably it
+        # does NOT apply anything to the cluster — the Job is the release's own
+        # pre-deploy step; the gate is static.
+        run: bash scripts/check-cnpg-migration.sh
+
   dependency-scan:
     name: dependency vuln scan (trivy fs)
     runs-on: ubuntu-latest

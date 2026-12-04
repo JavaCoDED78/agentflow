@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-31 — Wire the Flyway migration Job to the CloudNativePG lifecycle** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-31--wire-the-flyway-migration-job-to-the-cloudnativepg-lifecycle-p0)
 - **S15-30 — Connect API and Workers to the CloudNativePG read-write Service** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-30--connect-api-and-workers-to-the-cloudnativepg-read-write-service-p0)
 - **S15-29 — Automate database bootstrap, roles and credentials** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-29--automate-database-bootstrap-roles-and-credentials-p0)
 - **S15-28 — PostgreSQL PVC, StorageClass and resources** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-28--postgresql-pvc-storageclass-and-resources-p0)

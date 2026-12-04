@@ -59,11 +59,13 @@ and a default.
 
 ### Migrations Job — the Kubernetes contract
 
-The controlled, one-shot migration step (`templates/job.yaml`). Its bound block:
+The controlled, one-shot migration step (`templates/job.yaml`) — the single source of
+truth for schema migrations (S15-31): the app never migrates (`spring.flyway.enabled=false`)
+and no workload starts before the Job completes. Its bound block:
 
 | Value | Default | Validation (schema) |
 |---|---|---|
-| `migrations.enabled` | `true` | boolean — the local overlay sets `false` (no database in the local demo) |
+| `migrations.enabled` | `true` | boolean — the local overlay also enables it (S15-31 — the migration Job is the release step, not a per-replica concern) |
 | `migrations.secretRef` | `null` (name only) | string — no reference to a secret file path |
 | `migrations.ttlSecondsAfterFinished` | `86400` | integer, ≥ 1 — measured in seconds (the schema rejects `-1` with a misleading message, so it is bounded) |
 | `migrations.backoffLimit` | `2` | integer, 0–10 |
@@ -313,8 +315,9 @@ LoadBalancer Service, a planted credential material, a planted admin-console Ing
 - The local kind cluster cannot enforce NetworkPolicy at the packet level (kindnet CNI) — the
   ingress rules are rendered and applied but not enforced locally (same honest limitation as
   the Redis chart).
-- The demo cluster has **no database** — the smoke gate's migration-Job / DB-access /
-  deterministic-workflow checks honestly skip.
+- The demo cluster has a **cloud-native PostgreSQL** — the smoke gate's migration-Job
+  check runs against the release (default and local overlays); the DB-access and
+  deterministic-workflow checks skip honestly without a bearer token / pinned workflow id.
 
 ## Local demo-cluster Garage — `infra/helm/garage` (S15-22)
 

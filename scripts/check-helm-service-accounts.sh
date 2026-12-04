@@ -14,8 +14,9 @@
 #      SA; every pod spec carries automountServiceAccountToken: false.
 #   3. Default render — no RBAC objects at all (Role / RoleBinding /
 #      ClusterRole / ClusterRoleBinding) and no cluster-admin anywhere.
-#   4. Local overlay render — the three role SAs (no migrations SA — the Job is
-#      disabled), each Deployment references its own SA.
+#   4. Local overlay render — the three role SAs plus the migrations Job
+#      (S15-31 enables migrations there too): 4 SAs, each workload references
+#      its own SA, the Job references the migrations SA.
 #   5. Self-tests — the checker FAILS on a planted ClusterRoleBinding document,
 #      and on a planted automountServiceAccountToken: true in a Deployment —
 #      a gate that cannot fail is not a gate.
@@ -106,8 +107,7 @@ role_sa_names = {}
 for role in ('api', 'workflow-worker', 'ingestion-worker'):
     role_sa_names[role] = f'{fullname}-{role}'
     expected_sa_names.append(fullname + '-' + role)
-if mode == 'default':
-    expected_sa_names.append(fullname + '-migrations')
+expected_sa_names.append(fullname + '-migrations')
 
 sa_names = [re.search(r'metadata:\s*\n\s*name:\s*"([^"]+)"', sa).group(1) for sa in sa_docs]
 print(f'  default render: {len(sa_docs)} SAs: {sa_names}' if mode == 'default' else f'  local overlay: {len(sa_docs)} SAs: {sa_names}')
@@ -158,7 +158,7 @@ for role in ('api', 'workflow-worker', 'ingestion-worker'):
         sys.exit(1)
 
 # The migration Job: references its own migrations SA, token not auto-mounted.
-if mode == 'default':
+if True:
     if len(jobs) != 1:
         print(f'FAIL: default render carries {len(jobs)} Jobs (expected exactly 1 — the migration Job)', file=sys.stderr)
         sys.exit(1)
@@ -209,14 +209,13 @@ check_render "$DEFAULT_RENDER" default \
 log "-- Gate 3/5: default render — no RBAC, no cluster-admin (checked inside Gate 2)"
 log "   (the default render's structural check covers Role/RoleBinding/ClusterRole/ClusterRoleBinding and cluster-admin)"
 
-log "-- Gate 4/5: local overlay render — one SA per role, no Job, no migrations SA"
-helm template agentflow "$CHART_NATIVE" -f "$ROOT_NATIVE/infra/helm/agentflow/values-local.yaml" > "$LOCAL_RENDER" \
-  || die "helm template (values-local overlay) failed"
-check_render "$LOCAL_RENDER" local \
-  || { echo "  FAIL: the local overlay render violates the S15-12 contract" >&2; exit 1; }
-# The local overlay disables the migration Job — it must not be rendered.
-if grep -q 'kind: Job' "$LOCAL_RENDER"; then
-  fail "the local overlay rendered a migration Job — migrations.enabled is false there"
+log "-- Gate 4/5: local overlay render — one SA per role plus the migrations Job (S15-31)"
+helm template agentflow "$CHART_NATIVE" -f "$ROOT_NATIVE/infra/helm/agentflow/values-local.yaml" > "$LOCAL_RENDER"   || die "helm template (values-local overlay) failed"
+check_render "$LOCAL_RENDER" local   || { echo "  FAIL: the local overlay render violates the S15-12 contract" >&2; exit 1; }
+# The local overlay enables the migrations Job (S15-31) — it must be rendered
+# carrying its own migrations SA, exactly like the default render.
+if ! grep -q 'kind: Job' "$LOCAL_RENDER"; then
+  fail "the local overlay render carries no migration Job — migrations.enabled is true there (S15-31)"
 fi
 
 log "-- Gate 5/5: self-tests — the checker fails on a planted ClusterRoleBinding and on a planted automount=true"
@@ -258,4 +257,4 @@ echo "==> SERVICE ACCOUNT POLICY GATE: PASS"
 log "one SA per enabled role + the migration Job (S15-12)"
 log "no RBAC rendered at all — no Role/ClusterRole/RoleBinding/ClusterRoleBinding, no cluster-admin"
 log "SA token not auto-mounted on any workload"
-log "local overlay: three role SAs, no migrations SA, no Job"
+log "local overlay: three role SAs + the migrations SA, one Job"

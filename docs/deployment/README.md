@@ -148,15 +148,22 @@ path). The chart renders a `batch/v1` Job (`<release>-migrations`):
 - **Secret** — `migrations.secretRef` (name-only) wires the Secret carrying `FLYWAY_URL` /
   `FLYWAY_USERNAME` / `FLYWAY_PASSWORD`; leave the key absent and the Job renders with no `envFrom`
   secret and fails loudly at runtime with the missing-key message instead of booting against a
-  missing database.
+  missing database. The Job is **self-sufficient** (S15-31): the envFrom carries only the
+  secret — never the app ConfigMap (which is not guaranteed to exist at `pre-install` time).
+- **ServiceAccount hook** — the migrations SA (`<release>-migrations`) is rendered as a
+  `pre-install,pre-upgrade` hook (`hook-weight: "-20"`) so the SA exists before the Job
+  (`hook-weight: "-10"`) starts — without it the Job would hang the release with
+  `ServiceAccount "<release>-migrations" not found`.
 - A **failed migration aborts the rollout** — the hook fails and `helm upgrade` fails, the
   Deployments are not updated, and the release stays on its previous revision. Do not bypass it
   (`--skip-hooks`, `migrations.enabled: false` in an override, deleting the Job).
 
-The local overlay (`values-local.yaml`) disables the Job (`migrations.enabled: false`) — the local
-demo has no database. The default `values.yaml` renders it enabled. A migration that fails partway
-is never rolled back — Flyway is forward-only; a broken release with an already-migrated schema is
-a **forward fix**, not a rollback (see the runbook).
+The local overlay (`values-local.yaml`) **enables** the Job (`migrations.enabled: true`) plus the
+`agentflow-migrator-credentials` secretRef, wired against the read-write Service with TLS
+verification (`AGENTFLOW_DB_TLS_VERIFY_FULL=true`, the read-only CA mount) — the local demo
+carries a real database (S15-31). A migration that fails partway is never rolled back — Flyway is
+forward-only; a broken release with an already-migrated schema is a **forward fix**, not a rollback
+(see the runbook).
 
 ## Probes — process-level only
 

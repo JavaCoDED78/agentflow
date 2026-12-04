@@ -19,8 +19,9 @@
 #       (202), driven to a terminal state within a bounded budget and ends SUCCEEDED.
 #
 # Checks 7 and 8 are the evidence for the release-quality contract; they are
-# honestly SKIPPED (never faked) when the environment carries no database/token — the
-# local demo cluster (no broker/database by design) reports exactly that. On ANY
+# honestly SKIPPED (never faked) when the environment carries no token/database — the
+# local demo cluster (no broker by design — the database IS wired since S15-31) reports
+# the honest SKIP for the token-dependent checks. On ANY
 # failure the script collects the failing workload's pod logs, pod state and namespace
 # events, prints them, and exits 1.
 #
@@ -310,7 +311,7 @@ main() {
   local job
   job=$(kubectl get job -n "$NAMESPACE" -l app.kubernetes.io/role=migrations -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
   if [[ -z "$job" ]]; then
-    skip "migration Job — not present in namespace $NAMESPACE (local overlay disables it)"
+    skip "migration Job — not present in namespace $NAMESPACE (the release carries no database)"
   elif kubectl wait --for=condition=complete -n "$NAMESPACE" "job/$job" --timeout="${TIMEOUT}s" >/dev/null 2>&1; then
     pass "migration Job completed ($job)"
   else
@@ -325,7 +326,7 @@ main() {
   # disables it. Without that evidence the persistence path cannot be exercised
   # honestly, so the check is SKIPPED (never faked) rather than faked FAIL.
   if [[ -z "$job" ]]; then
-    skip "DB access — release carries no database (no migration Job — local overlay disables it)"
+    skip "DB access — release carries no database (no migration Job — the release is not wired to one)"
   elif [[ "${READY_api:-false}" == "true" ]] && [[ -n "$TOKEN" ]] && [[ -n "$PORT_FORWARD_PID" ]]; then
     local code
     code=$(api_status "/api/v1/workflows" 30)
@@ -346,7 +347,7 @@ main() {
   # and api / workflow-worker ready, and only on a release that carries a database
   # (no migration Job -> no database -> skip honestly)
   if [[ -z "$job" ]]; then
-    skip "deterministic workflow — release carries no database (no migration Job — local overlay disables it)"
+    skip "deterministic workflow — release carries no database (no migration Job — the release is not wired to one)"
   elif [[ "${READY_api:-false}" == "true" ]] && [[ "${READY_workflow_worker:-false}" == "true" ]] && [[ -n "$TOKEN" ]] && [[ -n "$WORKFLOW_ID" ]] && [[ -n "$PORT_FORWARD_PID" ]]; then
     run_deterministic_workflow
   else

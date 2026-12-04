@@ -23,7 +23,8 @@
 #   6. The allowedFrom render — a prod-like render (networkPolicy.ingress.allowedFrom set)
 #      carries exactly ONE ingress rule in the api policy, from the declared identity,
 #      at the service port; the worker policies still carry no ingress rule.
-#   7. The local overlay render — NO ingress rule, policies still rendered (deny-all).
+#   7. The local overlay render — NO ingress rule, policies still rendered (deny-all),
+#      including the migrations Job policy (S15-31 enables migrations there too).
 #   8. Self-tests — the checker FAILS on a render with a planted ipBlock egress rule
 #      (an external host) and on a planted worker ingress rule — a gate that cannot
 #      fail is not a gate.
@@ -301,8 +302,8 @@ for src, body in docs:
     np_count += 1
     if re.search(r'^\s*ingress:', body, flags=re.MULTILINE):
         print('FAIL: the local overlay render carries an ingress rule — the local kind cluster has no ingress controller', file=sys.stderr); sys.exit(1)
-if np_count != 3:
-    print(f'FAIL: the local overlay render carries {np_count} NetworkPolicies (expected exactly 3 — no Job)', file=sys.stderr); sys.exit(1)
+if np_count != 4:
+    print(f'FAIL: the local overlay render carries {np_count} NetworkPolicies (expected exactly 4 — the three roles + the migrations Job)', file=sys.stderr); sys.exit(1)
 # S15-30: the CNPG cluster lives in the separate agentflow-data namespace, so the
 # postgres destination must carry a per-destination namespace override — the ONE egress
 # rule that crosses into another namespace. The other destinations (redis/kafka/keycloak)
@@ -327,7 +328,7 @@ for src, body in docs:
             print(f'FAIL: the {role!r} policy carries a rule targeting namespace {ns_name!r}', file=sys.stderr); sys.exit(1)
 if not postgres_ns_seen:
     print('FAIL: the local overlay render carries no postgres rule targeting agentflow-data (S15-30 per-destination namespace override missing)', file=sys.stderr); sys.exit(1)
-print('==> local overlay OK: no ingress rule, three role policies + postgres ns override (agentflow-data)')
+print('==> local overlay OK: no ingress rule, four role policies + postgres ns override (agentflow-data)')
 PYEOF
 
 log "-- Gate 8/8: self-tests — the checker fails on a planted external egress rule and a planted worker ingress rule"
