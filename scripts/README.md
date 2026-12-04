@@ -496,6 +496,31 @@ cert-manager / admin API — the admin API is not bound by construction); and se
 proving the gate fails on planted external exposure and planted credential material —
 a gate that cannot fail is not a gate.
 
+## `check-cnpg-operator.sh` (S15-26)
+
+The CloudNativePG operator gate — the acceptance check for S15-26 (the operator
+installed in Kubernetes). It is read-only over the repository except for its own
+temp directory (deleted on exit).
+
+```bash
+bash scripts/check-cnpg-operator.sh
+```
+
+The gate verifies: `helm lint` + `helm template` of the pinned chart
+(`cnpg/cloudnative-pg` 0.29.2, appVersion 1.30.2) with the version-controlled values;
+pin consistency (the pulled chart reports the pinned version and appVersion); the
+render shape (exactly one Deployment — pinned image, 1 replica, bounded resources
+100m/256Mi requests + 500m/512Mi limits, non-root, read-only rootfs, drop-ALL —
+one ClusterIP Service on port 443, one ServiceAccount, 3 ClusterRoles + 1
+ClusterRoleBinding with no admin aggregation, 11 CRDs including
+`clusters.postgresql.cnpg.io`, exactly 2 fail-closed webhook configurations with
+`failurePolicy: Fail`); no forbidden material (no Ingress / StatefulSet / PVC /
+Secret / LoadBalancer / NodePort / hostNetwork / cert-manager, no credential
+material in the ConfigMap bodies); and self-tests proving the gate fails on a
+planted `LoadBalancer` (external exposure) and planted credential material
+(a `Secret` + private key). It is the local S15-26 acceptance check; see
+`infra/postgresql/operator/README.md` for the install/verify contract.
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

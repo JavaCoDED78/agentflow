@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-26 — CloudNativePG operator installed in Kubernetes (P0)](#s15-26--cloudnativepg-operator-installed-in-kubernetes-p0)
 - [S15-25 — Garage NetworkPolicy + storage smoke test (P0)](#s15-25--garage-networkpolicy--storage-smoke-test-p0)
 - [S15-24 — Garage backup/restore: strategy, restore runbook, checksum-verified live drill (P0)](#s15-24--garage-backuprestore-strategy-restore-runbook-checksum-verified-live-drill-p0)
 - [S15-23 — Garage bucket and runtime credentials in Kubernetes (P0)](#s15-23--garage-bucket-and-runtime-credentials-in-kubernetes-p0)
@@ -1408,3 +1409,46 @@ S15-22 gated the NetworkPolicy and the chart shape, but nothing in the cluster p
 - **The per-role CRUD smoke does not prove business payloads flow.** It proves the adapter-to-Garage path per role; document-specific flows (ingestion → payloads, checkpoints) are exercised by their own integration suites, not here.
 - **The demo cluster's storage roles are api/workflow-worker/ingestion-worker only** — the mcp-lab role is intentionally absent (no storage path — ADR-019).
 - **No ADR.** No new module edge, no persistence/schema/contract change, no dependency — the only changed files are the new one-shot runner + one public-static extraction (same body) + the new script + docs.
+
+## S15-26 — CloudNativePG operator installed in Kubernetes (P0)
+
+### What changed
+
+**infra/postgresql/operator/values.yaml** (new) — the version-controlled Helm values for the pinned operator chart: `replicaCount: 1`, the pinned image (`ghcr.io/cloudnative-pg/cloudnative-pg`, tag from `appVersion` 1.30.2 — never `latest`), cluster-wide watch mode (`config.clusterWide: true` — the operator must manage the database in the separate `agentflow-data` namespace, ADR-028, never the app namespace), bounded resource envelope (100m / 256Mi requests, 500m / 512Mi limits), `crds.create: true` (the CRDs must exist before any Cluster resource is applied — the acceptance contract), monitoring disabled (`monitoring.podMonitorEnabled: false` — the Prometheus Operator CRDs are not installed and the PodMonitor would fail), and both webhooks fail-closed (`failurePolicy: Fail`). It holds no credential material of any kind.
+
+**infra/postgresql/operator/README.md** (new) — the install/verify contract: the pinned chart/image/CRD table, the exact `helm upgrade --install` command (`--version 0.29.2`, the dedicated `cnpg-system` namespace, never the app namespace), the live verify commands, the render-shape contract (one Deployment + one ClusterIP Service + one ServiceAccount + 3 ClusterRoles + 1 ClusterRoleBinding + 11 CRDs + 2 fail-closed webhooks — none of the resources are created in the app namespace), the CRD-first sequencing contract (operator → Cluster → Flyway Job → API/Workers), the two-stage GitOps sync-wave contract (stage 1 operator, stage 2 database — the Argo CD wiring is a design contract until the database task lands), the upgrade path (verify chart/appVersion, check compatibility, re-apply with the new pin, verify no duplicates — downgrade never uninstalls the chart), and compatibility notes (Kubernetes >= 1.29, PostgreSQL 18.7 default operand image, PostgreSQL 14 dropped, leases `delete` permission).
+
+**scripts/check-cnpg-operator.sh** (new) — the acceptance gate (bash + python3 + helm, read-only over the repo except its temp dir, exit 0 pass / 1 fail / 2 usage) with four gates:
+1. **Install** — `helm repo update cnpg` + `helm pull` of the pinned chart (0.29.2) into a temp dir.
+2. **Pin consistency** — the pulled chart reports the pinned version (0.29.2) and appVersion (1.30.2).
+3. **Lint + render** — `helm lint` (rendered with the version-controlled values), then the render shape: exactly one Deployment (pinned image, 1 replica, pinned requests/limits, non-root runAsUser 10001, read-only rootfs, runAsNonRoot, drop-ALL, no hostNetwork), one Service (ClusterIP, port 443, no external type), one ServiceAccount, 3 ClusterRoles + 1 ClusterRoleBinding (no `aggregate-to-admin`), 11 CRDs (incl. `clusters.postgresql.cnpg.io`, all `postgresql.cnpg.io` group), exactly 2 fail-closed webhook configurations (`failurePolicy: Fail`, no `Ignore`, target the cnpg-webhook-service); and no forbidden material in the render (no Ingress / StatefulSet / PVC / Secret / Job / DaemonSet / LoadBalancer / NodePort / hostNetwork / cert-manager, plus no `BEGIN PRIVATE` / `.pem` / `requirepass` material anywhere in the render and no credential-bearing word (`password|secret|credential|key|cert`) in the ConfigMap bodies).
+4. **Self-tests** — planted `type: LoadBalancer` is rejected (external exposure) and planted `kind: Secret` + `BEGIN PRIVATE` is rejected (credential material).
+
+**`.github/workflows/security.yml`** — new `cnpg-operator-gate` job (S15-26, pinned Helm, no untrusted input, read-only gate script), header comment updated.
+
+**Docs** — this entry, `CHANGELOG.md`, `scripts/README.md`, `infra/AGENTS.md`.
+
+### Why
+
+ADR-028 (S02-22) decided the Kubernetes database target: CloudNativePG Operator in its own namespace, the database Cluster in a separate `agentflow-data` namespace, Flyway running as a controlled Job. This task installs the first stage of that contract. Until S15-26, the operator existed only as an ADR decision — nothing was pinned, rendered, gated or verified, and nothing proved the CRDs and webhooks actually come up. This task makes the ADR executable: the pin is in Git, the shape is gate-checked, and the live install is verified.
+
+### Verification (all run live in this session)
+
+**Gate** — `bash scripts/check-cnpg-operator.sh` — **PASSED** (Gate 1 install → Gate 2 pin consistency 0.29.2/1.30.2 → Gate 3 lint + render PASSED: one Deployment (pinned image, bounded resources, non-root), one ClusterIP Service, one SA, 3 ClusterRoles + 1 ClusterRoleBinding (no admin aggregation), 11 CRDs, 2 fail-closed webhook configurations → Gate 4 self-tests reject planted LoadBalancer + planted Secret/private key).
+
+**Live install** (kind cluster `agentflow-local`, v1.37.0, clean cluster created by `bash scripts/kind-cluster.sh up`, operator installed via the exact pinned command, `cnpg-system` namespace):
+
+- **Operator Deployment Ready** — `kubectl -n cnpg-system get deployment cnpg-cloudnative-pg` → `1/1`, `kubectl wait --for=condition=Available` → condition met; the operator reaches Running (1.30.2, image `ghcr.io/cloudnative-pg/cloudnative-pg:1.30.2`).
+- **CRD accessible via the API server** — `kubectl api-resources --api-group=postgresql.cnpg.io` lists all 11 CRDs (backups, clusterimagecatalogs, clusters, databaseroles, databases, failoverquorums, imagecatalogs, poolers, publications, scheduledbackups, subscriptions); `kubectl get crd clusters.postgresql.cnpg.io` → `v1(storage)`.
+- **Webhooks Ready + fail-closed** — `cnpg-mutating-webhook-configuration` (4 webhooks) + `cnpg-validating-webhook-configuration` (5 webhooks) both `failurePolicy: Fail`; an invalid Cluster applied to a probe namespace (`spec.backup.retentionPolicy: garbage-nonsense`) is **rejected** with the validation error `spec.backup.retentionPolicy in body should match '^[1-9][0-9]*[dwm]$'` — the fail-closed gate actually fires.
+- **Re-apply is a no-op** — the exact same install command re-run: no duplicate resources, same pod/replicaset (same names, no new objects).
+- **No external exposure** — `kubectl get ingress --all-namespaces` → none; `cnpg-webhook-service` is `ClusterIP` with no external type.
+- **RBAC** — operator Binding references only the `cnpg-cloudnative-pg` ClusterRole (+ `-edit`/`-view` siblings); no `aggregate-to-admin` (verified by the gate's structural check).
+- **Probe namespaces cleaned** — the verification probe namespaces (`test-webhook-probe`, `agentflow-data`) were deleted after the webhook proof; the cluster carries only the operator (`cnpg-system`) and the kind node defaults — no stray state.
+
+### Honest limits (not done, deliberately)
+
+- **The database itself is not installed.** The `Cluster` CR, the `agentflow-data` namespace, PVC, bootstrap and TLS are the next tasks (S15-27/S15-28/S15-29); the two-stage sequencing contract is documented here, and the live webhook proof confirms the CRD-first gate actually works.
+- **k3d is not verified.** The install was proven on kind v1.37.0 (the plan-named local target); k3d 1.29+ is the documented alternative and is not separately verified — the README notes this explicitly.
+- **No cert-manager is installed.** The operator uses the chart's self-managed webhook certificate (`cnpg-webhook-cert`, renewed by the operator itself); the Barman Cloud Plugin (S15-32) would need cert-manager — deliberately out of scope here.
+- **No ADR change.** ADR-028 already covers the target state and is unchanged; this task pins, gates and verifies it. No new module edge, no schema change, no dependency.
