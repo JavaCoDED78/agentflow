@@ -1,0 +1,55 @@
+# DatabaseRole for the AgentFlow runtime APPLICATION — the minimal runtime role
+# (S15-29).
+#
+# The API / workflow-worker / ingestion-worker workloads (S15-30) connect as
+# this role. It is deliberately NOT the bootstrap owner and NOT the migrator —
+# three distinct identities, three distinct credentials (see
+# database-role-migrator.yaml). The application holds only the minimal runtime
+# rights:
+#
+#   - login: true (it is a database user);
+#   - superuser: false — never a superuser, never CREATE DATABASE, never
+#     role administration, never DDL (the migrator owns the DDL path);
+#   - createdb: false — no CREATE DATABASE, no database-creation path;
+#   - createrole: false — no role administration;
+#   - no client certificate (password authentication, like the rest of the local
+#     profile);
+#   - inherit/connectionLimit/bypassrls/replication are left at the PostgreSQL
+#     defaults (inherit: true, connectionLimit: -1, bypassrls: false,
+#     replication: false).
+#
+# Password handling (the Secret contract — see README.md): the password is read
+# by the operator from the Kubernetes Secret named below. It is NEVER stored in
+# this file, in the Cluster YAML, in Helm values or in Git — only in the
+# out-of-band Secret `agentflow-app-credentials` (kubernetes.io/basic-auth,
+# created by scripts/bootstrap-roles.sh; the operator reconciles the password
+# into the database from it). `cnpg.io/reload: "true"` on that Secret makes
+# password changes apply immediately.
+#
+# Reclaim: `retain` — deleting this resource leaves the role in the database
+# (safe default; dropping is an explicit out-of-band psql action, never a
+# manifest removal).
+# NOTE: metadata.name must be an RFC 1123 subdomain (no underscores) — the
+# Kubernetes object name is `agentflow-{migrator,app}`. The PostgreSQL role name
+# (spec.name) is `agentflow_{migrator,app}` (underscores, per PostgreSQL).
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: agentflow-app
+  namespace: agentflow-data
+  labels:
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: database
+    agentflow.io/role: app
+spec:
+  cluster:
+    name: agentflow
+  name: agentflow_app
+  comment: "AgentFlow runtime application role - minimal SELECT/INSERT/UPDATE/DELETE + sequence usage (S15-29)"
+  login: true
+  superuser: false
+  createdb: false
+  createrole: false
+  passwordSecret:
+    name: agentflow-app-credentials
+  databaseRoleReclaimPolicy: retain

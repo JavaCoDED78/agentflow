@@ -1,0 +1,56 @@
+# Database resource for the AgentFlow local/demo profile (S15-29).
+#
+# Declarative management of the `agentflow` database, owned by the CNPG operator
+# (the Cluster CR lives in infra/postgresql/cluster/ — this resource manages the
+# database itself, never the topology or the PVC). The operator reconciles the
+# database's owner, the `vector` extension and the reclaim policy, so a hand-made
+# change to any of them is re-applied by the operator on the next reconcile —
+# never hand-edited (forward-fix, not manual ALTER DATABASE).
+#
+# Deliberately NOT declared here (kept out of scope, owned elsewhere):
+#   - the `public` schema's owner — left at its CNPG default (pg_database_owner,
+#     the database owner `agentflow`). The migrator gets DDL rights through an
+#     explicit grant (see grants.sql), not through ownership of the schema;
+#   - schema-level grants and default privileges — the CNPG 1.30.2 Database CRD
+#     exposes no permissions field, so grants are applied by grants.sql, an
+#     idempotent provisioning step run by scripts/bootstrap-roles.sh;
+#   - Keycloak — not a PostgreSQL database here; the local profile runs Keycloak
+#     with an in-pod H2 database (infra/helm/keycloak/), never the application
+#     schema. A future prod-like profile must give Keycloak its OWN database and
+#     role, never the `agentflow` application schema (see README.md).
+#
+# No credential material anywhere in this file — the database carries no password
+# and no Secret value. The initdb owner credential lives in the operator-owned
+# `agentflow-app` Secret (never in Git, never in this manifest).
+#
+# Ownership (the Git contract): this directory is the single source of truth for
+# the database's lifecycle. Apply with `kubectl apply -f`, never `kubectl edit`,
+# never by hand.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: agentflow
+  namespace: agentflow-data
+  labels:
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: database
+    agentflow.io/role: bootstrap-owner
+spec:
+  cluster:
+    name: agentflow
+  name: agentflow
+  # The initdb bootstrap owner (agentflow) — the database owner. Never the app
+  # role: the application connects as agentflow_app (see database-role-app.yaml).
+  owner: agentflow
+  ensure: present
+  # Retain is the fail-safe default: deleting this resource leaves the database
+  # (and every committed row) in place. Dropping the database is a deliberate,
+  # out-of-band operator action — never a routine apply/rollback.
+  databaseReclaimPolicy: retain
+  # pgvector, baked into the pinned standard image — declare it so the operator
+  # reconciles its presence (a drift to a hand-dropped extension is restored).
+  # The version is recorded in infra/postgresql/cluster/README.md (0.8.7 live vs
+  # the Compose/Testcontainers pin 0.8.6 — a recorded, kept drift).
+  extensions:
+    - name: vector
+      ensure: present

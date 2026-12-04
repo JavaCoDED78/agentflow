@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-29 — Automate database bootstrap, roles and credentials (P0)](#s15-29--automate-database-bootstrap-roles-and-credentials-p0)
 - [S15-28 — PostgreSQL PVC, StorageClass and resources (P0)](#s15-28--postgresql-pvc-storageclass-and-resources-p0)
 - [S15-27 — PostgreSQL Cluster CR on PostgreSQL 18 with pgvector (P0)](#s15-27--postgresql-cluster-cr-on-postgresql-18-with-pgvector-p0)
 - [S15-26 — CloudNativePG operator installed in Kubernetes (P0)](#s15-26--cloudnativepg-operator-installed-in-kubernetes-p0)
@@ -1540,3 +1541,52 @@ ADR-028 (S02-22) decided the Kubernetes database target: CloudNativePG Operator 
 - **k3d is not verified.** The install was proven on kind v1.37.0 (the plan-named local target); k3d 1.29+ is the documented alternative and is not separately verified — the README notes this explicitly.
 - **No cert-manager is installed.** The operator uses the chart's self-managed webhook certificate (`cnpg-webhook-cert`, renewed by the operator itself); the Barman Cloud Plugin (S15-32) would need cert-manager — deliberately out of scope here.
 - **No ADR change.** ADR-028 already covers the target state and is unchanged; this task pins, gates and verifies it. No new module edge, no schema change, no dependency.
+
+## S15-29 — Automate database bootstrap, roles and credentials (P0)
+
+### What changed
+
+**infra/postgresql/bootstrap/database.yaml** (new) — the `agentflow` database as a declarative CNPG resource: `spec.cluster: {name: agentflow}`, `spec.name: agentflow`, `spec.owner: agentflow`, `ensure: present`, `databaseReclaimPolicy: retain`, `extensions: [{name: vector, ensure: present}]`. No credential material anywhere in the file.
+
+**infra/postgresql/bootstrap/database-role-migrator.yaml** (new) — `agentflow_migrator` as a declarative CNPG resource: `spec.cluster: {name: agentflow}`, `spec.name: agentflow_migrator` (the PostgreSQL role), `login: true`, no superuser/createdb/createrole, `databaseRoleReclaimPolicy: retain`, `passwordSecret: {name: agentflow-migrator-credentials}`. (The Kubernetes object name `agentflow-migrator` is RFC 1123 — no underscores — while `spec.name` keeps the PostgreSQL role name.)
+
+**infra/postgresql/bootstrap/database-role-app.yaml** (new) — `agentflow_app` as a declarative CNPG resource: same shape, `spec.name: agentflow_app`, `passwordSecret: {name: agentflow-app-credentials}`.
+
+**infra/postgresql/bootstrap/grants.sql** (new) — the out-of-band schema grants and default privileges (the `Database` CRD exposes no permissions field — verified against the pinned operator 1.30.2 CRD schema): schema `USAGE + CREATE` for `agentflow_migrator`, schema `USAGE` for `agentflow_app`; existing tables `SELECT/INSERT/UPDATE/DELETE` for `agentflow_app`; default privileges (`ALTER DEFAULT PRIVILEGES FOR ROLE agentflow_migrator`) granting the app tables `SELECT/INSERT/UPDATE/DELETE` + sequences `USAGE` on future tables; sequences `USAGE` for the app on existing sequences. Idempotent, scoped, no `GRANT ALL`.
+
+**infra/postgresql/bootstrap/README.md** (new) — the manifest contract, the Secret table (never in Git), the apply/verify commands, the rotation contract (Secret replacement, not the bootstrap script), the honest trade-offs (out-of-band grants, app DML covering flyway_schema_history, migrator-scoped default privileges, reclaim retain) and the Git ownership contract.
+
+**scripts/bootstrap-roles.sh** (new) — the idempotent bootstrap: validates the cluster, creates the two role Secrets only when missing (fresh random password — never printed, never in Git), applies the three manifests, polls `pg_roles` for both roles with the expected attributes, applies `grants.sql` in-pod (peer auth as the cluster superuser), then behaviorally verifies: the migrator creates a scratch table; a temporary app client pod (envFrom, only the app credential) inserts/reads/updates and is rejected for DDL/superuser/cross-role access; the scratch table is dropped. This script is deliberately **not** the rotation path — it never overwrites an existing Secret.
+
+**scripts/check-cnpg-bootstrap.sh** (new) — the read-only acceptance gate: manifest shape (database + 2 roles, login, no superuser/createdb/createrole, retain, passwordSecret references exactly the documented Secret names), no credential material anywhere in the bootstrap tree or the script (private keys, API-key shapes, high-entropy password literals), script hygiene (never puts a password on argv or in a command line), and self-tests proving the gate rejects planted tampering (private key, GRANT ALL, superuser role). Not run against the cluster.
+
+**`.github/workflows/security.yml`** — new `cnpg-bootstrap-gate` job (S15-29, no untrusted input, read-only gate script); the operator gate (S15-26) is unchanged.
+
+**Docs** — `docs/adr/ADR-029-postgresql-bootstrap-roles-credentials.md` (new ADR), `docs/adr/README.md` (register row), `docs/runbooks/postgresql-bootstrap.md` (new — bootstrap + rotation runbook), `docs/architecture/postgresql-kubernetes.md` (§4 rollout order, §5 secrets/roles, §10 landed list), `scripts/README.md` (two new script sections), `infra/postgresql/bootstrap/README.md`, this entry, `CHANGELOG.md`.
+
+### Why
+
+ADR-028 decided *where* PostgreSQL runs; S15-27/S15-28 landed the Cluster and the storage contract. This task gives the database a *who-may-exist* contract: two consumer roles with least-privilege rights (migrator DDL, app runtime), distinct credentials from out-of-band Secrets, and schema grants the `Database` CRD cannot declare. Nothing before this task proved the application could run under a least-privilege identity — the initdb owner (`agentflow`) was the only principal, and nothing stopped the app from issuing DDL. The two-role design is the foundation S15-30 (connection) and S15-31 (Flyway Job) build on.
+
+### Verification (all run live in this session, kind v1.37.0 + operator 1.30.2)
+
+- **bootstrap-roles.sh — first run** — secrets created (agentflow-migrator-credentials / agentflow-app-credentials, random, never printed); all three manifests applied; both roles reconciled (login, no superuser, no createdb, no createrole — verified in pg_roles: `agentflow_app|f|f|f|t|t|t` and `agentflow_migrator|f|f|f|t|t|t`); vector extension present (`vector|0.8.7`); grants applied (schema `public` ACL: `{pg_database_owner=UC/…,=U/…,agentflow_migrator=UC/…,agentflow_app=U/…}`); migrator DDL verified (scratch table created as agentflow_migrator); app DML verified (insert/select/update via a temp client pod); app blocked (create-table/drop-table/create-database all rejected — `authenticated: ok`, `create-table: blocked (good)`, `drop-table: blocked (good)`, `create-database: blocked (good)`); scratch table dropped; probe pod deleted.
+- **Idempotency — second run** — secrets left untouched ("already exists — leaving it UNTOUCHED"); manifests re-applied (no-op); same behavioral verification passed.
+- **Rotation drill** — the app Secret's password was replaced with a fresh one (new random password, never on the command line); the operator re-applied the new hash (`DatabaseRole` `agentflow-app` status `applied: true`, `PasswordSecretChange` condition, observedGeneration bumped); the rotated credential authenticated through the read-write Service (`psql -h agentflow-rw -d agentflow -tAc "SELECT 'authenticated: ok'"` → `authenticated: ok`); no Secret ever left the cluster outside the drill; the rotation runbook documents the exact procedure.
+- **Default privileges** — `pg_default_acl` for agentflow_migrator: `{agentflow_app=arwd/agentflow_migrator}` (tables: SELECT/INSERT/UPDATE/DELETE) + `{agentflow_app=U/agentflow_migrator}` (sequences: USAGE) — every future table created by the migrator carries the app's DML.
+- **Gate** — `bash scripts/check-cnpg-bootstrap.sh` → **PASS** (Gate 1 manifest shape → Gate 2 credential scan → Gate 3 script hygiene → Gate 4 self-tests reject private-key / GRANT ALL / superuser tampering).
+- **No credentials in rendered manifests/logs** — `git status` shows only the new files (no password literals); the bootstrap script prints only secret names and role names, never passwords; the manifests contain no `data:` block, no `password:`, no private-key material.
+- **No probe/scratch state left behind** — `kubectl get pods -n agentflow-data` → only `agentflow-1`; the probe table is dropped; the probe pod is deleted; temp files are cleaned on exit.
+
+### Honest limits (not done, deliberately)
+
+- **Schema grants are out-of-band, not manifest-declared.** The `Database` CRD (verified on operator 1.30.2) has no permissions/grants field (`database.spec` exposes `allowConnections`, `builtinLocale`, `cluster`, `collationVersion`, `connectionLimit`, `databaseReclaimPolicy`, `extensions`, `ensure`, `name`, `owner`, `reclaimPolicy`, `template`, `version` — no grants). Schema grants and default privileges therefore live in `grants.sql`, applied by the bootstrap script — recorded and gate-checked, not silently absorbed.
+- **The app's DML covers `flyway_schema_history`.** `ALTER DEFAULT PRIVILEGES` cannot exclude a specific table; the app gets `SELECT/INSERT/UPDATE/DELETE` on future tables, including the Flyway metadata table (migration metadata, no secrets). Accepted and documented — the alternative (a separate grant per table) would require hand-maintaining grants per migration.
+- **Default privileges are migrator-scoped.** Only tables the migrator creates in `public` carry the app's DML. A future table created by another role is not covered — but no other role should create tables in this schema (Keycloak, if given a database in a prod-like profile, gets its own database and role).
+- **The rotation runbook is documented and drilled, but the app/Job wiring is not done.** The migration Job is disabled in the local profile (`infra/helm/agentflow/values-local.yaml`); S15-30 (connection) and S15-31 (Flyway Job) own the connectivity, the readiness/liveness story and the release ordering — this task supplies the roles and credentials those tasks consume.
+- **Keycloak is out of scope.** The local profile runs Keycloak with an in-pod H2 database — never the application schema. The two-role contract is orthogonal to Keycloak credentials and, in a prod-like profile, Keycloak gets its own database and role — never the application schema.
+- **Reclaim is retain.** Deleting a role resource leaves the role in the database; the operator never drops it. This is the deliberate fail-safe choice — the roles are never torn down by ordinary apply/rollback.
+- **No TLS / NetworkPolicy / TLS verification here.** ADR-029's role/Secret contract is orthogonal to connection security (S15-33) — it establishes *who may exist*, not *how they connect*.
+- **No ADR change to ADR-028.** ADR-028's topology decision is unchanged; ADR-029 records the bootstrap/roles decision alongside it.
+
+---

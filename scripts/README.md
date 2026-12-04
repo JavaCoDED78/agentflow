@@ -521,6 +521,54 @@ planted `LoadBalancer` (external exposure) and planted credential material
 (a `Secret` + private key). It is the local S15-26 acceptance check; see
 `infra/postgresql/operator/README.md` for the install/verify contract.
 
+## `bootstrap-roles.sh` (S15-29)
+
+The database bootstrap — roles, credentials, grants. Makes the declarative
+`infra/postgresql/bootstrap/` resources effective and verifiable, idempotently.
+
+```bash
+bash scripts/bootstrap-roles.sh
+bash scripts/bootstrap-roles.sh --namespace agentflow-data --cluster agentflow
+bash scripts/bootstrap-roles.sh --skip-verify    # provision without the behavioral probe
+```
+
+Creates the two role Secrets (`agentflow-migrator-credentials` /
+`agentflow-app-credentials` — `kubernetes.io/basic-auth`, `cnpg.io/reload: "true"`) when
+missing (a fresh random password, never printed, never in Git); leaves existing Secrets
+untouched (the Secret is the source of truth). Applies the three manifests (database +
+two roles), polls the operator for the roles with the expected attributes (login, no
+superuser/createdb/createrole), applies `grants.sql` in-pod (schema `USAGE + CREATE` for
+the migrator, `USAGE` for the app, existing-table DML, default privileges for future
+tables/sequences), and behaviorally verifies: migrator DDL succeeds, the app's DML succeeds,
+the app's DDL/superuser/cross-role access is denied. The app credential is never on the command
+line — the behavioral probe pod reads only its own Secret via `envFrom`. See
+`infra/postgresql/bootstrap/README.md` for the manifest contract and the rotation runbook
+`docs/runbooks/postgresql-bootstrap.md`.
+
+## `check-cnpg-bootstrap.sh` (S15-29)
+
+The read-only bootstrap acceptance gate — no cluster access, no changes.
+
+```bash
+bash scripts/check-cnpg-bootstrap.sh
+```
+
+Four gates, fail-closed:
+1. **Manifest shape** — the three manifests carry the documented shape: a `Database` for
+   `agentflow` (owner `agentflow`, `vector` extension, reclaim `retain`), two `DatabaseRole`s
+   (login, no superuser/createdb/createrole, `databaseRoleReclaimPolicy: retain`, passwordSecret
+   references exactly the documented Secret names) and scoped `grants.sql` (never `GRANT ALL`).
+2. **No credential material** — no password/token/key literals, no private-key shapes, no
+   API-key shapes anywhere in `infra/postgresql/bootstrap/` or the bootstrap script.
+3. **Script hygiene** — the bootstrap never puts a password on argv or in a command line
+   (PGPASSWORD only in the environment).
+4. **Self-tests** — planted tampering (a private-key literal, a `GRANT ALL`, a `superuser: true`
+   role) must be rejected.
+
+It is the local S15-29 acceptance check, wired as the `cnpg-bootstrap-gate` job in
+`.github/workflows/security.yml` — it does not apply anything to the cluster (that is the
+operator's job, run by `scripts/bootstrap-roles.sh`).
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

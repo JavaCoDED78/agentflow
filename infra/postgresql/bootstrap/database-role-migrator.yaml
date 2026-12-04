@@ -1,0 +1,61 @@
+# DatabaseRole for the AgentFlow database MIGRATOR — the DDL role (S15-29).
+#
+# The migration Job (S15-31) connects as this role. It is the ONLY role that
+# holds DDL rights (CREATE/ALTER/DROP of tables, indexes and other objects) and
+# is the ONLY role that writes the Flyway schema history. It is deliberately NOT
+# the bootstrap owner and NOT the runtime application role — three distinct
+# identities, three distinct credentials:
+#
+#   - bootstrap owner `agentflow` — the initdb owner, the database's full control
+#     (operator-owned `agentflow-app` Secret, admin path, never the app);
+#   - `agentflow_migrator` — the DDL/migration role (this manifest);
+#   - `agentflow_app` — the runtime application role (database-role-app.yaml).
+#
+# Least privilege, by construction:
+#   - login: true (it is a database user);
+#   - superuser: false — the operator must never be able to grant it (rejected
+#     at apply time);
+#   - createdb: false — no CREATE DATABASE, no database-creation path;
+#   - createrole: false — no role administration;
+#   - no client certificate (password authentication, like the rest of the local
+#     profile);
+#   - inherit/connectionLimit/bypassrls/replication are left at the PostgreSQL
+#     defaults (inherit: true, connectionLimit: -1, bypassrls: false,
+#     replication: false).
+#
+# Password handling (the Secret contract — see README.md): the password is read
+# by the operator from the Kubernetes Secret named below. It is NEVER stored in
+# this file, in the Cluster YAML, in Helm values or in Git — only in the
+# out-of-band Secret `agentflow-migrator-credentials` (kubernetes.io/basic-auth,
+# created by scripts/bootstrap-roles.sh; the operator reconciles the password
+# into the database from it). `cnpg.io/reload: "true"` on that Secret makes
+# password changes apply immediately.
+#
+# Reclaim: `retain` — deleting this resource leaves the role in the database
+# (safe default; dropping is an explicit out-of-band psql action, never a
+# manifest removal). Default CNPG behaviour for removal is `retain` already;
+# stated explicitly so the contract is visible.
+# NOTE: metadata.name must be an RFC 1123 subdomain (no underscores) — the
+# Kubernetes object name is `agentflow-{migrator,app}`. The PostgreSQL role name
+# (spec.name) is `agentflow_{migrator,app}` (underscores, per PostgreSQL).
+apiVersion: postgresql.cnpg.io/v1
+kind: DatabaseRole
+metadata:
+  name: agentflow-migrator
+  namespace: agentflow-data
+  labels:
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: database
+    agentflow.io/role: migrator
+spec:
+  cluster:
+    name: agentflow
+  name: agentflow_migrator
+  comment: "AgentFlow database migrator - DDL and Flyway schema-migration role (S15-29)"
+  login: true
+  superuser: false
+  createdb: false
+  createrole: false
+  passwordSecret:
+    name: agentflow-migrator-credentials
+  databaseRoleReclaimPolicy: retain
