@@ -87,3 +87,15 @@ spec:
       accessModes:
         - ReadWriteOnce
     size: 10Gi
+
+  # WAL archiving + base backups — the same plugin contract as the local
+  # profile (S15-32, ADR-028 §5). The 3-instance topology owns WAL delivery to
+  # the replica streams, and the plugin sidecar runs on each instance.
+  # NOT LIVE-VERIFIED — the ha-test overlay is opt-in and not the default
+  # deployment; the live drill is the local single-instance profile (see
+  # docs/runbooks/postgresql-backup-restore.md).
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: agentflow-backups

@@ -1,0 +1,32 @@
+# AgentFlow ScheduledBackup — LOCAL/DEMO profile (S15-32, ADR-028).
+#
+# A daily base backup of the `agentflow` cluster via the Barman Cloud Plugin
+# (method: plugin — the plugin path, never the deprecated in-tree barman
+# path). The `serverName` is the cluster name (the default, since the
+# Cluster has no explicit `serverName` plugin parameter), so the backup
+# lands in the `s3://agentflow-backups/` bucket under the `agentflow` prefix.
+#
+# The schedule runs daily at 04:00 UTC. WAL archiving starts when the Cluster
+# is healthy (the Cluster's `plugins` section owns that — this manifest only
+# owns the base-backup schedule). On-demand backups use `kubectl cnpg backup
+# backup`, not this resource.
+#
+# Owner: the `agentflow-data` namespace (operator-applied, never GitOps).
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: agentflow-backup
+  namespace: agentflow-data
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: database
+    agentflow.io/profile: local-single-instance
+spec:
+  cluster:
+    name: agentflow
+  schedule: "0 0 4 * * *"
+  backupOwnerReference: self
+  method: plugin
+  pluginConfiguration:
+    name: barman-cloud.cloudnative-pg.io

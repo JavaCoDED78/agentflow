@@ -22,9 +22,10 @@ the `ha-test` manifest is a **replacement** for the local profile, never a secon
 Cluster alongside it.
 
 **The single-instance profile is not HA.** A pod restart loses the primary and the
-app is down (fail-closed, never a silent fallback). It is also **not** backed up or
-archived yet — WAL archiving and the backup plugin are S15-32, and a restore drill is
-not part of this task. Do not present this profile as production.
+app is down (fail-closed, never a silent fallback). It is **backed up** — WAL archiving
+and the base-backup plugin landed with S15-32 (2026-12-04: WAL archiving + nightly base
+backup + 30d retention + a PITR drill); the failover drill is S15-34. Do not present
+this profile as production.
 
 ## Pinned versions (stable, never `latest`)
 
@@ -66,7 +67,9 @@ concern. All services are internal ClusterIP — no Ingress, no NodePort, no Loa
 - **Parameters** — `timezone: UTC`, `max_connections: 100` (the shared cap API/Worker
   pools must respect — S15-30), `shared_buffers: 256MB`, `work_mem: 8MB`,
   `maintenance_work_mem: 128MB`, `effective_cache_size: 1GB`, `wal_buffers: 16MB`.
-  No WAL archiving until S15-32; `wal_level` stays at its default `replica`.
+  WAL archiving is enabled by the Cluster's `spec.plugins` block (S15-32 — the Barman
+  Cloud Plugin, `isWALArchiver: true`); `wal_level` is `logical` (the plugin's
+  requirement, verified live 2026-12-04), not the default `replica`. Archive mode is `on`.
 - **Probes** — the CNPG-supported model (`pg_isready` type): startup `failureThreshold: 30`
   (covers the initdb + first boot), readiness `failureThreshold: 3`, liveness lenient
   (`initialDelaySeconds: 30`) to avoid restart loops. The liveness probe keeps the
@@ -82,9 +85,13 @@ concern. All services are internal ClusterIP — no Ingress, no NodePort, no Loa
   `ReadWriteOnce`, explicit `size: 10Gi` (cannot be decreased after creation).
   No WAL separation (no measured justification — see the Storage and resources
   section below). Size is **not** in-place expandable on this profile (see below).
-- **Monitoring, NetworkPolicy, backup, plugins** — deliberately absent. Monitoring
-  needs the Prometheus Operator CRDs; NetworkPolicy and TLS are S15-33; backup/WAL/PITR
-  is S15-32.
+- **Monitoring, NetworkPolicy, backup** — deliberately absent / landed. Monitoring
+  needs the Prometheus Operator CRDs (pending); NetworkPolicy and TLS are S15-33 (pending);
+  backup/WAL/PITR **landed in S15-32** (2026-12-04 — WAL archiving + nightly base
+  backup + 30d retention + a PITR drill, verified live; see
+  `infra/postgresql/backup/README.md` and `docs/runbooks/postgresql-backup-restore.md`).
+  The plugins block is present in the manifest; the backup manifests live in
+  `infra/postgresql/backup/`.
 
 ## Storage and resources (S15-28)
 
@@ -230,7 +237,8 @@ code: `infra/postgresql/cluster/` is the single source of truth, applied via
 `kubectl apply -f`. Ordinary app rollbacks never touch this namespace or its resources.
 
 **Never** delete the PVC or the namespace to "fix" a problem — that destroys the database
-(forward-fix, not PVC deletion; the backup/restore drill is S15-34).
+(forward-fix, not PVC deletion; the backup/restore drill landed in S15-32 and is
+documented in `docs/runbooks/postgresql-backup-restore.md`; the failover drill is S15-34).
 
 **Apply order** (ADR-028): the operator is Ready (S15-26) → this Cluster CR (S15-27) →
 PVC is fixed in this manifest (S15-28) → roles/bootstrap (S15-29 — `infra/postgresql/bootstrap/`,
@@ -339,6 +347,8 @@ kubectl cnpg status agentflow -n agentflow-data   # current-write LSN, primary r
 ## Not in this directory
 
 - **TLS/NetworkPolicy/secret rotation** — S15-33.
-- **Backup/WAL/PITR, restore drill** — S15-32/S15-34.
+- **Backup/WAL/PITR** — landed in S15-32 (2026-12-04, WAL archiving + base backups + PITR,
+  verified live; see `infra/postgresql/backup/README.md` and
+  `docs/runbooks/postgresql-backup-restore.md`). **The failover drill** — S15-34.
 - **App wiring to `agentflow-rw` (JDBC host/port/credentials, Hikari pools)** — S15-30.
 - **The `ha-test` failover drill** — S15-34.

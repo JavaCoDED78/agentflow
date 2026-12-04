@@ -51,9 +51,10 @@ spec:
   # PostgreSQL parameters — reasonable local values sized against the final
   # S15-28 envelope (the memory budget is recorded in the README).
   # max_connections is the shared cap the API/Worker pools must respect
-  # (S15-30); shared_buffers stays under the memory budget. No WAL archiving
-  # until S15-32 — wal_level stays at the default `replica` and WAL-tuning
-  # belongs to the backup task, not to this manifest.
+  # (S15-30); shared_buffers stays under the memory budget. The WAL-archiver
+  # plugin (S15-32) sets `archive_mode` and related parameters at reconcile
+  # time — the defaults here are intentionally not overridden (the plugin
+  # owns the WAL wiring; this manifest stays the base contract).
   postgresql:
     parameters:
       timezone: UTC
@@ -123,5 +124,18 @@ spec:
   # Replication: single-instance — no replication slots, no read-only
   # off-load. The HA overlay (cluster-ha-test.yaml) owns the 3-instance path.
 
-  # No monitoring, no networkPolicy, no backup plugin, no plugins — all are
-  # separate tasks (S15-32/33). The operator defaults are kept.
+  # WAL archiving + base backups — the Barman Cloud Plugin (S15-32, ADR-028
+  # §5): `isWALArchiver: true` enables continuous WAL archiving; the
+  # `barmanObjectName` points at the `agentflow-backups` ObjectStore
+  # (infra/postgresql/backup/objectstore.yaml) — the base backups run from
+  # the `ScheduledBackup` there (method: plugin, server name = the cluster
+  # name by default). The plugin lives in `cnpg-system` (same namespace as
+  # the operator) — NOT this manifest.
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: agentflow-backups
+
+  # No monitoring, no networkPolicy — separate tasks (S15-33). The operator
+  # defaults are kept.

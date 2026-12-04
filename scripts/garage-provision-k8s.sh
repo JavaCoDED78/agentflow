@@ -41,7 +41,8 @@
 # Usage:
 #   bash scripts/garage-provision-k8s.sh [--namespace NS] [--statefulset NAME]
 #                                        [--bucket NAME] [--key NAME]
-#                                        [--secret NAME] [--new-key NAME]
+#                                        [--secret NAME] [--secret-namespace NS]
+#                                        [--new-key NAME]
 #
 # Defaults (match the local kind cluster + the app chart's storage wiring):
 #   --namespace agentflow-local
@@ -49,6 +50,8 @@
 #   --bucket     agentflow
 #   --key        agentflow-runtime
 #   --secret     agentflow-garage-runtime-secret
+#   --secret-namespace  (default) the same as --namespace — the Secret lands where
+#                       the consumer reads it, never necessarily next to Garage.
 #
 # Exit codes:
 #   0  bucket + runtime key + Secret verified (or created and written)
@@ -61,10 +64,11 @@ STATEFULSET="agentflow-garage-agentflow-garage"
 BUCKET="agentflow"
 KEY="agentflow-runtime"
 SECRET="agentflow-garage-runtime-secret"
+SECRET_NAMESPACE=""
 NEW_KEY=""
 
 usage() {
-  sed -n '2,60p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -80,12 +84,18 @@ while (($#)); do
     --key=*) KEY="${1#*=}"; shift ;;
     --secret) SECRET="${2:?--secret needs a value}"; shift 2 ;;
     --secret=*) SECRET="${1#*=}"; shift ;;
+    --secret-namespace) SECRET_NAMESPACE="${2:?--secret-namespace needs a value}"; shift 2 ;;
+    --secret-namespace=*) SECRET_NAMESPACE="${1#*=}"; shift ;;
     --new-key) NEW_KEY="${2:?--new-key needs a value}"; shift 2 ;;
     --new-key=*) NEW_KEY="${1#*=}"; shift ;;
     -h|--help) usage ;;
     *) echo "error: unknown argument '$1' (use --help)" >&2; exit 2 ;;
   esac
 done
+
+if [[ -z "$SECRET_NAMESPACE" ]]; then
+  SECRET_NAMESPACE="$NAMESPACE"
+fi
 
 if [[ -n "$NEW_KEY" && "$NEW_KEY" == "$KEY" ]]; then
   echo "error: --new-key must differ from --key (rotation re-points the Secret at a NEW key, never the old one)" >&2
@@ -191,14 +201,14 @@ fi
 KEY_ID=""
 CREATED_KEY=0
 ACTIVE_KEY="$KEY"
-if [[ -z "$NEW_KEY" ]] && kubectl get secret "$SECRET" -n "$NAMESPACE" >/dev/null 2>&1; then
+if [[ -z "$NEW_KEY" ]] && kubectl get secret "$SECRET" -n "$SECRET_NAMESPACE" >/dev/null 2>&1; then
   # The Secret is the source of truth for what the app uses — if it is already provisioned,
   # resolve the key it references (the access key ID is the public identifier) and verify
   # THAT key, never the --key default. This keeps a re-run a verify-only pass even after the
   # default key was rotated and deleted: the Secret is never re-written, the default key is
   # never re-created.
   SECRET_ACCESS_KEY="$(
-    kubectl get secret "$SECRET" -n "$NAMESPACE" -o jsonpath='{.data.AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY}' 2>/dev/null       | python3 -c 'import sys, base64; s = sys.stdin.read().strip(); print(base64.b64decode(s).decode() if s else "")' 2>/dev/null
+    kubectl get secret "$SECRET" -n "$SECRET_NAMESPACE" -o jsonpath='{.data.AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY}' 2>/dev/null       | python3 -c 'import sys, base64; s = sys.stdin.read().strip(); print(base64.b64decode(s).decode() if s else "")' 2>/dev/null
   )"
   if [[ -n "$SECRET_ACCESS_KEY" ]]; then
     RESOLVED="$(run_garage key list 2>/dev/null | tail -n +2 | awk -v id="$SECRET_ACCESS_KEY"       '$1 == id { line = $0; sub(/^[^ ]+ +[^ ]+ +/, "", line); sub(/ +[^ ]+$/, "", line); print line; exit }')"
@@ -237,8 +247,10 @@ if [[ -z "$KEY_INFO" ]]; then
     fail "could not parse the Key ID / Secret key from the key-creation output"
     exit 1
   fi
-  printf '%s\n' "$SECRET_VALUE" > "$TMP_DIR/secret-key"
-  printf '%s\n' "$KEY_ID" > "$TMP_DIR/access-key"
+  # No trailing newline: a newline in a key/secret value makes the AWS SDK embed
+  # it in the Authorization header ("Invalid header value"), which Garage rejects.
+  printf '%s' "$SECRET_VALUE" > "$TMP_DIR/secret-key"
+  printf '%s' "$KEY_ID" > "$TMP_DIR/access-key"
   chmod 600 "$TMP_DIR/secret-key" "$TMP_DIR/access-key"
   # Zero the in-memory copy — the temp file is the single carrier.
   SECRET_VALUE=""
@@ -295,29 +307,29 @@ fi
 # carried by the temp files and the kubectl stdin pipe; it is never printed.
 if [[ "$CREATED_KEY" == "1" ]]; then
   info "writing the runtime Secret '$SECRET' (credentials carried via temp files + stdin pipe, never printed)"
-  if ! kubectl create secret generic "$SECRET" --namespace "$NAMESPACE" \
+  if ! kubectl create secret generic "$SECRET" --namespace "$SECRET_NAMESPACE" \
       --from-file=AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY="$TMP_DIR/access-key" \
       --from-file=AGENTFLOW_OBJECT_STORAGE_SECRET_KEY="$TMP_DIR/secret-key" \
       --dry-run=client -o yaml | kubectl apply -f - >/dev/null 2>&1; then
     fail "could not write the runtime Secret '$SECRET'"
-    echo "       recovery: inspect 'kubectl get secret $SECRET -n $NAMESPACE' and the kubectl client, then re-run this script." >&2
+    echo "       recovery: inspect 'kubectl get secret $SECRET -n $SECRET_NAMESPACE' and the kubectl client, then re-run this script." >&2
     exit 1
   fi
   echo ""
   info "runtime Secret '$SECRET' written and verified"
 else
-  if ! kubectl get secret "$SECRET" -n "$NAMESPACE" >/dev/null 2>&1; then
+  if ! kubectl get secret "$SECRET" -n "$SECRET_NAMESPACE" >/dev/null 2>&1; then
     fail "the runtime key '$ACTIVE_KEY' exists but the runtime Secret '$SECRET' is missing"
     echo "       recovery: the credential secret is only available at creation time (never re-printable)." >&2
     echo "                 Either delete the stale runtime key (kubectl exec -n $NAMESPACE $POD -- /garage key delete $ACTIVE_KEY)" >&2
     echo "                 and re-run this script, or provision the Secret out of band with the original key's credentials." >&2
     exit 1
   fi
-  secret_keys="$(kubectl get secret "$SECRET" -n "$NAMESPACE" -o json 2>/dev/null \
+  secret_keys="$(kubectl get secret "$SECRET" -n "$SECRET_NAMESPACE" -o json 2>/dev/null \
       | python3 -c 'import json,sys; print(",".join(sorted((json.load(sys.stdin).get("data") or {}).keys())))' 2>/dev/null)"
   if [[ "$secret_keys" != "AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY,AGENTFLOW_OBJECT_STORAGE_SECRET_KEY" ]]; then
     fail "runtime Secret '$SECRET' is missing the expected credential keys"
-    echo "       recovery: an operator must inspect the Secret (kubectl get secret $SECRET -n $NAMESPACE -o jsonpath='{.data}') and re-provision it." >&2
+    echo "       recovery: an operator must inspect the Secret (kubectl get secret $SECRET -n $SECRET_NAMESPACE -o jsonpath='{.data}') and re-provision it." >&2
     exit 1
   fi
 fi

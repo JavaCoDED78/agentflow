@@ -116,16 +116,24 @@ cluster today. It is retained as a documented alternative if those conditions ar
   chart is applied (the plugin issues TLS certificates from cert-manager); cert-manager is a
   separate, recorded prerequisite, not a default. The plugin lives in the operator namespace
   (`cnpg-system`), same as the operator.
-- **Backup target — decision with one gate.** Garage is the intended candidate (it is already
-  the app's S3-compatible object store) but it is **not** accepted as the backup target yet:
-  it requires the plugin's S3 operations (`PutObject`/`GetObject`/`DeleteObject`/`ListBucket`)
-  to pass a **separate S3 compatibility test against Garage** (with the plugin's credentials and
-  the same endpoint/region the app uses). Until that gate is green, the backup path is
-  **explicitly not a delivery target** — the local single-instance profile has no backup, no
-  retention and no PITR, and that is a documented limitation (see Consequences). Until the gate
-  passes, the verified, documented substitute is **Kubernetes VolumeSnapshots** (the operator's
-  native non-object-store path) or an explicitly verified external S3-compatible store. Do not
-  declare Garage or any S3-compatible store a backup target without the compatibility test.
+- **Backup target — decision with one gate — GATE GREEN (S15-32, 2026-12-04).**
+  Garage is the intended candidate (it is already the app's S3-compatible object store). The
+  separate S3 compatibility test against Garage — with the plugin's credentials and the same
+  endpoint/region — has been run and is green: the Barman Cloud Plugin (`barman-cloud.cloudnative-pg.io`,
+  0.9.0 / appVersion v0.16.0) successfully wrote a base backup (`backup-20261204135728`,
+  `backupId: 20261204T135728`), archived WAL continuously (0 WALs waiting), applied the 30d
+  retention policy and populated the ObjectStore recovery window (`firstRecoverabilityPoint` /
+  `lastSuccessfulBackupTime`). The Gate is also recorded in `infra/postgresql/backup/README.md`
+  ("Verified"). Two pitfalls had to be fixed to get the gate green — both in the repo, both
+  recorded there: (1) the provisioning script wrote the Key ID / Secret key with a trailing
+  newline, which the AWS SDK embeds in the `Authorization` header (`Invalid header value ...`);
+  (2) the endpoint URL must be the **fully-qualified** DNS name — a short service name does
+  not resolve across the `agentflow-data` → `agentflow-local` boundary. Caveats (honest):
+  the in-cluster NetworkPolicy has **no ingress rule for the `agentflow-data` namespace** —
+  the demo works because kind's `kindnet` does not enforce NetworkPolicy at the packet
+  level; adding an `agentflow-data` ingress rule is the first gap to close before
+  production (owned by S15-33 — the NetworkPolicy/TLS task). The `Last Failed WAL` stamp
+  in `cnpg status` is a display lag from the mismatch window, not an actual failure.
 - Retention is applied by the plugin (every ~30 minutes by default); on-demand `Backup` /
   `ScheduledBackup` resources use `method: plugin`.
 
