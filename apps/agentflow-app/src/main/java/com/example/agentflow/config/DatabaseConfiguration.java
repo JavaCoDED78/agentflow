@@ -6,6 +6,7 @@ import javax.sql.DataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.boot.health.contributor.HealthIndicator;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
@@ -109,6 +110,34 @@ public class DatabaseConfiguration {
 
     int port = database.getPort() == null ? 5432 : database.getPort();
     long connectTimeoutSeconds = database.getConnectTimeoutSeconds();
+    Database.Tls tls = database.getTls();
+
+    // TLS (S15-30): enabled ⇒ the connection is verified against the CA root in
+    // ca-cert-path. sslmode=verify-full makes the driver verify the server certificate
+    // against that CA AND verify the server hostname against the certificate SAN — the app
+    // never accepts an unverifiable or impostor endpoint. Fail-loud: a missing or blank CA
+    // path (or a CA file that is not a regular file) fails startup with a clear message
+    // rather than silently connecting unverified or refusing the boot.
+    String tlsQuery = "";
+    if (tls != null && tls.isEnabled()) {
+      String caCertPath = trimToNull(tls.getCaCertPath());
+      if (caCertPath == null) {
+        throw new IllegalStateException(
+            "agentflow.database.tls.ca-cert-path is required when "
+                + "agentflow.database.tls.enabled=true — mount the cluster's CA certificate "
+                + "into the workload and point the typed contract at it (the kubernetes profile "
+                + "renders /etc/agentflow/db-ca/ca.crt from the caSecretRef the chart mounts)");
+      }
+      if (!java.nio.file.Files.isRegularFile(java.nio.file.Paths.get(caCertPath))) {
+        throw new IllegalStateException(
+            "agentflow.database.tls.ca-cert-path ("
+                + caCertPath
+                + ") does not name a regular file — the CA certificate is not mounted into the "
+                + "workload or the path is wrong (check the caSecretRef volume in the rendered "
+                + "chart and the AGENTFLOW_DB_CA_CERT_PATH value)");
+      }
+      tlsQuery = "&sslmode=verify-full&sslrootcert=" + caCertPath;
+    }
 
     HikariDataSource poolConnection = new HikariDataSource();
     poolConnection.setDriverClassName(POSTGRES_DRIVER_CLASS);
@@ -120,7 +149,8 @@ public class DatabaseConfiguration {
             + "/"
             + name
             + "?connectTimeout="
-            + connectTimeoutSeconds);
+            + connectTimeoutSeconds
+            + tlsQuery);
     poolConnection.setUsername(username);
     poolConnection.setPassword(password);
     poolConnection.setPoolName(DEFAULT_POOL_NAME);
@@ -132,7 +162,8 @@ public class DatabaseConfiguration {
 
     log.info(
         "agentflow.database: pool '{}' configured for {}@{}:{}/{} — max-size={}, min-idle={}, "
-            + "max-lifetime={}s, connection-timeout={}s, validation-timeout={}s, connect-timeout={}s",
+            + "max-lifetime={}s, connection-timeout={}s, validation-timeout={}s, connect-timeout={}s, "
+            + "tls={}",
         DEFAULT_POOL_NAME,
         username,
         host,
@@ -143,9 +174,31 @@ public class DatabaseConfiguration {
         pool.getMaxLifetimeSeconds(),
         pool.getConnectionTimeoutSeconds(),
         pool.getValidationTimeoutSeconds(),
-        connectTimeoutSeconds);
+        connectTimeoutSeconds,
+        tls != null && tls.isEnabled()
+            ? "verify-full(ca=" + tls.getCaCertPath() + ")"
+            : "disabled");
 
     return poolConnection;
+  }
+
+  /**
+   * The database health indicator (S15-30), created only when the database is wired ({@code
+   * agentflow.database.enabled=true}), so the readiness group can report the database's
+   * reachability. The contributor name is the bean name with the {@code HealthIndicator} suffix
+   * stripped, i.e. {@code database}, and the readiness group in the local/kubernetes profiles
+   * includes it (process-level {@code readinessState} plus {@code database}): the API is Ready only
+   * when the database answers. The liveness group is deliberately left process-level — a short
+   * database outage removes the pod from rotation (readiness) but never restarts it (no restart
+   * loop, and a down database must not be treated as a crash). The check is fail-fast and bounded
+   * by the pool's connection timeout; an exception turns the indicator DOWN.
+   *
+   * @param dataSource the shared pool created by {@link #dataSource}
+   * @return the indicator; only exists when the database is wired
+   */
+  @Bean
+  public HealthIndicator databaseHealthIndicator(DataSource dataSource) {
+    return new DatabaseHealthIndicator(dataSource);
   }
 
   /**

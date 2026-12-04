@@ -40,10 +40,20 @@
 #
 # Usage:
 #   bash scripts/bootstrap-roles.sh [--namespace NS] [--cluster NAME] [--skip-verify]
+#                                  [--release-namespace NS]
 #
 # Defaults (the local/demo profile):
-#   --namespace agentflow-data
-#   --cluster   agentflow
+#   --namespace       agentflow-data
+#   --cluster         agentflow
+#   --release-namespace  (unset — the app-side mirror is NOT created)
+#
+# --release-namespace NS:
+#   Mirror the runtime app credentials into the RELEASE namespace (S15-30). Kubernetes
+#   Secrets are namespace-scoped and the app workloads live in the release namespace (the
+#   chart renders them there), so the app cannot consume the CNPG-side Secret directly —
+#   the bootstrap creates a minimal mirror Secret 'agentflow-app-credentials' in the release
+#   namespace carrying the single key AGENTFLOW_DB_PASSWORD (never a value is printed).
+#   Idempotent: an existing release-namespace Secret is left UNTOUCHED.
 #
 # Exit codes:
 #   0  bootstrap + verification passed
@@ -54,6 +64,7 @@ set -uo pipefail
 NAMESPACE="agentflow-data"
 CLUSTER="agentflow"
 SKIP_VERIFY=0
+RELEASE_NAMESPACE=""
 
 usage() {
   sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'
@@ -67,6 +78,8 @@ while (($#)); do
     --cluster) CLUSTER="${2:?--cluster needs a value}"; shift 2 ;;
     --cluster=*) CLUSTER="${1#*=}"; shift ;;
     --skip-verify) SKIP_VERIFY=1; shift ;;
+    --release-namespace) RELEASE_NAMESPACE="${2:?--release-namespace needs a value}"; shift 2 ;;
+    --release-namespace=*) RELEASE_NAMESPACE="${1#*=}"; shift ;;
     -h|--help) usage ;;
     *) echo "error: unknown argument '$1' (use --help)" >&2; exit 2 ;;
   esac
@@ -156,6 +169,69 @@ PY
 
 ensure_secret "agentflow-migrator-credentials" "agentflow_migrator"
 ensure_secret "agentflow-app-credentials" "agentflow_app"
+
+# 3b) Mirror the app runtime credential into the release namespace (S15-30).
+# The app workloads live in the release namespace and can only read Secrets in their own
+# namespace (Kubernetes envFrom is not cross-namespace), so the CNPG-side Secret is mirrored
+# as a minimal release-namespace Secret carrying the single key the kubernetes profile reads
+# (AGENTFLOW_DB_PASSWORD — the spring.datasource.password mapping). The migrator Secret stays
+# CNPG-side: the migration Job is out of scope (S15-31) and has no fixture Secret yet.
+# Never prints the password; never overwrites an existing release-namespace Secret.
+mirror_app_secret() {
+  [[ -z "$RELEASE_NAMESPACE" ]] && return 0
+  local secret_name="agentflow-app-credentials"
+  if [[ -n "$(kubectl get secret "$secret_name" -n "$RELEASE_NAMESPACE" -o jsonpath='{.metadata.name}' 2>/dev/null)" ]]; then
+    info "release-namespace secret '$secret_name' ($RELEASE_NAMESPACE) already exists — leaving it UNTOUCHED"
+    return 0
+  fi
+  local encoded
+  encoded="$(kubectl get secret "$secret_name" -n "$NAMESPACE" -o jsonpath='{.data.password}' 2>/dev/null)"
+  if [[ -z "$encoded" ]]; then
+    fail "could not read the CNPG-side secret '$secret_name' in namespace '$NAMESPACE'"
+    return 1
+  fi
+  export AGENTFLOW_PW=""
+  export ENCODED="$encoded"
+  export NS="$RELEASE_NAMESPACE"
+  local manifest="$TMP_DIR/app-secret-release.yaml"
+  python3 - "$secret_name" "$manifest" <<'PY'
+import json, base64, os, sys
+secret_name, path = sys.argv[1], sys.argv[2]
+password = base64.b64decode(os.environ["ENCODED"]).decode()
+manifest = {
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "metadata": {
+        "name": secret_name,
+        "namespace": os.environ["NS"],
+        "labels": {
+            "app.kubernetes.io/part-of": "agentflow",
+            "agentflow.io/component": "database",
+            "agentflow.io/role": "app",
+        },
+    },
+    "type": "kubernetes.io/basic-auth",
+    "data": {
+        "AGENTFLOW_DB_PASSWORD": base64.b64encode(password.encode()).decode(),
+    },
+}
+with open(path, "w") as f:
+    json.dump(manifest, f)
+os.chmod(path, 0o600)
+PY
+  unset AGENTFLOW_PW ENCODED NS
+  if ! kubectl apply -f "$manifest" >/dev/null 2>"$TMP_DIR/mirror.log"; then
+    fail "failed to mirror secret '$secret_name' into namespace '$RELEASE_NAMESPACE'"
+    cat "$TMP_DIR/mirror.log" >&2
+    echo "       recovery: kubectl describe secret $secret_name -n $RELEASE_NAMESPACE" >&2
+    return 1
+  fi
+  info "release-namespace secret '$secret_name' created in '$RELEASE_NAMESPACE' (single key AGENTFLOW_DB_PASSWORD; never printed)"
+}
+
+if ! mirror_app_secret; then
+  exit 1
+fi
 
 # 4) Apply the three declarative manifests (idempotent).
 for manifest in database.yaml database-role-migrator.yaml database-role-app.yaml; do

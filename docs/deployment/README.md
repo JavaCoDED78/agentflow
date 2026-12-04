@@ -286,6 +286,7 @@ smoke.
 - [`infra/helm/garage/README.md`](../../infra/helm/garage/README.md) — the demo-cluster Garage chart contract (S15-22): the single-node profile, the PVC envelopes, the probes, the Secret-name-only reference, the NetworkPolicy
 - [`infra/argocd/README.md`](../../infra/argocd/README.md) — the GitOps manifests (S15-14): pins, apply order, sync safety
 - [`infra/postgresql/cluster/README.md`](../../infra/postgresql/cluster/README.md) — the demo-cluster PostgreSQL Cluster contract (S15-27/S15-28): the pinned image, explicit PV/StorageClass/accessMode/size, memory budget, capacity threshold, reclaim/retention
+- [`postgresql.md`](postgresql.md) — the app-side connection contract (S15-30): read-write Service DNS, TLS verify-full, the pool budget, liveness/readiness split, reconnect behavior
 - [`docs/architecture/postgresql-kubernetes.md`](../architecture/postgresql-kubernetes.md) — the CNPG architecture view (operator, version pinning, storage/resources §9)
 - [`infra/compose/README.md`](../../infra/compose/README.md) — per-service compose detail
 - [`../runbooks/redis-outage.md`](../runbooks/redis-outage.md), [`../runbooks/workflow-recovery.md`](../runbooks/workflow-recovery.md) — operational runbooks the deployment surface depends on

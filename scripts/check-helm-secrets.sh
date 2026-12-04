@@ -113,6 +113,15 @@ SAFE_KEYS = {  # keys whose VALUE is a name by design — never scanned for a sh
     # the literal `secretName:` field; its value is by design the NAME of the
     # cert-manager-issued Secret, never the certificate material.
     'secretname',
+    # the CNPG TLS CA Secret reference (S15-30) — the value is by design the NAME of
+    # the Secret holding the operator-generated CA certificate, never the
+    # certificate bytes themselves (never read into Git).
+    'casecretref', 'ca_secret_ref', 'ca-secret-ref',
+    # the bare k8s volume `secret:` field (S15-30) — structural, k8s-manifest-level —
+    # its value is a map (secretName + items), structurally equivalent to a `name:`
+    # reference, never credential material. The gate's value-shape scan still sees
+    # every key/value inside it.
+    'secret',
 }
 # .env.example is the one sanctioned place for a local-only default: the
 # compose-file keycloak admin password (clearly marked as local-only in the file).

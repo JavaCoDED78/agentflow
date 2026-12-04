@@ -303,7 +303,31 @@ for src, body in docs:
         print('FAIL: the local overlay render carries an ingress rule — the local kind cluster has no ingress controller', file=sys.stderr); sys.exit(1)
 if np_count != 3:
     print(f'FAIL: the local overlay render carries {np_count} NetworkPolicies (expected exactly 3 — no Job)', file=sys.stderr); sys.exit(1)
-print('==> local overlay OK: no ingress rule, three role policies (Job disabled)')
+# S15-30: the CNPG cluster lives in the separate agentflow-data namespace, so the
+# postgres destination must carry a per-destination namespace override — the ONE egress
+# rule that crosses into another namespace. The other destinations (redis/kafka/keycloak)
+# stay in the release namespace.
+postgres_ns_seen = False
+for src, body in docs:
+    if 'networkpolicy.yaml' not in src or 'kind: NetworkPolicy' not in body:
+        continue
+    m = re.search(r'app\.kubernetes\.io/role:\s*"?([^"\s]+)"?', body)
+    role = m.group(1)
+    for block in body.split('- to:')[1:]:
+        ns_m = re.search(r'kubernetes\.io/metadata\.name:\s*"?([^"\s]+)"?', block)
+        ports = re.findall(r'port:\s*(\d+)', block)
+        if ns_m is None or not ports:
+            continue
+        ns_name = ns_m.group(1)
+        if '5432' in ports:
+            if ns_name != 'agentflow-data':
+                print(f'FAIL: the {role!r} policy postgres rule targets namespace {ns_name!r} — expected agentflow-data', file=sys.stderr); sys.exit(1)
+            postgres_ns_seen = True
+        elif ns_name not in ('kube-system', 'default', 'agentflow-data'):
+            print(f'FAIL: the {role!r} policy carries a rule targeting namespace {ns_name!r}', file=sys.stderr); sys.exit(1)
+if not postgres_ns_seen:
+    print('FAIL: the local overlay render carries no postgres rule targeting agentflow-data (S15-30 per-destination namespace override missing)', file=sys.stderr); sys.exit(1)
+print('==> local overlay OK: no ingress rule, three role policies + postgres ns override (agentflow-data)')
 PYEOF
 
 log "-- Gate 8/8: self-tests — the checker fails on a planted external egress rule and a planted worker ingress rule"

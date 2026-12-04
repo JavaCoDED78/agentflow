@@ -3134,6 +3134,13 @@ public class AgentFlowProperties {
     @Valid private final Pool pool = new Pool();
 
     /**
+     * The TLS contract (S15-30). Defaults are disabled — the Compose/local profile is plain HTTP;
+     * the kubernetes profile enables it against the CloudNativePG operator-generated self-signed CA
+     * (ADR-028). See {@link Tls}.
+     */
+    @Valid private final Tls tls = new Tls();
+
+    /**
      * @return whether the PostgreSQL DataSource is wired (default {@code false})
      */
     public boolean isEnabled() {
@@ -3222,6 +3229,13 @@ public class AgentFlowProperties {
      */
     public Pool getPool() {
       return pool;
+    }
+
+    /**
+     * @return the TLS contract (defaults: disabled)
+     */
+    public Tls getTls() {
+      return tls;
     }
 
     /** The connection-pool knobs (S03-18). Defaults are the safe starting values. */
@@ -3340,6 +3354,64 @@ public class AgentFlowProperties {
        */
       public void setValidationTimeoutSeconds(long validationTimeoutSeconds) {
         this.validationTimeoutSeconds = validationTimeoutSeconds;
+      }
+    }
+
+    /**
+     * The TLS contract for the PostgreSQL connection (S15-30). Defaults are disabled — the
+     * Compose/local profile is plain HTTP and the typed contract stays credential-free.
+     *
+     * <p>When {@code enabled} is {@code true}, {@code caCertPath} is required (validated in {@code
+     * DatabaseConfiguration}): the PostgreSQL driver is given {@code sslmode=verify-full}, which
+     * both verifies the server certificate against the CA root in {@code caCertPath} and verifies
+     * the server hostname against the certificate SAN — the app never accepts an unverifiable or
+     * impostor endpoint. The CA is the operator-generated self-signed CA of the CloudNativePG
+     * cluster (ADR-028): the local kubernetes profile mounts the cluster's `ca.crt` into the
+     * workload and points this contract at it. A missing or blank {@code caCertPath} with {@code
+     * enabled=true} fails startup with a clear message.
+     */
+    public static class Tls {
+
+      /**
+       * Whether the connection is encrypted and verified with TLS (default {@code false}). Bound
+       * from {@code agentflow.database.tls.enabled}.
+       */
+      private boolean enabled = false;
+
+      /**
+       * Path to the CA certificate (PEM) the server certificate is verified against. Required when
+       * {@link #enabled} is {@code true} (validated in {@code DatabaseConfiguration}); the path is
+       * a plain filesystem location inside the workload, never a credential. Bound from {@code
+       * agentflow.database.tls.ca-cert-path}.
+       */
+      private String caCertPath = "";
+
+      /**
+       * @return whether the connection is encrypted and verified with TLS (default {@code false})
+       */
+      public boolean isEnabled() {
+        return enabled;
+      }
+
+      /**
+       * @param enabled whether the connection is encrypted and verified with TLS
+       */
+      public void setEnabled(boolean enabled) {
+        this.enabled = enabled;
+      }
+
+      /**
+       * @return the path to the CA certificate (required when {@link #isEnabled()} is {@code true})
+       */
+      public String getCaCertPath() {
+        return caCertPath;
+      }
+
+      /**
+       * @param caCertPath the path to the CA certificate (PEM file)
+       */
+      public void setCaCertPath(String caCertPath) {
+        this.caCertPath = caCertPath;
       }
     }
   }

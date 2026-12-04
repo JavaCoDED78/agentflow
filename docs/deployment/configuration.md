@@ -449,6 +449,35 @@ No WAL separation (`spec.walStorage` unset — no measured justification). No PV
 PITR in this profile. The PVC size is an accounting envelope, not an enforced quota — kind
 local-path does not enforce it at the filesystem level.
 
+## App-side connectivity — the chart → app wiring (S15-30)
+
+The app-side connection contract lives in [`postgresql.md`](postgresql.md) — this section is the
+summary. The chart renders, from the dedicated `postgresql` block (schema-enforced, required
+when enabled), the non-secret wiring the kubernetes profile reads:
+
+| Setting | Value (local profile) | Source |
+|---|---|---|
+| `postgresql.enabled` | `true` (local overlay) / `false` (default — the schema fails `helm lint`/`helm template` without `name`/`username`, and without `host` when enabled) | the overlay |
+| `postgresql.host` | `agentflow-rw` — the CNPG read-write Service DNS, never Pod names or IPs | the overlay |
+| `postgresql.port` | `5432` | the overlay |
+| `postgresql.name` | `agentflow` | the overlay |
+| `postgresql.username` | `agentflow_app` — the least-privilege runtime role (ADR-029) | the overlay |
+| `postgresql.tls.enabled` | `true` — plain HTTP is not a supported shape | the overlay |
+| `postgresql.tls.caSecretRef` | `agentflow-postgresql-ca-secret` — the operator-generated CA Secret (a name, never the material) | the overlay |
+
+The password never rides in the ConfigMap — it arrives via `envFrom` per-role `secretRefs`
+(`roles.<role>.secretRefs[]` — one name-only ref per role carrying the single key
+`AGENTFLOW_DB_PASSWORD`, the release-namespace mirror provisioned by
+`scripts/bootstrap-roles.sh --release-namespace <release>`). The app composes the JDBC URL
+(`sslmode=verify-full&sslcert=/etc/agentflow/db-ca/ca.crt`) and fails boot loudly on a missing
+host / name / username / password. The pool defaults (`max-size: 10`, `min-idle: 2`,
+`max-lifetime-seconds: 1800`, `connection-timeout-seconds: 30`, `validation-timeout-seconds: 5`)
+are the S03-18 starting values, reconciled against `max_connections: 100` and the replica
+count in the budget table (see [`../architecture/database-configuration.md`](../architecture/database-configuration.md)).
+Liveness stays process-level; the database contributor is added to the readiness group at runtime
+by `DatabaseReadinessGroupPostProcessor` — a short database outage removes the pod from readiness
+without restarting it.
+
 ## Required vs optional — the summary
 
 | Surface | Required at boot | Required at migrate | Optional (with a safe default) |
@@ -473,4 +502,5 @@ local-path does not enforce it at the filesystem level.
 - `docs/storage/garage-s3.md` — the Garage adapter guide (object storage credentials)
 - `docs/runbooks/deployment.md` — deploy/upgrade/rollback runbook (S15-18)
 - `infra/postgresql/cluster/README.md` — the PostgreSQL Cluster contract (S15-27/S15-28): explicit PVC/StorageClass/accessMode/size, capacity threshold, memory budget, reclaim/retention
+- `postgresql.md` — the app-side connection contract (S15-30): read-write Service DNS, TLS verify-full, the pool budget, liveness/readiness split, reconnect behavior
 - `docs/architecture/postgresql-kubernetes.md` — the CNPG architecture view (operator, topology, versions, storage/resources §9)

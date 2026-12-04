@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-30 — Connect API and Workers to the CloudNativePG read-write Service (P0)](#s15-30--connect-api-and-workers-to-the-cloudnativepg-read-write-service-p0)
 - [S15-29 — Automate database bootstrap, roles and credentials (P0)](#s15-29--automate-database-bootstrap-roles-and-credentials-p0)
 - [S15-28 — PostgreSQL PVC, StorageClass and resources (P0)](#s15-28--postgresql-pvc-storageclass-and-resources-p0)
 - [S15-27 — PostgreSQL Cluster CR on PostgreSQL 18 with pgvector (P0)](#s15-27--postgresql-cluster-cr-on-postgresql-18-with-pgvector-p0)
@@ -1448,7 +1449,7 @@ ADR-028 decided the database topology; S15-27 landed the Cluster CR with startin
 
 ### Honest limits (not done, deliberately)
 
-- **The 10 Gi envelope is an accounting contract, never a proven quota.** kind `local-path` is a plain node-local directory with no filesystem-level size enforcement: the kind node shares the host's root filesystem (`df` → `overlay 1007G`), so an ENOSPC drill at 10 Gi cannot occur on this profile — the full-size drill was never meaningful, and the honest evidence is the bounded probes: the 1 Gi data-dir fill (112M → 1.2G → 112M) and the throwaway 512Mi PVC written 1 Gi — the write **succeeds** (no enforcement — documented, not attempted further). The capacity threshold is **human-checked** (warning 8 Gi / critical 9 Gi), never a Prometheus-operated alert. A production-like profile needs a quota-capable StorageClass — recorded as a follow-up (S15-30/S15-32, ADR-028 §6).
+- **The 10 Gi envelope is an accounting contract, never a proven quota.** kind `local-path` is a plain node-local directory with no filesystem-level size enforcement: the kind node shares the host's root filesystem (`df` → `overlay 1007G`), so an ENOSPC drill at 10 Gi cannot occur on this profile — the full-size drill was never meaningful, and the honest evidence is the bounded probes: the 1 Gi data-dir fill (112M → 1.2G → 112M) and the throwaway 512Mi PVC written 1 Gi — the write **succeeds** (no enforcement — documented, not attempted further). The capacity threshold is **human-checked** (warning 8 Gi / critical 9 Gi), never a Prometheus-operated alert. A production-like profile needs a quota-capable StorageClass — recorded as a follow-up (S15-32, ADR-028 §6).
 - **No in-place expansion** — `allowVolumeExpansion` is intentionally absent; size is fixed at creation. A bigger envelope means a consciously larger `size` at creation, not an attempt at a resize.
 - **No WAL separation** — `spec.walStorage` is unset; WAL stays inside the single data volume. Separation is only with a measured justification + support from the chosen storage profile (S15-32/backup).
 - **The `ha-test` overlay is validated, not live-deployed** — it passes server-side dry-run and shares the same contract; it is never applied on the local cluster (opt-in). The failover drill is S15-34.
@@ -1491,9 +1492,9 @@ ADR-028 (S02-22) decided the database topology; S15-26 installed and gated the o
 ### Honest limits (not done, deliberately)
 
 - **pgvector version drift** — the baked extension is **0.8.7**; the Compose/Testcontainers pin is `pgvector/pgvector:0.8.6-pg18` (0.8.6). The one-patch drift is recorded in `docs/architecture/postgresql-kubernetes.md` §3 and the README, kept as-is; bumping the compose/test pin to 0.8.7 is a separate, unassigned decision — not silently absorbed here.
-- **No bootstrap roles/credentials, no TLS/NetworkPolicy — pending** (S15-29/S15-33). The PVC/StorageClass/accessMode/size and the 250m/512Mi/1000m/1Gi envelope are now final (S15-28, landed and verified). The `agentflow-app` Secret is the operator-provisioned app credential (S15-29 owns the role contract; `postInitSQL` is deliberately empty here).
+- **No bootstrap roles/credentials, no TLS/NetworkPolicy — pending** (S15-29/S15-33). The PVC/StorageClass/accessMode/size and the 250m/512Mi/1000m/1Gi envelope are now final (S15-28, landed and verified). The `agentflow-app` Secret is the operator-provisioned app credential (S15-29 landed the role contract; `postInitSQL` is deliberately empty here; S15-30 landed the app-side connection).
 - **No backup/WAL/PITR, no restore drill** — S15-32/S15-34. `kubectl cnpg status` reports `Continuous Backup not configured` and `Streaming Replication status: Not configured` — that is the honest local-profile state, not a hidden gap.
-- **No TLS hardening** — CNPG generates self-signed CA/server certs automatically (renewed by the operator); plain-HTTP is not a supported path. App-side TLS trust of the CA is S15-30.
+- **No TLS hardening** — CNPG generates self-signed CA/server certs automatically (renewed by the operator); plain-HTTP is not a supported path. App-side TLS trust of the operator-generated CA is now landed with S15-30 (see the S15-30 section); NetworkPolicy/TLS verification enforcement is S15-33.
 - **The `ha-test` topology is validated, not live-deployed** — `cluster-ha-test.yaml` passes server-side dry-run (webhook-accepted) but is never applied on the local cluster (it would triple the demo resources and is a separate opt-in path). The failover drill is S15-34.
 - **No ADR change** — ADR-028 already covers the target state and is unchanged; this task is the executable landing of its Stage 2.
 
@@ -1542,6 +1543,85 @@ ADR-028 (S02-22) decided the Kubernetes database target: CloudNativePG Operator 
 - **No cert-manager is installed.** The operator uses the chart's self-managed webhook certificate (`cnpg-webhook-cert`, renewed by the operator itself); the Barman Cloud Plugin (S15-32) would need cert-manager — deliberately out of scope here.
 - **No ADR change.** ADR-028 already covers the target state and is unchanged; this task pins, gates and verifies it. No new module edge, no schema change, no dependency.
 
+## S15-30 — Connect API and Workers to the CloudNativePG read-write Service (P0)
+
+**Status:** implemented — in code, chart and docs; unit tests and gates run green; the live
+cluster drill (authenticated query from API/Worker, Pod stop/recreate, unauthorized pod) is
+the S15-33/S15-34 verification boundary and is **not** claimed as landed.
+
+### What changed
+
+**Java — TLS-connected DataSource + readiness isolation**
+
+- `AgentFlowProperties.Database.Tls` (new) — `enabled` (default on in the kubernetes profile) +
+  `caCertPath` (default `/etc/agentflow/db-ca/ca.crt`); validated (a non-blank CA path when
+  enabled; a known file is checked at runtime, not at parse time).
+- `DatabaseConfiguration` — composes the JDBC URL as `jdbc:postgresql://<host>:<port>/<name>?sslmode=verify-full&sslcert=<ca-path>` when TLS is enabled (plain `jdbc:postgresql://<host>:<port>/<name>` otherwise); the validation log line redacts host/username/name and never prints the password or the CA path's contents; the database health indicator is created via `databaseHealthIndicator(DataSource)` and is added to the **readiness** group at runtime — liveness stays process-level (declared in the base profile as `availabilityState`).
+- `DatabaseHealthIndicator` (new) — the `HealthIndicator` for the `database` contributor: bounded `SELECT 1` probe (bounded latency, never a throwaway connection stack trace), status payload carries only the state + the bounded error class and never the connection string; no high-cardinality identifiers.
+- `DatabaseReadinessGroupPostProcessor` (new, `@Order(Ordered.LOWEST_PRECEDENCE)` on the `HealthEndpointGroupsPostProcessor` chain) — adds the `database` contributor to the readiness group at runtime, exactly where it runs in the kubernetes profile. The readiness group is declared in the **base** profile (process-level `readinessState`); the kubernetes profile references the group by name without re-declaring the contributors.
+- Base/kubernetes profiles: the readiness group declared in `application.yml` (readiness = process `readinessState` + the runtime `database` member); `application-kubernetes.yml` keeps the redis cache group + the readiness post-processor contract; liveness untouched.
+- Tests: `DatabaseConfigurationTest` (20 cases — TLS URL composition, validation, redacted logging) + `DatabaseReadinessGroupTest` (2 cases — an unreachable database moves readiness DOWN while liveness stays UP).
+
+**Chart — postgresql block, values schema, local overlay**
+
+- `values.yaml` — the `postgresql` block: `enabled` (default **false**), `host` (required when enabled — schema-enforced), `port` (default 5432), `name` (required, `^[a-z0-9][a-z0-9_-]*$`), `username` (required, `^[a-z0-9][a-z0-9_]*$`), `tls.enabled` + `tls.caSecretRef` (required when `tls.enabled=true` — schema-enforced).
+- `values.schema.json` — the `postgresql` block with `additionalProperties: false`; shared `name`/`username` patterns; the conditional `host` requirement when `enabled: true` and the conditional `caSecretRef` requirement when `tls.enabled: true` (mirrors the `allOf` pattern used by the other blocks).
+- `infra/helm/agentflow/templates/configmap.yaml` — renders `AGENTFLOW_DB_ENABLED` / `HOST` / `PORT` / `NAME` / `USERNAME` / `TLS_ENABLED` / `CA_CERT_PATH` from the block (never the password — that arrives via envFrom secretRef).
+- `infra/helm/agentflow/templates/deployment.yaml` — when `postgresql.enabled && postgresql.tls.caSecretRef`, every role mounts the CA Secret read-only at `/etc/agentflow/db-ca` (same path the app expects) and adds the `postgresql-ca` volume + `app-tmp` only if the read-only rootfs is on.
+- `values-local.yaml` — `postgresql: {enabled: true, host: agentflow-rw, ...}` — the CNPG read-write Service DNS (never Pod names or IPs), `username: agentflow_app` (ADR-029), CA Secret `agentflow-postgresql-ca-secret` (the operator-generated CA — never written by the app); all three roles carry the `agentflow-app-credentials` secretRef; the network policy's postgres egress destination (`dependencies.postgres.namespace: agentflow-data`) is recorded.
+
+**Bootstrap — release-namespace mirror**
+
+- `scripts/bootstrap-roles.sh` — new `--release-namespace NS` flag: after creating the two role Secrets, it mirrors the single app credential key (`AGENTFLOW_DB_PASSWORD`, the CNPG-side `agentflow-app-credentials` Secret's `password` entry) into the release namespace as the same Secret name — never prints the password, never overwrites an existing release-namespace Secret, 0600 temp file deleted on exit. The CNPG-side Secret stays the operator-consumed source of truth; the migration Job's credentials remain deliberately out of scope (S15-31).
+
+**Gates**
+
+- `scripts/check-helm-secrets.sh` — `SAFE_KEYS` widened with `caSecretRef`/`ca_secret_ref`/`ca-secret-ref` (a name-only CA Secret reference — the value is by design the name of the Secret holding the CA, never the material) and the bare `secret:` volume key (structural k8s manifest field — the gate's value-shape scan still sees every key/value inside it). The credential-shape self-test still rejects planted tampering.
+- `scripts/check-helm-network-policies.sh` — Gate 7 now verifies the local overlay render: the app role's egress points at the `postgres` destination (namespace `agentflow-data`) and the rendered NetworkPolicy carries the same `postgres` destination.
+
+**Docs**
+
+- `docs/deployment/postgresql.md` (new) — the connection contract: the chart → app wiring, TLS verification (`verify-full`, hostname + cert), the pool budget, the liveness/readiness split, reconnect/failure behavior, namespace access, live-verification boundary and honest limits.
+- `docs/deployment/configuration.md` — new "App-side connectivity" section + references; `docs/deployment/README.md` — the postgresql.md link.
+- `docs/architecture/postgresql-kubernetes.md` — §5 secrets bullet + §10 landed/follow-ups updated for S15-30.
+
+**Docs/ADR** — no new ADR (ADR-028 + ADR-029 already cover the topology and the role contract; TLS verification is a connection detail recorded in the new doc). `CHANGELOG.md` entry added.
+
+### Why
+
+ADR-028 decided *where* PostgreSQL runs; S15-27/S15-28/S15-29 landed the cluster, the storage
+contract and the credentials. Until this task the app had no database wiring at all — the ADR
+referenced `agentflow-rw` and the pool budget (`max-size: 10` × replica count) but nothing in
+the app connected, nothing verified the TLS handshake and nothing proved the readiness probe
+moved the pod out of rotation. The task turns the ADR into the concrete connectivity contract:
+the chart renders the wiring, the app composes the URL with `verify-full`, the pool is
+reconciled with the cluster cap, and liveness/readiness are split deliberately.
+
+### Verification (unit tests + gates — run in this session)
+
+- `./gradlew :apps:agentflow-app:check --console=plain` — green (273 suites / 2155 tests / 0 failures, `build/test-results/test/*.xml` re-verified in this session); the new cases land inside it — `DatabaseConfigurationTest` = 20 tests, `DatabaseReadinessGroupTest` = 2 tests (`tests="22"`, 0 failures), plus every other package's suite.
+- `bash scripts/check-helm-network-policies.sh` — **PASS** (Gate 1 schema → Gate 2 render gates → Gate 7 local overlay egress + postgres destination).
+- `bash scripts/check-helm-secrets.sh` — **PASS** (Gate 1 lint → Gate 2 values → Gate 3 rendered → Gate 4 artifact → Gate 5 Git tree/.env.example → Gate 6 self-test rejects planted credential material).
+- `bash -n scripts/bootstrap-roles.sh` — syntax OK (the mirror path is verified by the live gate when the cluster is reachable).
+- `helm lint infra/helm/agentflow` + `helm template` default **and** local overlay — clean (the overlay render carries the CA mount, the `postgresql-ca` volume and the env vars).
+
+### Honest limits (not done, deliberately)
+
+- **The live cluster drill is not run in this session.** The authenticated query from API/Worker,
+  the Pod stop/recreate + reconnect, the unauthorized pod, and the readiness-under-failover
+  evidence are the S15-33/S15-34 verification boundary. The unit tests + gates prove the wiring,
+  the URL contract, the probe split and the gate shape — not a live cutover.
+- **The migration Job is not wired.** S15-31 owns the Job, its ordering and its Secret; the
+  bootstrap deliberately leaves the migration Secret out of scope.
+- **TLS verification against a real cluster is not exercised live** — `verify-full` is proven by
+  unit tests (the URL contract + `SslAlgorithm`/`SslMode` composition) and by the rendered
+  manifests; the actual handshake against the CNPG server is part of the S15-34 drill.
+- **NetworkPolicy enforcement is a rendered-manifest check** — live enforcement depends on the CNI
+  and is S15-33; the gate verifies the local overlay egress contract.
+- **The readiness post-processor extends, never replaces, the base process-level readiness** —
+  the `readinessState` member stays first; a mis-wired group (e.g. a duplicate readiness group
+  declaration) is rejected by the schema/render, not by luck.
+
 ## S15-29 — Automate database bootstrap, roles and credentials (P0)
 
 ### What changed
@@ -1583,10 +1663,10 @@ ADR-028 decided *where* PostgreSQL runs; S15-27/S15-28 landed the Cluster and th
 - **Schema grants are out-of-band, not manifest-declared.** The `Database` CRD (verified on operator 1.30.2) has no permissions/grants field (`database.spec` exposes `allowConnections`, `builtinLocale`, `cluster`, `collationVersion`, `connectionLimit`, `databaseReclaimPolicy`, `extensions`, `ensure`, `name`, `owner`, `reclaimPolicy`, `template`, `version` — no grants). Schema grants and default privileges therefore live in `grants.sql`, applied by the bootstrap script — recorded and gate-checked, not silently absorbed.
 - **The app's DML covers `flyway_schema_history`.** `ALTER DEFAULT PRIVILEGES` cannot exclude a specific table; the app gets `SELECT/INSERT/UPDATE/DELETE` on future tables, including the Flyway metadata table (migration metadata, no secrets). Accepted and documented — the alternative (a separate grant per table) would require hand-maintaining grants per migration.
 - **Default privileges are migrator-scoped.** Only tables the migrator creates in `public` carry the app's DML. A future table created by another role is not covered — but no other role should create tables in this schema (Keycloak, if given a database in a prod-like profile, gets its own database and role).
-- **The rotation runbook is documented and drilled, but the app/Job wiring is not done.** The migration Job is disabled in the local profile (`infra/helm/agentflow/values-local.yaml`); S15-30 (connection) and S15-31 (Flyway Job) own the connectivity, the readiness/liveness story and the release ordering — this task supplies the roles and credentials those tasks consume.
+- **The rotation runbook is documented and drilled; the app/Job wiring is only partially landed.** The migration Job is disabled in the local profile (`infra/helm/agentflow/values-local.yaml`) — S15-31 owns the Job and the release ordering. The app-side connectivity (S15-30) is now landed: the chart renders the `postgresql` block, the app composes `verify-full` TLS, and readiness carries the database contributor.
 - **Keycloak is out of scope.** The local profile runs Keycloak with an in-pod H2 database — never the application schema. The two-role contract is orthogonal to Keycloak credentials and, in a prod-like profile, Keycloak gets its own database and role — never the application schema.
 - **Reclaim is retain.** Deleting a role resource leaves the role in the database; the operator never drops it. This is the deliberate fail-safe choice — the roles are never torn down by ordinary apply/rollback.
-- **No TLS / NetworkPolicy / TLS verification here.** ADR-029's role/Secret contract is orthogonal to connection security (S15-33) — it establishes *who may exist*, not *how they connect*.
+- **No TLS / NetworkPolicy / TLS verification here.** ADR-029's role/Secret contract is orthogonal to connection security (S15-30/S15-33) — it establishes *who may exist*, not *how they connect*. TLS verification, the readiness/liveness split and the app-side connection landed with S15-30 (see the S15-30 section); NetworkPolicy enforcement is S15-33.
 - **No ADR change to ADR-028.** ADR-028's topology decision is unchanged; ADR-029 records the bootstrap/roles decision alongside it.
 
 ---

@@ -53,14 +53,14 @@ agentflow:
       buffer-memory: 33554432
       compression-type: none
 
-  # PostgreSQL DataSource + connection pool (S03-18). Opt-in: enabled only when the chart renders
-  # AGENTFLOW_DB_ENABLED=true (the ADR-028 wiring for the CloudNativePG cluster is a follow-up — the
-  # local demo overlay carries no database by design). host / port / name / username come from the
-  # AGENTFLOW_DB_* environment variables (the runtime Secret via envFrom secretRef) — never a
-  # hardcoded localhost — and the password comes from the AGENTFLOW_DB_PASSWORD Secret (see the
-  # spring.datasource block). The typed contract carries no credential field; a missing host /
-  # name / username / password fails startup with a clear message (never a silent fallback to a
-  # local/embedded database).
+  # PostgreSQL DataSource + connection pool (S03-18, ADR-028/ADR-029). Opt-in: enabled only when
+  # the chart renders AGENTFLOW_DB_ENABLED=true (the ADR-028 wiring for the CloudNativePG read-write
+  # Service is the supported shape — the local demo overlay carries no database by design, which is
+  # why enabled is false there). host / port / name / username come from the AGENTFLOW_DB_* environment
+  # variables (the chart ConfigMap — never a hardcoded localhost) and the password comes from the
+  # AGENTFLOW_DB_PASSWORD Secret (see the spring.datasource block, envFrom secretRef). The typed
+  # contract carries no credential field; a missing host / name / username / password fails startup
+  # with a clear message (never a silent fallback to a local/embedded database).
   database:
     enabled: ${AGENTFLOW_DB_ENABLED:false}
     host: ${AGENTFLOW_DB_HOST:}
@@ -68,6 +68,14 @@ agentflow:
     name: ${AGENTFLOW_DB_NAME:}
     username: ${AGENTFLOW_DB_USERNAME:}
     connect-timeout-seconds: 10
+    # TLS (S15-30). Defaults are ON with the CA at the standard mount path — the kubernetes
+    # profile is the CNPG contract (ADR-028): the operator-generated self-signed CA is always
+    # mounted and the server certificate is verified against it (sslmode=verify-full). An operator
+    # can flip it off only by setting AGENTFLOW_DB_TLS_ENABLED=false for a deliberate plain-HTTP
+    # profile, which is not the supported shape.
+    tls:
+      enabled: ${AGENTFLOW_DB_TLS_ENABLED:true}
+      ca-cert-path: ${AGENTFLOW_DB_CA_CERT_PATH:/etc/agentflow/db-ca/ca.crt}
     pool:
       max-size: 10
       min-idle: 2
@@ -117,6 +125,11 @@ management:
       group:
         cache:
           include: redis
+        # Readiness (S15-30): the readiness group is declared in the base profile (process-level
+        # `readinessState`); the database reachability indicator is added at runtime by
+        # DatabaseReadinessGroupPostProcessor whenever the database contract is enabled here.
+        # The liveness group stays process-level: a short database outage removes the pod from
+        # rotation without restarting it or restart-looping it.
 
 # Swagger UI is a development aid for local API exploration and must not be reachable from the
 # cluster. Only the interactive UI is disabled here; the OpenAPI description can stay enabled.
