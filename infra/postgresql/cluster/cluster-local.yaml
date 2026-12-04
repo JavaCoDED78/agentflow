@@ -1,0 +1,113 @@
+# AgentFlow PostgreSQL Cluster — LOCAL/DEMO profile (S15-27, ADR-028).
+#
+# Single-instance profile of the demo cluster — EXPLICITLY NON-HA. This is a
+# fast, verifiable local database with the same pinned stack as Compose, not a
+# production topology. Do NOT present it as HA: a pod restart loses the primary
+# and the app is down (fail-closed, never a silent fallback). The opt-in HA
+# profile lives in cluster-ha-test.yaml — never apply both manifests.
+#
+# Applied as-is (no values override): the local profile is the single source of
+# truth for the default deployment. Changes to this file are reviewed in the
+# same change as the ADR/README that pins the profile.
+#
+# Owner: the `agentflow-data` namespace (this file + the PVC it owns + the
+# generated Services). Bootstrap/roles are S15-29; PVC size/accessMode/
+# StorageClass/requests/limits are S15-28 — this manifest is the base contract.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: agentflow
+  namespace: agentflow-data
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: database
+    agentflow.io/profile: local-single-instance
+spec:
+  # Single instance — the local/demo profile by design. Three-instance topology
+  # is a separate opt-in overlay (cluster-ha-test.yaml), never the default.
+  instances: 1
+
+  # PostgreSQL 18 image — the CNPG `standard` image (baked pgvector + PGAudit +
+  # pg_failover_slots + all locales + LLVM JIT), pinned by tag AND the index
+  # digest resolved on 2026-12-04 (docker buildx imagetools inspect, index
+  # sha256:642f8994...). The `standard` image is the ADR-028 default — the
+  # `minimal` image is unverified for the extension path on this cluster.
+  imageName: ghcr.io/cloudnative-pg/postgresql:18-standard-trixie@sha256:642f8994614f9cd395c59d29092d2c4b6e8d36694b27c76f16a3a5fecfb0343d
+
+  # Bootstrap: the application database and owner, UTF-8, C.UTF-8 locale,
+  # checksums on (PG18 default). No initdb `options` — explicit key/value
+  # fields only. `postInitSQL` is deliberately left empty here: bootstrap
+  # roles/credentials are S15-29, which owns the role contract.
+  bootstrap:
+    initdb:
+      database: agentflow
+      owner: agentflow
+      encoding: UTF8
+      localeCType: C.UTF-8
+      localeCollate: C.UTF-8
+      dataChecksums: true
+
+  # PostgreSQL parameters — reasonable local values sized against the starting
+  # resource envelope (S15-28 re-tunes requests/limits with measurement).
+  # max_connections is the shared cap the API/Worker pools must respect
+  # (S15-30); shared_buffers stays under the memory budget. No WAL archiving
+  # until S15-32 — wal_level stays at the default `replica` and WAL-tuning
+  # belongs to the backup task, not to this manifest.
+  postgresql:
+    parameters:
+      timezone: UTC
+      max_connections: "100"
+      shared_buffers: "256MB"
+      work_mem: "8MB"
+      maintenance_work_mem: "128MB"
+      effective_cache_size: "1GB"
+      wal_buffers: "16MB"
+
+  # Probes — the CNPG-supported probe model (pg_isready type). The startup
+  # probe protects the initial boot (databases + bootstrap take a minute or
+  # two); the readiness probe only gates traffic once the primary answers
+  # queries; the liveness probe is intentionally lenient to avoid restart
+  # loops on a healthy-but-busy single instance. No isolationCheck override —
+  # the CNPG default (isolation check on the primary) is kept, it is the
+  # supported, fail-closed model.
+  probes:
+    startup:
+      type: pg_isready
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 30
+    readiness:
+      type: pg_isready
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+    liveness:
+      initialDelaySeconds: 30
+      periodSeconds: 10
+      failureThreshold: 3
+
+  # Resources — the starting envelope for the local/demo profile (conscious,
+  # deliberately bounded; S15-28 re-tunes with measurement and records the
+  # memory budget against shared_buffers/JVM workloads). Modest by design:
+  # the local kind cluster is a demo, never a production topology.
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1000m"
+      memory: "1Gi"
+
+  # Storage — starting envelope only; the explicit per-instance PVC size,
+  # accessMode, StorageClass and capacity threshold are S15-28's contract.
+  # Size cannot be decreased after creation, so 10Gi is a conscious starting
+  # point, not the final number.
+  storage:
+    size: 10Gi
+
+  # Replication: single-instance — no replication slots, no read-only
+  # off-load. The HA overlay (cluster-ha-test.yaml) owns the 3-instance path.
+
+  # No monitoring, no networkPolicy, no backup plugin, no plugins — all are
+  # separate tasks (S15-28+, S15-32/33). The operator defaults are kept.

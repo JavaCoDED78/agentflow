@@ -1,0 +1,74 @@
+# AgentFlow PostgreSQL Cluster — HA-TEST profile (S15-27, ADR-028).
+#
+# Opt-in three-instance topology (one primary + two hot-standby replicas) for
+# replication/failover drills only. This is NOT the local/default profile: it
+# doubles the resources and is never the default deployment. Never apply this
+# manifest together with cluster-local.yaml — swap one for the other.
+#
+# The local kind cluster is a single control-plane node with kindnet — the
+# 3-instance topology is a demo of the operator's failover machinery, NOT a
+# multi-zone HA claim. Do not present it as production HA (ADR-028 §4, §6).
+#
+# The failover drill is a separate, gated task (S15-34); this manifest is the
+# precondition it runs against. The app/workflow connectivity and TLS
+# verification are S15-30, not this file.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: agentflow
+  namespace: agentflow-data
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: database
+    agentflow.io/profile: ha-test
+spec:
+  instances: 3
+
+  imageName: ghcr.io/cloudnative-pg/postgresql:18-standard-trixie@sha256:642f8994614f9cd395c59d29092d2c4b6e8d36694b27c76f16a3a5fecfb0343d
+
+  bootstrap:
+    initdb:
+      database: agentflow
+      owner: agentflow
+      encoding: UTF8
+      localeCType: C.UTF-8
+      localeCollate: C.UTF-8
+      dataChecksums: true
+
+  postgresql:
+    parameters:
+      timezone: UTC
+      max_connections: "100"
+      shared_buffers: "256MB"
+      work_mem: "8MB"
+      maintenance_work_mem: "128MB"
+      effective_cache_size: "1GB"
+      wal_buffers: "16MB"
+
+  probes:
+    startup:
+      type: pg_isready
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 30
+    readiness:
+      type: pg_isready
+      initialDelaySeconds: 5
+      periodSeconds: 10
+      failureThreshold: 3
+    liveness:
+      initialDelaySeconds: 30
+      periodSeconds: 10
+      failureThreshold: 3
+
+  resources:
+    requests:
+      cpu: "250m"
+      memory: "512Mi"
+    limits:
+      cpu: "1000m"
+      memory: "1Gi"
+
+  storage:
+    size: 10Gi

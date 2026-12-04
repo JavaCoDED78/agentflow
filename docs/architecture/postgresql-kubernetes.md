@@ -24,7 +24,7 @@ The runtime stacks are deliberately separate:
 |---|---|---|
 | **Compose** (`infra/compose/docker-compose.yml`) | The pinned local development stack — PostgreSQL 18 + pgvector (`pgvector/pgvector:0.8.6-pg18`), Redis, Garage, Keycloak | Compose (`core` / `full` profile) |
 | **Kubernetes** (`infra/helm/agentflow/`) | The stateless workloads (api / workflow-worker / ingestion-worker) + one controlled migration Job | the app Helm chart |
-| **Kubernetes — data** (`agentflow-data` namespace, planned `infra/postgresql/`) | The `Cluster` CR, PVC, Services, NetworkPolicy, secrets, backup `ObjectStore` | the CloudNativePG operator |
+| **Kubernetes — data** (`agentflow-data` namespace, `infra/postgresql/`) | The `Cluster` CR (S15-27), PVC (S15-28), Services, bootstrap/roles (S15-29), NetworkPolicy (S15-33), secrets, backup `ObjectStore` (S15-32) | the CloudNativePG operator |
 
 The app chart is **stateless** and renders no infrastructure services; the database is owned by
 the dedicated `agentflow-data` namespace, not the app chart. The app chart's migration Job is the
@@ -85,7 +85,11 @@ The pinned set (recorded once, re-verified at every upgrade):
    on the live cluster.
 2. **Version** — the compose/test pin is `pgvector/pgvector:0.8.6-pg18` (pgvector 0.8.6 /
    PostgreSQL 18). Record the `extversion` from the live cluster and compare it against the
-   compose pin; the Kubernetes profile must not silently drift.
+   compose pin; the Kubernetes profile must not silently drift. **Recorded (S15-27, 2026-12-04):**
+   the pinned `18-standard-trixie` image bakes pgvector **0.8.7** (`vector|0.8.7` via
+   `SELECT extname, extversion FROM pg_extension WHERE extname='vector'`) — a one-patch drift
+   from the compose/test pin (0.8.6), recorded and kept as-is; bumping the compose/test
+   pin to 0.8.7 is a separate, unassigned decision.
 3. **Fallback** — if the check fails, build the reproducible CNPG-compatible image from the
    [`postgres-extensions-containers`](https://github.com/cloudnative-pg/postgres-extensions-containers)
    reference (Debian trixie + APT `postgresql-18-pgvector`, same PostgreSQL major, pinned by
@@ -125,7 +129,7 @@ stateful resources — the two namespaces are separate GitOps releases.
 | Service | Target | Who connects |
 |---|---|---|
 | `agentflow-rw` | the primary | the app role and the migration Job |
-| `agentflow-ro` | the replicas | read-only off-load (ha-test only; absent in single-instance) |
+| `agentflow-ro` | the replicas | read-only off-load (ha-test only; in the single-instance profile the Service object exists but carries no endpoints) |
 | `agentflow-r` | any instance | optional — failover/read-only demonstrations |
 
 **TLS** — always on by default (the operator generates a self-signed CA; the server certificate

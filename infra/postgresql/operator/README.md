@@ -6,8 +6,8 @@ namespace** — from the official Helm chart, version-controlled together with t
 values in this directory.
 
 This is the **operator**, not the database: the PostgreSQL `Cluster` resource is a
-separate, later step (S15-27, in the `agentflow-data` namespace) and must never precede
-the operator being Ready. The app chart (`infra/helm/agentflow`) never renders database
+separate step in the `agentflow-data` namespace (landed with S15-27 — see
+`infra/postgresql/cluster/`) and never precedes the operator being Ready. The app chart (`infra/helm/agentflow`) never renders database
 resources.
 
 ## Pinned versions (stable, never `latest`)
@@ -96,8 +96,8 @@ not yet Ready — the webhook is fail-closed and would silently refuse the creat
 sequencing contract (ADR-028):
 
 ```text
-1. (this task) Operator  →  cnpg-system: CRDs + operator Deployment + webhooks (Ready)
-2. (S15-27) Cluster CR   →  agentflow-data: Cluster (instances × size) — Ready and bootstrap complete
+1. (S15-26) Operator    →  cnpg-system: CRDs + operator Deployment + webhooks (Ready)
+2. (S15-27) Cluster CR   →  agentflow-data: local single-instance profile — Ready and bootstrap complete (landed 2026-12-04; `ha-test` overlay validated, not live-deployed)
 3. (S15-31) Flyway Job   →  agentflow-local: migration Job — only after the Cluster is Ready
 4. API / Workers        →  agentflow-local: after the migration Job is Complete
 ```
@@ -111,7 +111,7 @@ stage 1 (operator) must complete before stage 2 (database Cluster) is allowed to
 | Stage | Namespace | Source | Gate |
 |---|---|---|---|
 | 1 — Operator | `cnpg-system` | this directory (`values.yaml`, pinned chart) | CRD + operator Deployment + webhooks Ready |
-| 2 — Database cluster | `agentflow-data` | S15-27 manifests (`Cluster` CR, `ha-test` overlay) | Stage 1 complete |
+| 2 — Database cluster | `agentflow-data` | S15-27 manifests (`infra/postgresql/cluster/` — `cluster-local.yaml`, `cluster-ha-test.yaml`, namespace) | Stage 1 complete |
 
 In a live Argo CD profile this is expressed as two separate Applications (or two sync waves
 with the operator wave strictly earlier than the cluster wave). An ordinary app rollback
@@ -180,11 +180,12 @@ validation), never part of this operator upgrade.
 
 ## Not in this directory
 
-- **The database itself** — the `Cluster` CR, the `agentflow-data` namespace, PVC, TLS and
-  bootstrap: S15-27/S15-28/S15-29. ADR-028 owns the database design; this directory owns the
-  operator.
+- **The database itself** — the `Cluster` CR and the `agentflow-data` namespace landed with
+  S15-27 (`infra/postgresql/cluster/`; local single-instance profile verified live); PVC
+  (S15-28), bootstrap roles/credentials (S15-29) and TLS/NetworkPolicy (S15-33) are still
+  pending. ADR-028 owns the database design; this directory owns the operator.
 - **Backup plugin** — the Barman Cloud Plugin (S15-32) in the `cnpg-system` namespace,
   requiring cert-manager; not installed by this chart (deliberately — the plugin is a separate
   prerequisite with its own verification gate).
-- **Argo CD manifests** — the two-stage ordering is a contract documented above; the static
-  manifests land with the cluster task (S15-27), never here.
+- **Argo CD manifests** — the two-stage ordering is a contract documented above; the database
+  manifests landed with the cluster task (S15-27), the Argo CD wiring remains a design contract.

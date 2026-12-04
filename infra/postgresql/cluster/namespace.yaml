@@ -1,0 +1,15 @@
+# AgentFlow database namespace (S15-27, ADR-028).
+#
+# Dedicated infrastructure namespace for the PostgreSQL Cluster — never the app
+# namespace, never the operator namespace (cnpg-system). The app chart renders
+# stateless workloads only; this namespace owns the database lifecycle.
+#
+# The namespace itself is created by Git (kubectl apply -f namespace.yaml), never
+# by hand. Ordinary app rollbacks must never touch this namespace.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentflow-data
+  labels:
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: database

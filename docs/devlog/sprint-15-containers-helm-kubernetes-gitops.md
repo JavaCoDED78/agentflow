@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-27 — PostgreSQL Cluster CR on PostgreSQL 18 with pgvector (P0)](#s15-27--postgresql-cluster-cr-on-postgresql-18-with-pgvector-p0)
 - [S15-26 — CloudNativePG operator installed in Kubernetes (P0)](#s15-26--cloudnativepg-operator-installed-in-kubernetes-p0)
 - [S15-25 — Garage NetworkPolicy + storage smoke test (P0)](#s15-25--garage-networkpolicy--storage-smoke-test-p0)
 - [S15-24 — Garage backup/restore: strategy, restore runbook, checksum-verified live drill (P0)](#s15-24--garage-backuprestore-strategy-restore-runbook-checksum-verified-live-drill-p0)
@@ -1410,6 +1411,48 @@ S15-22 gated the NetworkPolicy and the chart shape, but nothing in the cluster p
 - **The demo cluster's storage roles are api/workflow-worker/ingestion-worker only** — the mcp-lab role is intentionally absent (no storage path — ADR-019).
 - **No ADR.** No new module edge, no persistence/schema/contract change, no dependency — the only changed files are the new one-shot runner + one public-static extraction (same body) + the new script + docs.
 
+## S15-27 — PostgreSQL Cluster CR on PostgreSQL 18 with pgvector (P0)
+
+### What changed
+
+**infra/postgresql/cluster/namespace.yaml** (new) — the `agentflow-data` namespace, dedicated to the database (never the app namespace, never the operator namespace), with `app.kubernetes.io/part-of: agentflow` / `agentflow.io/component: database` labels. Applied via `kubectl apply -f`, never by hand.
+
+**infra/postgresql/cluster/cluster-local.yaml** (new) — the local/demo Cluster CR. Pinned PostgreSQL 18 image `ghcr.io/cloudnative-pg/postgresql:18-standard-trixie@sha256:642f8994614f9cd395c59d29092d2c4b6e8d36694b27c76f16a3a5fecfb0343d` (tag AND index digest, resolved 2026-12-04 via `docker buildx imagetools inspect`) — the CNPG `standard` image (baked pgvector + PGAudit + pg_failover_slots + all locales + LLVM JIT), never `minimal`. `instances: 1`, `UTF8` / `C.UTF-8` bootstrap, `dataChecksums: true` (PG18 default), parameters `timezone: UTC` / `max_connections: 100` / `shared_buffers: 256MB` / `work_mem: 8MB` / `maintenance_work_mem: 128MB` / `effective_cache_size: 1GB` / `wal_buffers: 16MB`, CNPG-supported `pg_isready` probes (startup `failureThreshold: 30`, readiness `failureThreshold: 3`, lenient liveness), a conscious starting envelope (250m/512Mi requests, 1000m/1Gi limits — S15-28 owns the final re-tune), `storage.size: 10Gi` starting envelope (S15-28 owns the PVC contract), `bootstrap.initdb` owner `agentflow`, and **no** monitoring / NetworkPolicy / backup / plugins (S15-28/32/33). The liveness probe keeps CNPG's default primary isolation check (the supported, fail-closed model). The manifest is explicitly marked non-HA.
+
+**infra/postgresql/cluster/cluster-ha-test.yaml** (new) — the opt-in 3-instance overlay (`instances: 3`) for replication/failover drills only; shares the same image, bootstrap, parameters and starting envelope; a **replacement** for the local profile, never applied alongside it. Explicitly not production HA — the local kind cluster is a single control plane (ADR-028 §4/§6).
+
+**infra/postgresql/cluster/README.md** (new) — the owner-facing contract: the topology table (local/demo vs ha-test, never mixed), pinned versions (image + digest, pgvector = baked standard image, operator 0.29.2/1.30.2), services (`agentflow-rw` / `agentflow-r` / `agentflow-ro` — the read-write service routes to the primary; in the single-instance profile `agentflow-ro` exists as an object but carries no endpoints, it only routes in `ha-test`), the full configuration table (bootstrap, parameters, probes, resources, storage, owner/lifecycle), the apply order (operator → Cluster → PVC/roles → Job → API/Workers), the verify section (live commands with real output), the single-instance non-HA marking, and the pgvector version note (see below).
+
+**Docs** — `docs/architecture/postgresql-kubernetes.md` (§0 table row updated from planned → landed; §3 gate records the baked pgvector version; §5 `agentflow-ro` wording aligned to the live state), `infra/postgresql/operator/README.md` (sequencing contract: stage 2 landed for the local profile), `infra/AGENTS.md` (the `postgresql/` entry now owns the operator **and** the cluster), this entry, `CHANGELOG.md`.
+
+### Why
+
+ADR-028 (S02-22) decided the database topology; S15-26 installed and gated the operator. This task makes the ADR executable: a declarative Cluster CR in a dedicated namespace, pinned to a verified PostgreSQL 18 image with baked pgvector, sized for the local demo, and verifiable live. The local profile stays deliberately modest (single instance, no PITR, no retention) and is never presented as production HA.
+
+### Verification (all run live in this session, kind v1.37.0 + operator 1.30.2)
+
+- **Cluster Ready** — after `kubectl apply`, `kubectl get cluster agentflow -n agentflow-data` → `agentflow  Ready, 1/1, primary agentflow-1 — Cluster in healthy state`; the initdb InitContainer spun up and the primary pod is Running 0 restarts.
+- **kubectl cnpg status** — `kubectl cnpg status agentflow -n agentflow-data` → `Status: Cluster in healthy state`, 1 ready instance, primary `agentflow-1`, pinned image digest recorded, `Continuous Backup not configured` (honest), `Streaming Replication status: Not configured` (single instance), `agentflow-1  Primary  OK  Burstable`.
+- **Services/endpoints** — `agentflow-rw` → endpoints `10.244.0.8:5432` (the primary), `agentflow-r` → same, `agentflow-ro` → **no endpoints** (single instance; routes only in ha-test). `kubectl get svc -n agentflow-data` — all ClusterIP, no Ingress/NodePort, no external type.
+- **PostgreSQL version** — `SELECT version()` (in-pod peer auth) → `PostgreSQL 18.7 (Debian 18.7-1.pgdg13+5)`.
+- **pgvector** — `CREATE EXTENSION IF NOT EXISTS vector` → `CREATE EXTENSION`; `SELECT extname, extversion FROM pg_extension WHERE extname='vector'` → `vector|0.8.7`.
+- **Read-write Service route with app credentials** — a temporary client pod (`envFrom: secretRef agentflow-app`, same pinned image, deleted after the check) ran `psql -h agentflow-rw -U $user -d $dbname -tAc 'SELECT version()'` → `PostgreSQL 18.7 …` (the RW service resolved to 10.96.129.73:5432, the cluster-internal primary; the app secret never left the pod's process space and was never printed).
+- **PVC** — `agentflow-1` Bound, 10Gi, RWO, `standard` StorageClass (the starting envelope — S15-28 owns the final size/accessMode/StorageClass/capacity).
+- **ha-test manifest** — server-side `kubectl apply --dry-run=server` → `cluster.postgresql.cnpg.io/agentflow created (server dry run)` — the 3-instance overlay passes the fail-closed webhook; it is NOT applied live (opt-in, never the default).
+- **No duplicates** — the local manifest was applied once; re-applying is idempotent (same resource, same pods). No volumes were wiped, no destructive commands run.
+- **Cleanup** — the temporary client pods (`pgcheck`, `pgcheck2`) and the temp manifest were deleted; the cluster carries only the operator and the local database — no stray state.
+
+### Honest limits (not done, deliberately)
+
+- **pgvector version drift** — the baked extension is **0.8.7**; the Compose/Testcontainers pin is `pgvector/pgvector:0.8.6-pg18` (0.8.6). The one-patch drift is recorded in `docs/architecture/postgresql-kubernetes.md` §3 and the README, kept as-is; bumping the compose/test pin to 0.8.7 is a separate, unassigned decision — not silently absorbed here.
+- **No PVC/StorageClass/capacity contract, no requests/limits measurement, no bootstrap roles/credentials, no TLS/NetworkPolicy — all pending** (S15-28/S15-29/S15-33). The `storage.size: 10Gi` and the 250m/512Mi/1000m/1Gi envelope are conscious starting envelopes, not the final values. The `agentflow-app` Secret is the operator-provisioned app credential (S15-29 owns the role contract; `postInitSQL` is deliberately empty here).
+- **No backup/WAL/PITR, no restore drill** — S15-32/S15-34. `kubectl cnpg status` reports `Continuous Backup not configured` and `Streaming Replication status: Not configured` — that is the honest local-profile state, not a hidden gap.
+- **No TLS hardening** — CNPG generates self-signed CA/server certs automatically (renewed by the operator); plain-HTTP is not a supported path. App-side TLS trust of the CA is S15-30.
+- **The `ha-test` topology is validated, not live-deployed** — `cluster-ha-test.yaml` passes server-side dry-run (webhook-accepted) but is never applied on the local cluster (it would triple the demo resources and is a separate opt-in path). The failover drill is S15-34.
+- **No ADR change** — ADR-028 already covers the target state and is unchanged; this task is the executable landing of its Stage 2.
+
+---
+
 ## S15-26 — CloudNativePG operator installed in Kubernetes (P0)
 
 ### What changed
@@ -1448,7 +1491,7 @@ ADR-028 (S02-22) decided the Kubernetes database target: CloudNativePG Operator 
 
 ### Honest limits (not done, deliberately)
 
-- **The database itself is not installed.** The `Cluster` CR, the `agentflow-data` namespace, PVC, bootstrap and TLS are the next tasks (S15-27/S15-28/S15-29); the two-stage sequencing contract is documented here, and the live webhook proof confirms the CRD-first gate actually works.
+- **Part of the database is not installed yet.** The `Cluster` CR and the `agentflow-data` namespace landed with S15-27 (local single-instance profile, verified live); PVC/size contract, bootstrap roles/credentials and TLS trust are still pending (S15-28/S15-29) and the TLS/NetworkPolicy gate is S15-33. The two-stage sequencing contract is documented here, and the live webhook proof confirms the CRD-first gate actually works.
 - **k3d is not verified.** The install was proven on kind v1.37.0 (the plan-named local target); k3d 1.29+ is the documented alternative and is not separately verified — the README notes this explicitly.
 - **No cert-manager is installed.** The operator uses the chart's self-managed webhook certificate (`cnpg-webhook-cert`, renewed by the operator itself); the Barman Cloud Plugin (S15-32) would need cert-manager — deliberately out of scope here.
 - **No ADR change.** ADR-028 already covers the target state and is unchanged; this task pins, gates and verifies it. No new module edge, no schema change, no dependency.
