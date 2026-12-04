@@ -95,7 +95,7 @@ docs/
 ├── storage/
 │   └── garage-s3.md                   ← Garage adapter developer guide: local run, configuration, the contract in practice, stream ownership, error/retry mapping, integration tests, troubleshooting (S07-06J) + the document-lifecycle section: upload → commit → index → download → delete → reconcile, diagnostics and the reproducible scenario (S10-02H)
 ├── deployment/                        README.md (S15-19) ← the deployment guide: Compose profiles, the one image, roles, budgets, probes, migration Job, rollout/rollback, local URLs; configuration.md (S15-19) ← the configuration reference: required keys, defaults, secret references, Helm values surface
-├── runbooks/                          ← operational runbooks: workflow-recovery.md (S07-17); local-auth.md (S04-14); dlq-redrive.md (S12-12); redis-outage.md (S12-21); deployment.md (S15-18)
+├── runbooks/                          ← operational runbooks: workflow-recovery.md (S07-17); local-auth.md (S04-14); dlq-redrive.md (S12-12); redis-outage.md (S12-21); deployment.md (S15-18); postgresql-operations.md / postgresql-upgrade.md (S15-35)
 ├── observability/                     README.md (S13-21) ← the observability handbook; standards.md (S13-01) ← telemetry conventions; metrics.md (S13-11) ← metric catalogue (machine-checked, S13-19); SLO assessment (S14-16, s14-16-slo-assessment.md); formal SLO definitions ⚠ planned (S16-14)
 ├── testing/                           README.md (S14-17) ← test strategy: levels, gates, fixtures, fake provider; failure-matrix.md (S14-01) ← outage scenarios for every critical dependency
 ├── performance/                       benchmarking.md (S14-17) ← k6 profile, environment, warm-up, duration, metrics, comparison method
@@ -153,6 +153,8 @@ documentation, `contracts/` holds machine-readable integration contracts.
 | Deployment guide (Compose profiles, the one image, roles, budgets, probes, migration Job, rollout/rollback, local URLs) | `docs/deployment/README.md` | S15-19 |
 | Configuration reference (required keys, defaults, secret references, Helm values surface) | `docs/deployment/configuration.md` | S15-19 |
 | Deployment/upgrade runbook (image update, migration ordering, rollback limitations, forward fixes) | `docs/runbooks/deployment.md` | S15-18 |
+| PostgreSQL operations runbook (status, primary/replica, connections, WAL/backup, events, capacity, scale change, maintenance window, restore drill, troubleshooting) | `docs/runbooks/postgresql-operations.md` | S15-35 |
+| PostgreSQL upgrade runbook (operator upgrade, minor update, major upgrade — pre-backup/extension gate/rehearsal/validation, rollback limits + forward fix) | `docs/runbooks/postgresql-upgrade.md` | S15-35 |
 | Audit action catalogue (audit contract) | `docs/security/audit-contract.md` | S12-07 |
 | HTTP API (`/api/v1`) | `contracts/openapi/` | `../contracts/openapi/README.md` |
 | Event envelope & payloads | `contracts/events/json-schema/` | `../contracts/events/README.md` |

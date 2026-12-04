@@ -128,7 +128,16 @@ cluster today. It is retained as a documented alternative if those conditions ar
   recorded there: (1) the provisioning script wrote the Key ID / Secret key with a trailing
   newline, which the AWS SDK embeds in the `Authorization` header (`Invalid header value ...`);
   (2) the endpoint URL must be the **fully-qualified** DNS name — a short service name does
-  not resolve across the `agentflow-data` → `agentflow-local` boundary. Caveats (honest):
+  not resolve across the `agentflow-data` → `agentflow-local` boundary; (3) the sidecar signs
+  S3 requests with the Garage region (`garage` — Garage pins `s3_region = "garage"`), and the
+  ObjectStore `s3Credentials.region` reference does not propagate `AWS_DEFAULT_REGION` to the
+  sidecar (upstream issue #9724) — the working fix is the `AWS_DEFAULT_REGION=garage` env entry
+  in `instanceSidecarConfiguration` in `objectstore.yaml`. The S15-35 re-verification (2026-12-04)
+  surfaced the missing region (every S3 request rejected with `Bad request … unexpected scope:
+  '…/us-east-1/s3/aws4_request'`); after the fix the pod was recreated, the sidecar injected
+  the region, and `Working WAL archiving: OK` + a completed on-demand backup + a populated
+  recovery window were observed (recorded in `infra/postgresql/backup/README.md`).
+  Caveats (honest):
   the demo works because kind's `kindnet` does not enforce NetworkPolicy at the packet
   level — live packet-level denial is not exercised here. The `agentflow-data` ingress
   rule landed in S15-33 (2026-12-04, `infra/postgresql/networkpolicy/`): it admits only the

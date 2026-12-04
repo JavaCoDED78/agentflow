@@ -38,7 +38,9 @@ The demo profile's targets — measured and recorded, not promised:
 kubectl cnpg status -n agentflow-data agentflow
 ```
 
-Healthy = the following (verified 2026-12-04):
+Healthy = the following (verified 2026-12-04 — both rounds):
+
+**Round 1 — S15-32, original cluster (not re-verifiable):**
 
 ```text
 ObjectStore / Server name:      agentflow-backups/agentflow
@@ -51,6 +53,19 @@ Last Archived WAL:              00000001000000000000001E   @   2026-12-04T14:22:
 Last Failed WAL:                000000010000000000000014   @   2026-12-04T13:52:00Z  (stale display lag — see below)
 ```
 
+**Round 2 — S15-35, live re-verification (2026-12-04 20:14-20:16Z, post-region-fix):**
+
+```text
+ObjectStore / Server name:      agentflow-backups/agentflow
+First Point of Recoverability:  2026-12-04 23:16:58 +03
+Last Successful Backup:         2026-12-04 23:16:58 +03
+Last Failed Backup:             -
+Working WAL archiving:          OK
+WALs waiting to be archived:    0
+Last Archived WAL:              000000010000000000000005.00000028.backup   @   2026-12-04T20:16:59Z
+Last Failed WAL:                000000010000000000000001   @   2026-12-04T20:14:49Z  (pre-fix window — stale stamp)
+```
+
 Red flags to investigate:
 
 | Signal | Meaning | What to check |
@@ -59,7 +74,7 @@ Red flags to investigate:
 | `WALs waiting to be archived: N>0` | archiving backlog | sidecar log for the last error; confirm the Garage bucket is reachable |
 | `No recovery window information found` | ObjectStore status not refreshed | usually a race between an `kubectl apply` of the ObjectStore and the plugin's status update — wait one retention cycle (~30 min) or re-apply the ObjectStore; check the sidecar log for "object has been modified" |
 | `Last Failed Backup` populated | backup failure | sidecar log; check the ObjectStore/Secret/endpoint |
-| `Last Failed WAL` stamp | stale display lag from the mismatch window — the WAL was archived successfully after the endpoint fix; do not treat it as an open failure | cross-check `cnpg status` + the sidecar log for the corresponding successful archive |
+| `Last Failed WAL` stamp | stale display lag from the mismatch windows (the endpoint fix, then the region fix — see the failure table) — the WAL was archived successfully after the fix; do not treat it as an open failure | cross-check `cnpg status` + the sidecar log for the corresponding successful archive |
 
 ## Failure diagnosis (by cause)
 
@@ -67,6 +82,7 @@ Red flags to investigate:
 |---|---|---|
 | `Invalid header value ... Credential=<keyID>\n/...` | **trailing newline in the Secret values** — `kubectl --from-file` preserves the file content; the AWS SDK embeds the newline in the `Authorization` header | delete the Secret, re-provision — **after** the provisioning script fix (`scripts/garage-provision-k8s.sh` writes values as-is, no trailing newline). Never reuse a Secret created with the buggy script |
 | `Could not connect to the endpoint URL ...` | **short service name** in `endpointURL` (the plugin runs in `agentflow-data`, Garage lives in `agentflow-local` — a short name only resolves in one namespace) | set `endpointURL` to the fully-qualified service DNS name; re-apply the ObjectStore; the sidecar caches the endpoint — let the instance reconcile |
+| `Bad request when accessing bucket 'agentflow-backups'` (`unexpected scope: '<date>/us-east-1/s3/aws4_request'` — Garage expects `garage`) | **no region configured for the sidecar** — Garage pins `s3_region = "garage"`, so S3 requests must be signed with region `garage`. The ObjectStore `s3Credentials.region` reference does **not** propagate `AWS_DEFAULT_REGION` to the sidecar (upstream issue #9724) | add `instanceSidecarConfiguration.env` with `AWS_DEFAULT_REGION: "garage"` (see `objectstore.yaml`); re-apply and **restart the instance pod** so the env is injected; verify `Working WAL archiving: OK`. The stale `Last Failed WAL` stamp belongs to the pre-fix window, not an open failure |
 | `No recovery window information found` / status not refreshed | a race between an `kubectl apply` of the ObjectStore and the plugin's status update (the object was modified → the plugin's status update is skipped) | re-apply the ObjectStore; wait one retention cycle (~30 min); confirm `First Point of Recoverability` / `Last Successful Backup` populate |
 | `No instances are present` / Ready=False | instance not up | `kubectl -n agentflow-data get cluster agentflow -o jsonpath='{.status.conditions}'`; instance logs |
 | `Restore error ... recovery target was not reached` | recovery target timestamp is in a window with **no transaction** after it — PostgreSQL stops at the first transaction after the target and fails if none exists | choose the target timestamp so that a real commit exists after it (see the drill, below) |
@@ -160,8 +176,10 @@ table and both rows were dropped from the live DB afterwards (22 tables,
 - **No Argo CD sync** — these are operator-applied manifests.
 - **The drill is manual** — it is not automated in CI. Its evidence lives
   in this runbook, not in a green test.
-- **`Last Failed WAL` stamp** — a stale display lag from the DNS/endpoint
-  mismatch window (WAL `000000010000000000000014`), not an open failure.
+- **`Last Failed WAL` stamp** — a stale display lag from the mismatch windows
+  (the endpoint fix, and now the region fix — see the failure table), not an open failure.
+  Round 2 (2026-12-04 20:14-20:16Z) shows the stamp `000000010000000000000001` from the
+  pre-fix window; the WAL archived successfully after the fix.
 - **The database-side NetworkPolicy landed in S15-33** (`infra/postgresql/networkpolicy/`) —
   the ingress contract admits only the chart's workload identities and the monitoring scraper.
   The remaining gap is on the **Garage side**: the Garage chart (S15-25) admits only
