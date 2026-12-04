@@ -1,4 +1,4 @@
-# AgentFlow PostgreSQL Cluster — LOCAL/DEMO profile (S15-27, ADR-028).
+# AgentFlow PostgreSQL Cluster — LOCAL/DEMO profile (S15-27/S15-28, ADR-028).
 #
 # Single-instance profile of the demo cluster — EXPLICITLY NON-HA. This is a
 # fast, verifiable local database with the same pinned stack as Compose, not a
@@ -11,8 +11,8 @@
 # same change as the ADR/README that pins the profile.
 #
 # Owner: the `agentflow-data` namespace (this file + the PVC it owns + the
-# generated Services). Bootstrap/roles are S15-29; PVC size/accessMode/
-# StorageClass/requests/limits are S15-28 — this manifest is the base contract.
+# generated Services). Storage/resources are this manifest's contract (S15-28);
+# bootstrap/roles are S15-29 — this manifest stays the base contract.
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -48,8 +48,8 @@ spec:
       localeCollate: C.UTF-8
       dataChecksums: true
 
-  # PostgreSQL parameters — reasonable local values sized against the starting
-  # resource envelope (S15-28 re-tunes requests/limits with measurement).
+  # PostgreSQL parameters — reasonable local values sized against the final
+  # S15-28 envelope (the memory budget is recorded in the README).
   # max_connections is the shared cap the API/Worker pools must respect
   # (S15-30); shared_buffers stays under the memory budget. No WAL archiving
   # until S15-32 — wal_level stays at the default `replica` and WAL-tuning
@@ -87,10 +87,13 @@ spec:
       periodSeconds: 10
       failureThreshold: 3
 
-  # Resources — the starting envelope for the local/demo profile (conscious,
-  # deliberately bounded; S15-28 re-tunes with measurement and records the
-  # memory budget against shared_buffers/JVM workloads). Modest by design:
-  # the local kind cluster is a demo, never a production topology.
+  # Resources — the local/demo envelope (S15-28). The memory budget is sized
+  # against the fixed base: shared_buffers 256MB + wal_buffers 16MB + ~100MB
+  # postgres overhead ≈ 272-380MB, so the 512Mi request leaves headroom for
+  # work_mem bursts; the 1Gi limit bounds page cache + work_mem without
+  # runaway (the JVM/app pods — S15-07, 250m/512Mi → 1000m/1Gi each — run in
+  # separate pods). A local machine with ~8-16GB accommodates database + app
+  # workloads comfortably. This is deliberately NOT sized for production.
   resources:
     requests:
       cpu: "250m"
@@ -99,15 +102,26 @@ spec:
       cpu: "1000m"
       memory: "1Gi"
 
-  # Storage — starting envelope only; the explicit per-instance PVC size,
-  # accessMode, StorageClass and capacity threshold are S15-28's contract.
-  # Size cannot be decreased after creation, so 10Gi is a conscious starting
-  # point, not the final number.
+  # Storage — the local/demo contract (S15-28): an explicit StorageClass
+  # (kind's default `standard` / rancher.io/local-path), an explicit access
+  # mode (ReadWriteOnce — a CNPG instance binds one writer) and an explicit
+  # size (10Gi — the conscious local/demo envelope; cannot be decreased
+  # after creation). local-path does NOT support in-place expansion
+  # (allowVolumeExpansion: false), so do not raise `size` expecting a resize —
+  # a size change attempts an in-place resize that the StorageClass rejects,
+  # and the failure surfaces visibly (never silently ignored). Growth means a
+  # consciously larger envelope at creation, not an in-place expand; a future
+  # expandable-StorageClass profile is the documented path. WAL is intentionally
+  # NOT separated (no measured justification — see the README).
   storage:
+    storageClass: standard
+    pvcTemplate:
+      accessModes:
+        - ReadWriteOnce
     size: 10Gi
 
   # Replication: single-instance — no replication slots, no read-only
   # off-load. The HA overlay (cluster-ha-test.yaml) owns the 3-instance path.
 
   # No monitoring, no networkPolicy, no backup plugin, no plugins — all are
-  # separate tasks (S15-28+, S15-32/33). The operator defaults are kept.
+  # separate tasks (S15-32/33). The operator defaults are kept.

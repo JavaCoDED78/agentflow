@@ -425,6 +425,30 @@ the runtime credential.
 - The single-node profile is a demo contract — no replication, no backup, no SLO, no HA.
   The `meta`/`data` envelopes (1Gi/5Gi) are starting envelopes, never guarantees.
 
+## Local demo-cluster PostgreSQL — `infra/postgresql/cluster` (S15-27/S15-28)
+
+The demo cluster's database is a CloudNativePG `Cluster` in the dedicated `agentflow-data`
+namespace — not a Helm chart and never rendered by the app chart: the operator
+(`infra/postgresql/operator/`, S15-26) manages instances and Services, the namespace is
+Git-owned (`kubectl apply`), and the app chart renders none of it. The contract owner is
+[`infra/postgresql/cluster/README.md`](../../infra/postgresql/cluster/README.md); the
+architecture view is [`postgresql-kubernetes.md`](../architecture/postgresql-kubernetes.md).
+
+| Setting | Value (local profile) | Source |
+|---|---|---|
+| Instance count | 1 (`ha-test` overlay: 3, opt-in) | the manifest |
+| Image | `ghcr.io/cloudnative-pg/postgresql:18-standard-trixie@sha256:642f8994614f9cd395c59d29092d2c4b6e8d36694b27c76f16a3a5fecfb0343d` | the manifest (S15-27) |
+| StorageClass | `standard` (kind default, `rancher.io/local-path`) — **explicit** | `spec.storage.storageClass` (S15-28) |
+| Access mode | `ReadWriteOnce` — **explicit** | `spec.storage.pvcTemplate.accessModes` (S15-28) |
+| PVC size | `10Gi` per instance — **explicit; cannot be decreased; not in-place expandable** (`allowVolumeExpansion: false`) | `spec.storage.size` (S15-28) |
+| Resources | requests `250m`/`512Mi`, limits `1000m`/`1Gi` | `spec.resources` (S15-28) |
+| Capacity guard | human-checked: warn **8 Gi** (80%), critical **9 Gi** (90%) — `du -sh /var/lib/postgresql/data` in-pod; no enforcement (verified: a 512 Mi PVC written 1 Gi) | the cluster README |
+| Reclaim | `Delete` (PV deleted with the PVC) — the PVC is **not** a backup; retention requires a Retain-reclaim StorageClass + S15-32 | the StorageClass + the README |
+
+No WAL separation (`spec.walStorage` unset — no measured justification). No PVC backup, no
+PITR in this profile. The PVC size is an accounting envelope, not an enforced quota — kind
+local-path does not enforce it at the filesystem level.
+
 ## Required vs optional — the summary
 
 | Surface | Required at boot | Required at migrate | Optional (with a safe default) |
@@ -448,3 +472,5 @@ the runtime credential.
 - `docs/security/secrets.md` — the secrets policy and the per-role secret gate
 - `docs/storage/garage-s3.md` — the Garage adapter guide (object storage credentials)
 - `docs/runbooks/deployment.md` — deploy/upgrade/rollback runbook (S15-18)
+- `infra/postgresql/cluster/README.md` — the PostgreSQL Cluster contract (S15-27/S15-28): explicit PVC/StorageClass/accessMode/size, capacity threshold, memory budget, reclaim/retention
+- `docs/architecture/postgresql-kubernetes.md` — the CNPG architecture view (operator, topology, versions, storage/resources §9)

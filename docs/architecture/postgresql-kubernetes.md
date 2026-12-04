@@ -24,7 +24,7 @@ The runtime stacks are deliberately separate:
 |---|---|---|
 | **Compose** (`infra/compose/docker-compose.yml`) | The pinned local development stack — PostgreSQL 18 + pgvector (`pgvector/pgvector:0.8.6-pg18`), Redis, Garage, Keycloak | Compose (`core` / `full` profile) |
 | **Kubernetes** (`infra/helm/agentflow/`) | The stateless workloads (api / workflow-worker / ingestion-worker) + one controlled migration Job | the app Helm chart |
-| **Kubernetes — data** (`agentflow-data` namespace, `infra/postgresql/`) | The `Cluster` CR (S15-27), PVC (S15-28), Services, bootstrap/roles (S15-29), NetworkPolicy (S15-33), secrets, backup `ObjectStore` (S15-32) | the CloudNativePG operator |
+| **Kubernetes — data** (`agentflow-data` namespace, `infra/postgresql/`) | The `Cluster` CR (S15-27), the PVC contract (S15-28, §9 below), Services, bootstrap/roles (S15-29), NetworkPolicy (S15-33), secrets, backup `ObjectStore` (S15-32) | the CloudNativePG operator |
 
 The app chart is **stateless** and renders no infrastructure services; the database is owned by
 the dedicated `agentflow-data` namespace, not the app chart. The app chart's migration Job is the
@@ -195,6 +195,12 @@ Restore drills run against the `ha-test` overlay, never against the live cluster
 - **No PITR, no backup, no retention in the default local profile** — the local single-instance
   profile has no recovery guarantee until the backup-target gate (Garage compatibility test) is
   green. A restore drill is a separate, gated task.
+- **The PVC size is an accounting envelope, not a quota** — the kind local-path volume is a
+  plain node-local directory and the kernel does not enforce the 10Gi at the filesystem
+  level (the container sees the node root filesystem; a bounded write beyond a declared
+  size succeeds — verified live with a 512 Mi PVC written 1 Gi). Capacity is a human-checked
+  threshold (warning 8 Gi / critical 9 Gi), never an enforced quota; in-place expansion is
+  not supported on this profile — see §9.
 - **The kind cluster is a single control plane** with kindnet-enforced policies; plain HTTP at
   the ingress layer; never a production topology.
 - **ha-test is a demonstration**, not a production HA claim: it demonstrates replication and
@@ -226,17 +232,59 @@ Two surfaces carry PostgreSQL server metrics, and they are deliberately kept sep
 
 ---
 
-## 9. Trace to plan and follow-ups
+## 9. Storage and resources (S15-28)
+
+The storage contract for the `Cluster` is explicit and Git-owned in
+`infra/postgresql/cluster/cluster-local.yaml` and `cluster-ha-test.yaml` — never implicit
+and never widened silently. The values below are the single source of truth; the
+owner-facing contract and live evidence live in the cluster README
+(`infra/postgresql/cluster/README.md`).
+
+- **StorageClass** — `standard` (kind's default `rancher.io/local-path`), set explicitly
+  (`storage.storageClass: standard`), not relying on the implicit default. `Delete`
+  reclaim, `WaitForFirstConsumer`, **`allowVolumeExpansion: false`** — the PVC size is
+  fixed at creation; in-place expansion is not supported on this profile (a size change
+  attempts a resize local-path rejects, visibly).
+- **Access mode** — `ReadWriteOnce` (explicit `pvcTemplate.accessModes`) — single-writer,
+  never multi-node RWX.
+- **Size** — `10Gi` per instance, explicit. Cannot be decreased after creation.
+- **Resources** — requests `250m` CPU / `512Mi` memory; limits `1000m` / `1Gi`. The
+  memory budget is sized against the fixed base (shared_buffers `256MB` + wal_buffers
+  `16MB` + ~100MB postgres overhead ≈ `272-380MB`) with the JVM/app pods (S15-07) in
+  separate pods — not sized for production.
+- **Capacity threshold** — human-checked on this profile (no Prometheus-operated
+  capacity alert yet): **warning at 8 Gi** (80% of 10 Gi), **critical at 9 Gi** (90%).
+  Checked via `du -sh /var/lib/postgresql/data` (in-pod) + `pg_database_size`. The kind
+  local-path volume is NOT an enforced quota — the `10Gi` is an accounting envelope,
+  never a hard quota; a bounded write beyond a declared size succeeds (verified live:
+  a 512 Mi PVC written 1 Gi); real enforcement requires an external, quota-capable
+  StorageClass.
+- **No WAL separation** — `spec.walStorage` is unset; WAL stays inside the single data
+  volume. Separation is only with a measured justification + support from the chosen
+  storage profile — never assumed here.
+- **Reclaim/retention** — the `standard` StorageClass carries `Delete` reclaim; the PVC
+  is **not** a backup; Helm/Argo never render the database namespace/PVC/Cluster (the
+  app chart is stateless; the operator release is the only Helm release in the cluster).
+  Deleting the PVC/Cluster/namespace destroys the database — documented, never automated.
+  A production-like profile that needs retention must use a `Retain`-reclaim StorageClass
+  and the S15-32 backup.
+
+## 10. Trace to plan and follow-ups
 
 - **Plan:** `S02-22` (this decision), `S13-23` (PostgreSQL server metrics — the split in §8),
   `S15-xx` (deployment tasks: operator install, cluster deploy, migration Job, restore drill).
-- **Follow-ups (not done by `S02-22`):**
-  - S15-xx deployment: install the operator, deploy the Cluster (default + `ha-test` overlays),
-    verify extension presence/version, enable the migration Job, wire the app's postgres
-    dependency and the app's `dependencies.postgres.namespace`.
+- **Landed:** the operator install (`S15-26`), the Cluster CR for the local profile
+  (`S15-27`) and the PVC/StorageClass/resources contract (`S15-28`, §9) — all in the local
+  kind cluster, verified live.
+- **Follow-ups (not done by `S02-22`, not landed yet):**
+  - Migration Job wiring and the app's postgres dependency (`dependencies.postgres.namespace`)
+    — `S15-31`/`S15-30`.
+  - Bootstrap roles/credentials for the Cluster — `S15-29`.
   - A restore drill (`recovery` bootstrap into a separate Cluster) — same class as the
     `S15-24`/`S15-25` Garage backup/restore tasks, executed against the `ha-test` overlay.
+    `S15-34` owns it.
   - The Garage S3 compatibility test and the backup-target decision (plugin + Garage) — a
-    separate task, required before the backup path is enabled.
+    separate task, required before the backup path is enabled. `S15-32`.
   - A deployment/configuration reference entry for the operator/plugin/image versions in
-    `docs/deployment/`.
+    `docs/deployment/` — the `S15-28` storage/resource values land in
+    `docs/deployment/configuration.md`; the plugin values stay pending with `S15-32`.

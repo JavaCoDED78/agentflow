@@ -1,4 +1,4 @@
-# AgentFlow PostgreSQL Cluster — HA-TEST profile (S15-27, ADR-028).
+# AgentFlow PostgreSQL Cluster — HA-TEST profile (S15-27/S15-28, ADR-028).
 #
 # Opt-in three-instance topology (one primary + two hot-standby replicas) for
 # replication/failover drills only. This is NOT the local/default profile: it
@@ -62,6 +62,11 @@ spec:
       periodSeconds: 10
       failureThreshold: 3
 
+  # Resources — the same envelope as the local profile (S15-28): the memory
+  # budget is sized against the fixed base (shared_buffers 256MB + wal_buffers
+  # 16MB + ~100MB postgres overhead), the 512Mi request leaves headroom and the
+  # 1Gi limit bounds page cache — not sized for production, and NOT the local
+  # default (this overlay triples pods: 3 instances).
   resources:
     requests:
       cpu: "250m"
@@ -70,5 +75,15 @@ spec:
       cpu: "1000m"
       memory: "1Gi"
 
+  # Storage — the same S15-28 contract as the local profile: explicit
+  # StorageClass (kind's `standard` / rancher.io/local-path), explicit access
+  # mode (ReadWriteOnce), explicit 10Gi size. local-path does NOT support
+  # in-place expansion (allowVolumeExpansion: false); size is fixed at
+  # creation and growth is a consciously larger envelope, not an in-place
+  # expand. WAL is intentionally NOT separated (no measured justification).
   storage:
+    storageClass: standard
+    pvcTemplate:
+      accessModes:
+        - ReadWriteOnce
     size: 10Gi

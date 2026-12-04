@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-28 — PostgreSQL PVC, StorageClass and resources (P0)](#s15-28--postgresql-pvc-storageclass-and-resources-p0)
 - [S15-27 — PostgreSQL Cluster CR on PostgreSQL 18 with pgvector (P0)](#s15-27--postgresql-cluster-cr-on-postgresql-18-with-pgvector-p0)
 - [S15-26 — CloudNativePG operator installed in Kubernetes (P0)](#s15-26--cloudnativepg-operator-installed-in-kubernetes-p0)
 - [S15-25 — Garage NetworkPolicy + storage smoke test (P0)](#s15-25--garage-networkpolicy--storage-smoke-test-p0)
@@ -1411,13 +1412,57 @@ S15-22 gated the NetworkPolicy and the chart shape, but nothing in the cluster p
 - **The demo cluster's storage roles are api/workflow-worker/ingestion-worker only** — the mcp-lab role is intentionally absent (no storage path — ADR-019).
 - **No ADR.** No new module edge, no persistence/schema/contract change, no dependency — the only changed files are the new one-shot runner + one public-static extraction (same body) + the new script + docs.
 
+## S15-28 — PostgreSQL PVC, StorageClass and resources (P0)
+
+### What changed
+
+**infra/postgresql/cluster/cluster-local.yaml** (modified) — the storage contract is now an explicit, Git-owned decision instead of a starting envelope:
+
+- `spec.storage.storageClass: standard` — the explicit StorageClass (kind's default, `rancher.io/local-path`), no longer implicit. Checked exactly once per cluster lifetime (256MB shared_buffers + 16MB wal_buffers + ~100MB overhead, not sized for production).
+- `spec.storage.pvcTemplate.accessModes: [ReadWriteOnce]` — the explicit access mode (a CNPG instance binds one writer).
+- `spec.storage.size: 10Gi` — explicit; cannot be decreased after creation; `allowVolumeExpansion` is intentionally left absent (local-path rejects in-place resize, so a size change surfaces visibly as an operator error rather than a silent no-op — growth is a consciously larger envelope at creation, never an in-place expand).
+- `spec.resources` — the conscious starting envelope (250m/512Mi requests, 1000m/1Gi limits) is now documented as the final contract for the local/demo profile, sized against the fixed base (shared_buffers 256MB + wal_buffers 16MB + ~100MB postgres overhead ≈ 272-380MB) with headroom for work_mem bursts; the JVM/app pods (S15-07, 250m/512Mi → 1000m/1Gi each) run in separate pods, so this envelope is not shared with them.
+
+**infra/postgresql/cluster/cluster-ha-test.yaml** (modified) — the same contract applied to the opt-in 3-instance overlay (identical storage/resources/accessMode/size; triples the pods, never the local default).
+
+**infra/postgresql/cluster/README.md** (modified) — new **Storage and resources (S15-28)** section: the full contract (explicit StorageClass/accessMode/size/resources), the memory-budget rationale, WAL deliberately NOT separated (no measured justification — `spec.walStorage` unset), the human-checked capacity threshold (warning **8 Gi** / 9 Gi critical of 10 Gi), the reclaim/retention note (`Delete`, not a backup, never rendered by Helm, retention needs a Retain-reclaim profile + S15-32), and live verification evidence. The `Not in this directory` and apply-order sections were updated; the StorageClass/PVC/resources entries are no longer pending.
+
+**Docs** — `docs/architecture/postgresql-kubernetes.md` (§9 new: the storage/resources contract + §0/§7 row aligned; §10 follow-ups: landed/pending split), `infra/AGENTS.md` (the `postgresql/` entry: PVC/StorageClass/resources landed, S15-29/33 pending), `docs/deployment/configuration.md` (new demo-cluster storage contract table + references), this entry, `CHANGELOG.md`.
+
+### Why
+
+ADR-028 decided the database topology; S15-27 landed the Cluster CR with starting envelopes. This task turns those starting envelopes into a fixed, reviewed contract — explicit StorageClass, access mode, size and resources — so the storage decision is recorded and the PVC is no longer an afterthought of the CR.
+
+### Verification (all run live on 2026-12-04, kind v1.37.0, operator 1.30.2, local profile)
+
+- **Server-side dry-run** — `kubectl apply --dry-run=server` → both manifests `configured (server dry run)`, exit 0 (fail-closed webhook accepted both).
+- **PVC bound** — `kubectl get pvc -n agentflow-data` → `agentflow-1  Bound  10Gi  RWO  standard` (PV `pvc-3a4f891b-e1d6-4961-acfb-5660d9c418b1`, unchanged across S15-28).
+- **Healthy cluster, same PV** — `kubectl get cluster agentflow -n agentflow-data` → `agentflow  Ready, 1/1, primary agentflow-1 — Cluster in healthy state`; `kubectl get pods` → `agentflow-1  1/1  Running  0 restarts`.
+- **Pod restart + data persistence** — wrote a probe row (`_s15_28_probe` table, `(1, 's15-28-restart-probe')`), deleted the pod, waited for readiness (~14 s to healthy), verified the row survived the restart, then dropped the probe table (verified gone afterwards).
+- **Bounded fill probe** — `dd` 1 Gi scratch file into the data dir → `du -sh` reports **1.2G** (112M base + 1Gi) → file removed → **112M** again. Usage is observable and bounded.
+- **Disk-fill + reclaim probe (throwaway namespace, never the database)** — a 512Mi PVC in a disposable namespace was created and written 1 Gi with a busybox pod (1.0G observed, exit 0) — the write **succeeds**, proving local-path enforces no quota (the 512Mi is accounting, not a bound); deleting the namespace deleted the PVC and the underlying PV (`Delete` reclaim), leaving the database 10Gi PVC/pod/Cluster untouched (same PV, 1/1, 0 restarts). This doubles as the reclaim/retention test: the `Delete` policy is verified, and ordinary operations never touch the database volume.
+- **Database size / data-dir size** — `pg_database_size('agentflow')` → `8110 kB`; `du -sh /var/lib/postgresql/data` → `128M` (current post-cleanup state).
+- **Helm no-touch** — `helm upgrade --install cnpg --version 0.29.2 ...` → `Release "cnpg" has been upgraded`; cluster untouched (same PVC/PV, 0 restarts); the operator release renders neither the database namespace nor the PVC/Cluster.
+- **No duplicates / no destructive commands** — the local manifest was applied once and re-applied once (idempotent, 0 restarts); no volumes were wiped; both probe artifacts (probe table + fill file) are deleted.
+
+### Honest limits (not done, deliberately)
+
+- **The 10 Gi envelope is an accounting contract, never a proven quota.** kind `local-path` is a plain node-local directory with no filesystem-level size enforcement: the kind node shares the host's root filesystem (`df` → `overlay 1007G`), so an ENOSPC drill at 10 Gi cannot occur on this profile — the full-size drill was never meaningful, and the honest evidence is the bounded probes: the 1 Gi data-dir fill (112M → 1.2G → 112M) and the throwaway 512Mi PVC written 1 Gi — the write **succeeds** (no enforcement — documented, not attempted further). The capacity threshold is **human-checked** (warning 8 Gi / critical 9 Gi), never a Prometheus-operated alert. A production-like profile needs a quota-capable StorageClass — recorded as a follow-up (S15-30/S15-32, ADR-028 §6).
+- **No in-place expansion** — `allowVolumeExpansion` is intentionally absent; size is fixed at creation. A bigger envelope means a consciously larger `size` at creation, not an attempt at a resize.
+- **No WAL separation** — `spec.walStorage` is unset; WAL stays inside the single data volume. Separation is only with a measured justification + support from the chosen storage profile (S15-32/backup).
+- **The `ha-test` overlay is validated, not live-deployed** — it passes server-side dry-run and shares the same contract; it is never applied on the local cluster (opt-in). The failover drill is S15-34.
+- **Capacity alerting and retention are out of scope** — the human-checked threshold is honest; a Prometheus-operated threshold and a Retain-reclaim StorageClass + backup (S15-32) remain pending, as before.
+- **No ADR change** — ADR-028 already pins the target state; this task executes its Storage/Resources contract, it does not change the decision.
+
+---
+
 ## S15-27 — PostgreSQL Cluster CR on PostgreSQL 18 with pgvector (P0)
 
 ### What changed
 
 **infra/postgresql/cluster/namespace.yaml** (new) — the `agentflow-data` namespace, dedicated to the database (never the app namespace, never the operator namespace), with `app.kubernetes.io/part-of: agentflow` / `agentflow.io/component: database` labels. Applied via `kubectl apply -f`, never by hand.
 
-**infra/postgresql/cluster/cluster-local.yaml** (new) — the local/demo Cluster CR. Pinned PostgreSQL 18 image `ghcr.io/cloudnative-pg/postgresql:18-standard-trixie@sha256:642f8994614f9cd395c59d29092d2c4b6e8d36694b27c76f16a3a5fecfb0343d` (tag AND index digest, resolved 2026-12-04 via `docker buildx imagetools inspect`) — the CNPG `standard` image (baked pgvector + PGAudit + pg_failover_slots + all locales + LLVM JIT), never `minimal`. `instances: 1`, `UTF8` / `C.UTF-8` bootstrap, `dataChecksums: true` (PG18 default), parameters `timezone: UTC` / `max_connections: 100` / `shared_buffers: 256MB` / `work_mem: 8MB` / `maintenance_work_mem: 128MB` / `effective_cache_size: 1GB` / `wal_buffers: 16MB`, CNPG-supported `pg_isready` probes (startup `failureThreshold: 30`, readiness `failureThreshold: 3`, lenient liveness), a conscious starting envelope (250m/512Mi requests, 1000m/1Gi limits — S15-28 owns the final re-tune), `storage.size: 10Gi` starting envelope (S15-28 owns the PVC contract), `bootstrap.initdb` owner `agentflow`, and **no** monitoring / NetworkPolicy / backup / plugins (S15-28/32/33). The liveness probe keeps CNPG's default primary isolation check (the supported, fail-closed model). The manifest is explicitly marked non-HA.
+**infra/postgresql/cluster/cluster-local.yaml** (new) — the local/demo Cluster CR. Pinned PostgreSQL 18 image `ghcr.io/cloudnative-pg/postgresql:18-standard-trixie@sha256:642f8994614f9cd395c59d29092d2c4b6e8d36694b27c76f16a3a5fecfb0343d` (tag AND index digest, resolved 2026-12-04 via `docker buildx imagetools inspect`) — the CNPG `standard` image (baked pgvector + PGAudit + pg_failover_slots + all locales + LLVM JIT), never `minimal`. `instances: 1`, `UTF8` / `C.UTF-8` bootstrap, `dataChecksums: true` (PG18 default), parameters `timezone: UTC` / `max_connections: 100` / `shared_buffers: 256MB` / `work_mem: 8MB` / `maintenance_work_mem: 128MB` / `effective_cache_size: 1GB` / `wal_buffers: 16MB`, CNPG-supported `pg_isready` probes (startup `failureThreshold: 30`, readiness `failureThreshold: 3`, lenient liveness), a starting envelope (250m/512Mi requests, 1000m/1Gi limits — finalized by S15-28), `storage.size: 10Gi` starting envelope (finalized by S15-28), `bootstrap.initdb` owner `agentflow`, and **no** monitoring / NetworkPolicy / backup / plugins (S15-28/32/33). The liveness probe keeps CNPG's default primary isolation check (the supported, fail-closed model). The manifest is explicitly marked non-HA.
 
 **infra/postgresql/cluster/cluster-ha-test.yaml** (new) — the opt-in 3-instance overlay (`instances: 3`) for replication/failover drills only; shares the same image, bootstrap, parameters and starting envelope; a **replacement** for the local profile, never applied alongside it. Explicitly not production HA — the local kind cluster is a single control plane (ADR-028 §4/§6).
 
@@ -1445,7 +1490,7 @@ ADR-028 (S02-22) decided the database topology; S15-26 installed and gated the o
 ### Honest limits (not done, deliberately)
 
 - **pgvector version drift** — the baked extension is **0.8.7**; the Compose/Testcontainers pin is `pgvector/pgvector:0.8.6-pg18` (0.8.6). The one-patch drift is recorded in `docs/architecture/postgresql-kubernetes.md` §3 and the README, kept as-is; bumping the compose/test pin to 0.8.7 is a separate, unassigned decision — not silently absorbed here.
-- **No PVC/StorageClass/capacity contract, no requests/limits measurement, no bootstrap roles/credentials, no TLS/NetworkPolicy — all pending** (S15-28/S15-29/S15-33). The `storage.size: 10Gi` and the 250m/512Mi/1000m/1Gi envelope are conscious starting envelopes, not the final values. The `agentflow-app` Secret is the operator-provisioned app credential (S15-29 owns the role contract; `postInitSQL` is deliberately empty here).
+- **No bootstrap roles/credentials, no TLS/NetworkPolicy — pending** (S15-29/S15-33). The PVC/StorageClass/accessMode/size and the 250m/512Mi/1000m/1Gi envelope are now final (S15-28, landed and verified). The `agentflow-app` Secret is the operator-provisioned app credential (S15-29 owns the role contract; `postInitSQL` is deliberately empty here).
 - **No backup/WAL/PITR, no restore drill** — S15-32/S15-34. `kubectl cnpg status` reports `Continuous Backup not configured` and `Streaming Replication status: Not configured` — that is the honest local-profile state, not a hidden gap.
 - **No TLS hardening** — CNPG generates self-signed CA/server certs automatically (renewed by the operator); plain-HTTP is not a supported path. App-side TLS trust of the CA is S15-30.
 - **The `ha-test` topology is validated, not live-deployed** — `cluster-ha-test.yaml` passes server-side dry-run (webhook-accepted) but is never applied on the local cluster (it would triple the demo resources and is a separate opt-in path). The failover drill is S15-34.
