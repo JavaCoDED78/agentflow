@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-34 — Verify PostgreSQL restart, failover and restore recovery** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-34--verify-postgresql-restart-failover-and-restore-recovery-p0)
 - **S15-33 — Secure PostgreSQL network access and TLS** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-33--secure-postgresql-network-access-and-tls-p0)
 - **S15-32 — PostgreSQL backup, WAL archiving and PITR** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-32--postgresql-backup-wal-archiving-and-pitr-p0)
 - **S15-31 — Wire the Flyway migration Job to the CloudNativePG lifecycle** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-31--wire-the-flyway-migration-job-to-the-cloudnativepg-lifecycle-p0)

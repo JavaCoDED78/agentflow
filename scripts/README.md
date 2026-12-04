@@ -703,3 +703,96 @@ are scoped to the Garage StatefulSet + one busybox ephemeral pod; the app pods a
 never deleted, never restarted, never scaled. The demo cluster's storage roles are
 api / workflow-worker / ingestion-worker only (the mcp-lab role is intentionally
 absent — no storage path, ADR-019).
+
+## `recovery-restart.sh` — single-instance Pod restart recovery (S15-34)
+
+**What it is.** Recovery drill 1 (S15-34, P0): verifies that the live single-instance
+`agentflow` Cluster survives a primary Pod restart, with the committed data preserved on
+the same PVC, and reconnects through the stable RW service with the least-privilege app
+credential.
+
+**What it does.**
+- Pre-flight: the Cluster is `in healthy state`; the primary Pod is `agentflow-1`; Flyway
+  history has the expected rows (32 — read via peer auth on the primary).
+- Seeds a scratch `s15_34_recovery_control` table (1 row) via peer auth on the primary.
+- Deletes the primary Pod and measures the recovery time (T0 → healthy + Pod Ready).
+- Verifies: the scratch row survived on the same PVC, Flyway history is unchanged.
+- Reconnects through the RW service (`agentflow-rw`) with the `agentflow-app-credentials`
+  credential (TLS `verify-full`, `agentflow_app` role) via a temp pod — `SELECT count(*)
+  FROM flyway_schema_history WHERE success=true` must match the pre-restart value.
+- Cleans up: the scratch table is dropped (the live database returns to its pre-drill
+  state), the reconnect probe is deleted.
+
+**Exit 0 — PASS** (`RECOVERY DRILL 1 (single-instance pod restart): PASS`). Any other
+exit is a FAIL with a named step (pre-flight, seed, restart, verify, reconnect) and a
+non-zero exit. The script refuses to run against a multi-instance Cluster.
+
+**Honest limits.** RTO/RPO are measured once on a warm kind cluster — a target, not a
+production guarantee. The app is not deployed on this cluster; the reconnect check uses a
+stand-in client pod carrying the app role's credential (the same path the app would take).
+Not a claim of multi-node HA — the live profile is a single instance.
+
+## `recovery-failover.sh` — controlled HA failover (S15-34)
+
+**What it is.** Recovery drill 2 (S15-34, P0): verifies the promotion/failover contract of
+CloudNativePG with a **scratch 3-instance Cluster** — never the live single-instance
+profile. The scratch Cluster is created and deleted by the script; nothing is left behind.
+
+**What it does.**
+- Creates a scratch `agentflow-ha-drill` Cluster (3 instances, `bootstrap.initdb`, 10 Gi
+  `standard` PVC) and waits for `Cluster in healthy state`.
+- Seeds a scratch `s15_34_ha_control` table through the RW service (a temp pod, TLS
+  `verify-full`) — the row is committed via the stable RW endpoint, not in-pod.
+- Verifies both replicas carry the row (async replication, bounded poll) and are in
+  recovery mode.
+- Deletes the primary Pod, waits for a new primary (RTO = T0 → healthy + new primary),
+  and verifies the RW service endpoints now include the new primary.
+- **Fencing** — waits for the old primary to reappear as a replica, then attempts an
+  `INSERT` on it; the insert must be rejected (`cannot execute INSERT in a read-only
+  transaction`) — the no-split-brain check.
+- Verifies the new primary carries the committed row.
+- **Negative path** — deletes all instances, verifies the RW service goes empty while zero
+  instances are healthy (fail-closed), then waits for the Cluster to recover — then
+  verifies the row is still intact.
+- Cleans up: the probe pod, the scratch Cluster, and verifies no leftover PVC/Secret/
+  Pod/Cluster remains.
+
+**Exit 0 — PASS.** Any other exit is a FAIL with a named step (Cluster creation, healthy
+wait, seed, replication, failover, fencing, negative path, recovery) and a non-zero exit.
+The script refuses a multi-instance live profile.
+
+**Honest limits.** RTO/RPO are measured once on a warm kind cluster — a target, not a
+production guarantee. kind does not simulate correlated failures or real network
+partitions; the fencing check runs only when the old primary re-appears as a replica.
+
+## `recovery-restore.sh` — PVC loss → backup/PITR restore (S15-34)
+
+**What it is.** Recovery drill 3 (S15-34, P0): verifies the recovery path after a PVC loss —
+never a volume-snapshot assumption. A scratch `agentflow-restored` Cluster is rebuilt
+**from the verified object-store backup** (the `agentflow-backups` bucket, the same backup
+path as S15-32) and compared against the source live Cluster.
+
+**What it does.**
+- Pre-flight: the source `agentflow` Cluster is healthy; its `status.systemID` is recorded.
+- Creates the scratch recovery Cluster from the source backup (`bootstrap.recovery.source`
+  → `barmanObjectName: agentflow-backups`, `externalClusters` → the Barman Cloud Plugin,
+  `serverName: agentflow`) and waits for healthy.
+- Verifies — **compared**, not just present: System ID match, schema identical (table set),
+  Flyway history identical (row count).
+- Reconnects through the RW service (`agentflow-restored-rw`) with the
+  `agentflow-app-credentials` credential (`agentflow_app` role, TLS `verify-full`) via a
+  temp pod — `SELECT count(*) FROM flyway_schema_history WHERE success=true` must match.
+- Cleans up: the scratch Cluster and probe are deleted; the script verifies no leftover
+  Cluster, Pod, PVC or Secret remains.
+
+**Exit 0 — PASS.** Any other exit is a FAIL with a named step (pre-flight, recovery
+creation, healthy wait, identity verification, RW reconnect) and a non-zero exit. The
+restore does **not** create a fresh backup (the demo backup path supports exactly one
+server name per bucket — a second server cannot write WAL to the shared ObjectStore) and
+**never** a snapshot — the recovery is through the verified backup/PITR path.
+
+**Honest limits.** RTO/RPO are measured once on a warm kind cluster — a target, not a
+production guarantee. The drill does not delete the live Cluster's PVC; it verifies the
+recovery path (a fresh Cluster rebuilt from the backup lands on identical committed data
+and is reachable through the RW service with the app credential), not the PVC-loss
+mechanical restart itself.
