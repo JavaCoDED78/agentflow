@@ -36,7 +36,9 @@ set -uo pipefail
 # The pin this gate asserts. Bump deliberately in the same change as the chart bump.
 PINNED_CHART_VERSION="0.29.2"
 PINNED_APP_VERSION="1.30.2"
-PINNED_REPO="cloudnative-pg/charts"
+# Official upstream helm repo (project pages for the "charts" repo in the
+# "cloudnative-pg" org) — helm repo add cnpg https://cloudnative-pg.github.io/charts
+PINNED_REPO_HOST="cloudnative-pg"
 PINNED_NAME="cloudnative-pg"
 # The local kind cluster runs Kubernetes 1.37.0 (infra/kind/kind-config.yaml) —
 # the chart requires >= 1.29. Pin the render to the local cluster's version.
@@ -83,7 +85,7 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 log "-- Gate 1/4: helm repo update + pull the pinned chart"
 helm repo list 2>/dev/null | grep -qE '^cnpg\s' \
-  || helm repo add cnpg "https://${PINNED_REPO}.github.io/charts" \
+  || helm repo add cnpg "https://${PINNED_REPO_HOST}.github.io/charts" \
   || die "helm repo add cnpg failed — inspect the network/repository and retry"
 helm repo update cnpg >/dev/null 2>&1 \
   || die "helm repo update cnpg failed — inspect the network/repository and retry"
