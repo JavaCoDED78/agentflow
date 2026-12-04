@@ -554,7 +554,7 @@ services:
       - --storage.tsdb.retention.time=7d
       - --storage.tsdb.retention.size=2GB
     ports:
-      - "9090:9090"   # Prometheus UI / HTTP API (debug; the Grafana datasource in S13-06)
+      - "${PROMETHEUS_PORT:-9090}:9090"   # Prometheus UI / HTTP API (debug; the Grafana datasource in S13-06). The default is 9090; on hosts where Windows reserves that range (e.g. the 9060-9159 blocked-port ranges), override PROMETHEUS_PORT through a local .env.
     # The app runs on the host (`bootRun`), so the agentflow-api scrape target
     # resolves the host from inside the container; host-gateway keeps this
     # working on Linux engines too (a no-op alias on Docker Desktop).
