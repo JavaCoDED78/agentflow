@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-29 — Automate database bootstrap, roles and credentials** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-29--automate-database-bootstrap-roles-and-credentials-p0)
 - **S15-28 — PostgreSQL PVC, StorageClass and resources** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-28--postgresql-pvc-storageclass-and-resources-p0)
 - **S15-27 — PostgreSQL Cluster CR on PostgreSQL 18 with pgvector** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-27--postgresql-cluster-cr-on-postgresql-18-with-pgvector-p0)
 - **S15-26 — CloudNativePG operator installed in Kubernetes** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-26--cloudnativepg-operator-installed-in-kubernetes-p0)

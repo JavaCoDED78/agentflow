@@ -60,8 +60,9 @@ concern. All services are internal ClusterIP — no Ingress, no NodePort, no Loa
 
 - **Bootstrap** — `initdb` into database `agentflow`, owner `agentflow`, `UTF8`,
   `C.UTF-8` (`localeCType`/`localeCollate`), data checksums on (PG18 default). The
-  operator creates the application-role Secret out of band (S15-29 owns the role
-  contract — `postInitSQL` is intentionally empty here).
+  consumer roles (`agentflow_migrator` / `agentflow_app`) are declared declaratively in
+  `infra/postgresql/bootstrap/` (S15-29 — ADR-029); `postInitSQL` is intentionally empty
+  here.
 - **Parameters** — `timezone: UTC`, `max_connections: 100` (the shared cap API/Worker
   pools must respect — S15-30), `shared_buffers: 256MB`, `work_mem: 8MB`,
   `maintenance_work_mem: 128MB`, `effective_cache_size: 1GB`, `wal_buffers: 16MB`.
@@ -232,7 +233,8 @@ code: `infra/postgresql/cluster/` is the single source of truth, applied via
 (forward-fix, not PVC deletion; the backup/restore drill is S15-34).
 
 **Apply order** (ADR-028): the operator is Ready (S15-26) → this Cluster CR (S15-27) →
-PVC is fixed in this manifest (S15-28) → roles/bootstrap (S15-29) → migration Job (S15-31) → API/Workers (S15-30).
+PVC is fixed in this manifest (S15-28) → roles/bootstrap (S15-29 — `infra/postgresql/bootstrap/`,
+ADR-029) → migration Job (S15-31) → API/Workers (S15-30).
 
 ## Apply
 
@@ -336,7 +338,6 @@ kubectl cnpg status agentflow -n agentflow-data   # current-write LSN, primary r
 
 ## Not in this directory
 
-- **Database bootstrap, roles (`agentflow_migrator`/`agentflow_app`), credentials** — S15-29.
 - **TLS/NetworkPolicy/secret rotation** — S15-33.
 - **Backup/WAL/PITR, restore drill** — S15-32/S15-34.
 - **App wiring to `agentflow-rw` (JDBC host/port/credentials, Hikari pools)** — S15-30.
