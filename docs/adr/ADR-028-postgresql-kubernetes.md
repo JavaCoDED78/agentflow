@@ -129,10 +129,14 @@ cluster today. It is retained as a documented alternative if those conditions ar
   newline, which the AWS SDK embeds in the `Authorization` header (`Invalid header value ...`);
   (2) the endpoint URL must be the **fully-qualified** DNS name — a short service name does
   not resolve across the `agentflow-data` → `agentflow-local` boundary. Caveats (honest):
-  the in-cluster NetworkPolicy has **no ingress rule for the `agentflow-data` namespace** —
   the demo works because kind's `kindnet` does not enforce NetworkPolicy at the packet
-  level; adding an `agentflow-data` ingress rule is the first gap to close before
-  production (owned by S15-33 — the NetworkPolicy/TLS task). The `Last Failed WAL` stamp
+  level — live packet-level denial is not exercised here. The `agentflow-data` ingress
+  rule landed in S15-33 (2026-12-04, `infra/postgresql/networkpolicy/`): it admits only the
+  chart's workload identities (api / workflow-worker / ingestion-worker / migrations on
+  `5432`) plus the monitoring scraper (`9187`). The remaining follow-up, honestly recorded,
+  is the **Garage-side** ingress: the sidecar runs in `agentflow-data`, the Garage rule
+  admits only `agentflow-local` app-pod identities, and closing that admission before
+  production is a separate task. The `Last Failed WAL` stamp
   in `cnpg status` is a display lag from the mismatch window, not an actual failure.
 - Retention is applied by the plugin (every ~30 minutes by default); on-demand `Backup` /
   `ScheduledBackup` resources use `method: plugin`.

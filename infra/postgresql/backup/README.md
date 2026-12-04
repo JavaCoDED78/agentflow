@@ -97,12 +97,16 @@ kubectl cnpg backup agentflow --namespace agentflow-data   --method plugin --plu
   and WALs; a `30d` window is the demo default, not a production contract.
 - **No Argo CD sync** — like the rest of `infra/postgresql/`, these are
   operator-applied manifests, never GitOps-managed workloads.
-- **No NetworkPolicy for the `agentflow-data` namespace** — the Garage
-  ingress rule in `agentflow-local` (rendered by the app chart) admits only
-  `agentflow-local` pods (`app.kubernetes.io/role: api` etc.). The backup
-  plugin sidecar runs in `agentflow-data`, which has no NetworkPolicy at all.
-  The demo works because kind's `kindnet` does not enforce NetworkPolicy at the
-  packet level, so the sidecar can reach Garage here; on a real cluster the sidecar would
-  be denied until an ingress rule for `agentflow-data` + `cnpg.io/cluster:
-  agentflow` is added. Owned by S15-33 (the NetworkPolicy/TLS task), not S15-32 — see
-  `docs/runbooks/postgresql-backup-restore.md` and `infra/helm/garage/README.md`.
+- **NetworkPolicy for the `agentflow-data` namespace landed in S15-33** — the
+  ingress contract in `infra/postgresql/networkpolicy/` admits only the chart's
+  workload identities (api / workflow-worker / ingestion-worker / migrations on
+  `5432`) plus the monitoring scraper (`9187`); the backup plugin sidecar needs no
+  ingress rule of its own (it reads no inbound traffic). One gap remains, honestly
+  recorded: the **Garage-side ingress** (rendered by the app chart) admits only
+  `agentflow-local` app-pod identities — the backup plugin sidecar runs in
+  `agentflow-data`, so on a real cluster the sidecar would be denied by the Garage
+  ingress rule (an egress admission across the namespace boundary, which the
+  database ingress rule does not fix). kind's `kindnet` does not enforce
+  NetworkPolicy at the packet level, so the demo works; the gap is a follow-up
+  to close before production — see `infra/helm/garage/README.md` and
+  `docs/runbooks/postgresql-backup-restore.md`.

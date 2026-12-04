@@ -145,10 +145,14 @@ expiry). The local app profile trusts the operator-generated CA (`ca.crt` from t
 secret). Plain-HTTP database access is not a supported path; a dedicated cert-manager-managed
 server TLS (issuer, not self-signed) is a future hardening step, never an ad-hoc override.
 
-**NetworkPolicy** — the data namespace denies all ingress except the app release namespace on
-port 5432 (bounded by namespace + port; no ipBlock, no arbitrary external host). The app chart's
-networkPolicy records the `postgres` destination with `dependencies.postgres.namespace: agentflow-data`;
-the migration Job gets the `migrations` role (already declared in `values.yaml`).
+**NetworkPolicy** — the data namespace denies all ingress except the app release namespace
+(namespace + pod identity, never a range) on the documented ports: the API /
+workflow-worker / ingestion-worker / migration Job identities (`app.kubernetes.io/role`) on
+`5432`, and the future monitoring scraper (`app.kubernetes.io/name: prometheus` on the
+built-in metrics endpoint) on `9187`. No ipBlock, no host, no CIDR, no external
+namespace, no wildcard. The contract is `infra/postgresql/networkpolicy/networkpolicy.yaml`
+(S15-33, applied via `kubectl apply -f`); the app chart's networkPolicy (bounded per
+role) records the `postgres` destination with `dependencies.postgres.namespace: agentflow-data`.
 
 **Secrets** — never in Git, ConfigMaps or values:
 

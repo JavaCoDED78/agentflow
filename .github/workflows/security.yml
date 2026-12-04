@@ -295,6 +295,26 @@ jobs:
         # pre-deploy step; the gate is static.
         run: bash scripts/check-cnpg-migration.sh
 
+  cnpg-network-policy-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. The network-policy gate is read-only over the checkout and
+    # asserts the S15-33 contract: the agentflow-postgresql NetworkPolicy is a
+    # bounded ingress contract (release-namespace api/workflow-worker/ingestion-worker/
+    # migrations identities on 5432, monitoring scraper on 9187, no ipBlock/host/CIDR/
+    # wildcard, [Ingress] policyTypes only), carries no credential material, and
+    # self-tests that reject planted tampering. The gate is the local S15-33 acceptance
+    # check; see scripts/check-cnpg-network-policy.sh.
+    name: cnpg network-policy gate (S15-33)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: CloudNativePG network-policy gate
+        # Shape + bounded ingress + credential scan + self-tests that reject planted
+        # tampering (ipBlock, wildcard, external namespace). Notably it does NOT apply
+        # anything to the cluster — the manifest is applied via kubectl apply -f, not
+        # by the gate.
+        run: bash scripts/check-cnpg-network-policy.sh
+
   dependency-scan:
     name: dependency vuln scan (trivy fs)
     runs-on: ubuntu-latest

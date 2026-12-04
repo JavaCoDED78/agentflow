@@ -1494,9 +1494,9 @@ ADR-028 (S02-22) decided the database topology; S15-26 installed and gated the o
 ### Honest limits (not done, deliberately)
 
 - **pgvector version drift** — the baked extension is **0.8.7**; the Compose/Testcontainers pin is `pgvector/pgvector:0.8.6-pg18` (0.8.6). The one-patch drift is recorded in `docs/architecture/postgresql-kubernetes.md` §3 and the README, kept as-is; bumping the compose/test pin to 0.8.7 is a separate, unassigned decision — not silently absorbed here.
-- **No bootstrap roles/credentials, no TLS/NetworkPolicy — pending** (S15-29/S15-33). The PVC/StorageClass/accessMode/size and the 250m/512Mi/1000m/1Gi envelope are now final (S15-28, landed and verified). The `agentflow-app` Secret is the operator-provisioned app credential (S15-29 landed the role contract; `postInitSQL` is deliberately empty here; S15-30 landed the app-side connection).
+- **Bootstrap roles/credentials, TLS/NetworkPolicy — landed after this task** (S15-29 landed the role contract; S15-33 landed the TLS/NetworkPolicy gate, 2026-12-04 — see the S15-33 section). The PVC/StorageClass/accessMode/size and the 250m/512Mi/1000m/1Gi envelope are now final (S15-28, landed and verified). The `agentflow-app` Secret is the operator-provisioned app credential (S15-29 landed the role contract; `postInitSQL` is deliberately empty here; S15-30 landed the app-side connection).
 - **No backup/WAL/PITR, no restore drill** — S15-32/S15-34. `kubectl cnpg status` reports `Continuous Backup not configured` and `Streaming Replication status: Not configured` — that is the honest local-profile state, not a hidden gap.
-- **No TLS hardening** — CNPG generates self-signed CA/server certs automatically (renewed by the operator); plain-HTTP is not a supported path. App-side TLS trust of the operator-generated CA is now landed with S15-30 (see the S15-30 section); NetworkPolicy/TLS verification enforcement is S15-33.
+- **No TLS hardening** — CNPG generates self-signed CA/server certs automatically (renewed by the operator); plain-HTTP is not a supported path. App-side TLS trust of the operator-generated CA is landed with S15-30 (see the S15-30 section); the NetworkPolicy/TLS verification gate landed in S15-33 (2026-12-04 — see the S15-33 section).
 - **The `ha-test` topology is validated, not live-deployed** — `cluster-ha-test.yaml` passes server-side dry-run (webhook-accepted) but is never applied on the local cluster (it would triple the demo resources and is a separate opt-in path). The failover drill is S15-34.
 - **No ADR change** — ADR-028 already covers the target state and is unchanged; this task is the executable landing of its Stage 2.
 
@@ -1540,7 +1540,7 @@ ADR-028 (S02-22) decided the Kubernetes database target: CloudNativePG Operator 
 
 ### Honest limits (not done, deliberately)
 
-- **Part of the database is not installed yet.** The `Cluster` CR and the `agentflow-data` namespace landed with S15-27 (local single-instance profile, verified live); PVC/size contract, bootstrap roles/credentials and TLS trust are still pending (S15-28/S15-29) and the TLS/NetworkPolicy gate is S15-33. The two-stage sequencing contract is documented here, and the live webhook proof confirms the CRD-first gate actually works.
+- **Part of the database is not installed yet.** The `Cluster` CR and the `agentflow-data` namespace landed with S15-27 (local single-instance profile, verified live); PVC/size contract, bootstrap roles/credentials and TLS trust landed with S15-28/S15-29 (2026-12-04) and the TLS/NetworkPolicy gate landed in S15-33 (2026-12-04 — see the S15-33 section). The two-stage sequencing contract is documented here, and the live webhook proof confirms the CRD-first gate actually works.
 - **k3d is not verified.** The install was proven on kind v1.37.0 (the plan-named local target); k3d 1.29+ is the documented alternative and is not separately verified — the README notes this explicitly.
 - **No cert-manager is installed.** The operator uses the chart's self-managed webhook certificate (`cnpg-webhook-cert`, renewed by the operator itself); the Barman Cloud Plugin (S15-32) would need cert-manager — deliberately out of scope here.
 - **No ADR change.** ADR-028 already covers the target state and is unchanged; this task pins, gates and verifies it. No new module edge, no schema change, no dependency.
@@ -1549,7 +1549,7 @@ ADR-028 (S02-22) decided the Kubernetes database target: CloudNativePG Operator 
 
 **Status:** implemented — in code, chart and docs; unit tests and gates run green; the live
 cluster drill (authenticated query from API/Worker, Pod stop/recreate, unauthorized pod) is
-the S15-33/S15-34 verification boundary and is **not** claimed as landed.
+the S15-33/S15-34 verification boundary and is **not** claimed as landed — the S15-33 drill (NetworkPolicy + TLS verification) landed 2026-12-04 (see the S15-33 section); the S15-34 recovery drill remains.
 
 ### What changed
 
@@ -1611,18 +1611,58 @@ reconciled with the cluster cap, and liveness/readiness are split deliberately.
 
 - **The live cluster drill is not run in this session.** The authenticated query from API/Worker,
   the Pod stop/recreate + reconnect, the unauthorized pod, and the readiness-under-failover
-  evidence are the S15-33/S15-34 verification boundary. The unit tests + gates prove the wiring,
+  evidence are the S15-33/S15-34 verification boundary — the S15-33 drill (NetworkPolicy + TLS
+  verification) landed 2026-12-04 (see the S15-33 section); the S15-34 drill remains. The unit tests + gates prove the wiring,
   the URL contract, the probe split and the gate shape — not a live cutover.
 - **The migration Job is not wired.** S15-31 owns the Job, its ordering and its Secret; the
   bootstrap deliberately leaves the migration Secret out of scope.
 - **TLS verification against a real cluster is not exercised live** — `verify-full` is proven by
   unit tests (the URL contract + `SslAlgorithm`/`SslMode` composition) and by the rendered
   manifests; the actual handshake against the CNPG server is part of the S15-34 drill.
-- **NetworkPolicy enforcement is a rendered-manifest check** — live enforcement depends on the CNI
-  and is S15-33; the gate verifies the local overlay egress contract.
+- **NetworkPolicy enforcement is not exercised live** — the S15-33 gate proves the rendered contract (`scripts/check-cnpg-network-policy.sh`); live enforcement depends on the CNI, and the gate does not claim otherwise.
 - **The readiness post-processor extends, never replaces, the base process-level readiness** —
   the `readinessState` member stays first; a mis-wired group (e.g. a duplicate readiness group
   declaration) is rejected by the schema/render, not by luck.
+
+## S15-33 — Secure PostgreSQL network access and TLS (P0)
+
+**Status:** implemented — in code, cluster, gates and docs; unit gates run green; the live drill (NetworkPolicy applied + TLS verification) ran in this session and is recorded below.
+
+### What changed
+
+**`infra/postgresql/networkpolicy/networkpolicy.yaml`** (new) — the ingress contract for the CNPG pods (`cnpg.io/cluster: agentflow`): deny-all ingress, `policyTypes: [Ingress]` only (no egress rule — the WAL archiver plugin is an init container in the same pod and needs egress), the release namespace (`agentflow-local` via the `kubernetes.io/metadata.name` label) with the chart's role identities (`api` / `workflow-worker` / `ingestion-worker` / `migrations`, carried by the rendered pods) on port `5432`, plus the documented monitoring namespace with the Prometheus scrape identity on the built-in metrics endpoint (`9187`). No ipBlock, no host, no CIDR, no external namespace, no wildcard — the boundary is (namespace + pod identity + port), never a range. Applied via `kubectl apply -f` — the same Git-owned convention as `cluster/` and `bootstrap/`.
+
+**`infra/postgresql/networkpolicy/README.md`** (new) — the contract: the ingress table, the TLS contract (server-side operator-generated self-signed CA; client-side `verify-full` against it), the admin/application secret split, the rotation procedures (app/migrator credential rotation, operator-managed CA, backup credential), the secret-scan posture and the honest limits (kindnet, the monitoring scraper is contract-not-live, egress unrestricted).
+
+**`scripts/check-cnpg-network-policy.sh`** (new) — read-only gate: manifest shape; bounded ingress (exactly the documented identities, no wildcards/ipBlock/external namespaces, no ports outside {5432, 9187}); credential scan; self-test (planted ipBlock/wildcard/external-namespace rules must ALL be rejected). Read-only, no cluster access, no changes — the manifest is applied via `kubectl apply -f`, never by the gate.
+
+**`docs/runbooks/postgresql-security.md`** (new) — the operations runbook: the ingress contract, the server/client TLS contract, the failure-diagnosis table, the rotation procedures (app/migrator credential rotation via Secret replacement + operator re-apply; operator-managed CA; backup credential), the secret-scan posture (manifests, rendered artifacts, logs), the guardrails and the honest limits.
+
+**Docs** — `docs/runbooks/README.md` (the new runbook + the scaffolded-in line), `scripts/README.md` (new gate), `infra/AGENTS.md`, `infra/postgresql/cluster/README.md`, `infra/postgresql/operator/README.md`, `infra/postgresql/bootstrap/README.md`, `infra/postgresql/backup/README.md`, `docs/deployment/postgresql.md`, `docs/runbooks/postgresql-bootstrap.md`, `docs/runbooks/postgresql-backup-restore.md`, `docs/adr/ADR-028-postgresql-kubernetes.md` (the S15-33 caveat updated to the landed state), `docs/architecture/postgresql-kubernetes.md` (§5 NetworkPolicy paragraph), `CHANGELOG.md` (`Unreleased` entry). The predecessor sections (S15-26/S15-28/S15-29/S15-30/S15-31/S15-32) had their pending `S15-33` sentences swept to the landed state.
+
+### Why
+
+The database had no enforceable network boundary: the CNPG Services are internal ClusterIP-only (no external path, by construction) but every in-cluster identity — every namespace, every pod — could reach the database. The TLS posture was documented (ADR-028) but was never gated. S15-33 lands the enforceable ingress contract, the TLS verification evidence, the secret-split/rotation posture and the security runbook.
+
+### Verification (gates + live drill, run in this session)
+
+- **Gate** — `bash scripts/check-cnpg-network-policy.sh` — **PASS** (manifest shape; bounded ingress: 4 roles + Job on 5432, monitoring scraper on 9187; credential scan; self-tests reject ipBlock/wildcard/external-namespace rules — exit 0).
+- **Live — NetworkPolicy applied** — `kubectl get networkpolicy -n agentflow-data` → `agentflow-postgresql` present, shape verified (`cnpg.io/cluster: agentflow` podSelector, `policyTypes: [Ingress]`, release-namespace identity rules).
+- **Live — server-side TLS** — `openssl s_client -connect agentflow-rw:5432 -servername agentflow-rw` → `subject=CN=agentflow-rw`, `issuer=OU=agentflow-data, CN=agentflow`, SAN covering `agentflow-rw` / `agentflow-r` / `agentflow-ro` (the three Services, including the cluster-local forms).
+- **Live — client-side verify-full** — temp pod in the release namespace carrying the **api role labels** (the admitted identity contract), `envFrom` on `agentflow-app-credentials` (runtime password) and the mounted CA → `psql -h agentflow-rw.agentflow-data ... sslmode=verify-full sslrootcert=/etc/agentflow/db-ca/ca.crt` → **PostgreSQL 18.7** (`SELECT version()`, exit 0).
+- **Live — negatives** — the same pod with a throwaway self-signed CA → `SSL error: certificate verify failed` (exit 2); the same pod connecting with the ClusterIP the certificate does not name → `server certificate for "agentflow-rw" (and 12 other names) does not match host name "10.96.129.73"` (exit 2). The wrong-CA and wrong-host negatives are exactly the failure modes `verify-full` exists to catch.
+- **Live — secret split** — release namespace (`agentflow-local`): `agentflow-app-credentials` carries `AGENTFLOW_DB_PASSWORD` only; `agentflow-postgresql-ca-secret` carries `ca.crt` only (never the private key). Data namespace (`agentflow-data`): `agentflow-app` (operator-managed admin credential, all keys), `agentflow-app-credentials` / `agentflow-migrator-credentials` (consumer role credentials, password+username), `agentflow-ca` (ca.crt + ca.key — never referenced by the app).
+- **Secret-scan posture** — `scripts/check-helm-secrets.sh` (PASS) + the network-policy gate: no credential material in Git, in the networkpolicy tree, or in the rendered manifests (only Secret **names**).
+- **Not exercised live** — packet-level denial on kind (see Honest limits); the authenticated query from the real app pod (the app is not deployed on this cluster — its wiring is verified by unit tests and rendered manifests; the live app drill is the S15-34 boundary, not claimed here).
+
+### Honest limits (not done, deliberately)
+
+- **kindnet does not enforce NetworkPolicy at the packet level.** The ingress rules are rendered, applied and gate-checked; the live denial of an unauthorized pod cannot be proven on kind — the gate is the check here, not a live probe. A policy-enforcing CNI (Cilium/Calico) is the verification path for packet-level denial, out of scope for this landed task.
+- **The monitoring scraper is a contract, not a live state.** No monitoring stack exists in the local cluster (no Prometheus Operator is installed); the `9187` rule matches nothing today. Enabling the Prometheus Operator and re-verifying the scrape is a separate, measured decision.
+- **Egress is unrestricted by this policy** — a deny-all egress would break the WAL archiver plugin (an init container in the same pod, calling the Garage endpoint). Egress bounding is a separate, measured decision and needs the plugin's own egress rules.
+- **The Garage-side sidecar admission is open** — the database-side ingress rule is the S15-33 deliverable; the Garage chart's ingress (S15-25) admits only `agentflow-local` app-pod identities, so the backup plugin sidecar in `agentflow-data` is not admitted on a real cluster. The demo works because kind's `kindnet` does not enforce NetworkPolicy at the packet level. Honestly recorded in `infra/postgresql/backup/README.md` and the backup runbook.
+- **The app/migration pods are not deployed on this cluster** — the live handshake drill uses a temp pod with the exact mirrors the app would use; the live authenticated-query drill (API/Worker, Pod stop/recreate + reconnect, unauthorized pod) remains the S15-34 boundary.
+- **No ADR change** — ADR-028's access contract already is the target state; this task lands it. The ADR's caveat was updated to the landed state with the honest limits recorded.
 
 ## S15-32 — PostgreSQL backup, WAL archiving and PITR (P0)
 
@@ -1661,7 +1701,7 @@ The demo profile had no backup, no retention and no PITR — the S15-28/S15-29/S
 
 ### Honest limits (not done, deliberately)
 
-- **The NetworkPolicy for the `agentflow-data` namespace does not exist yet** — the Garage ingress rule admits only the app pods in `agentflow-local`; kind's `kindnet` does not enforce NetworkPolicy at the packet level. Owned by S15-33 (the NetworkPolicy/TLS task), not S15-32 — the first gap to close before production (add the `agentflow-data` ingress rule for `cnpg.io/cluster: agentflow`).
+- **The database-side NetworkPolicy landed in S15-33** (2026-12-04 — `agentflow-postgresql`, admitting only the release-namespace workload identities on `5432` + the monitoring scraper on `9187`; see the S15-33 section). What remains is the Garage-side admission: the Garage ingress rule (S15-25) admits only `agentflow-local` app-pod identities, so the backup plugin sidecar in `agentflow-data` is not admitted on a real cluster — the demo works because kind's `kindnet` does not enforce NetworkPolicy at the packet level. Not S15-32; see `infra/postgresql/backup/README.md`.
 - **The restore drill is manual** — it is not automated in CI. Its evidence lives in the runbook, not in a green test. The drill cluster is created and deleted with the live cluster untouched (it is not a standby promotion and not an automated restore test).
 - **`Last Failed WAL` stamp** in `cnpg status` is a display lag — not an open failure.
 - **No Argo CD sync** — the backup path is operator-applied, like the rest of `infra/postgresql/`.
@@ -1778,7 +1818,7 @@ with a visible failure state and an honest release abort.
   no-op re-run** (`helm upgrade` re-applies and validates — 32 migrations already present,
   zero applied). The fresh-apply path (32 migrations applied to an empty database) is verified
   by the live drill.
-- **NetworkPolicy enforcement is not exercised live** — a cluster-verification step (S15-33).
+- **NetworkPolicy enforcement is not exercised live** — the S15-33 gate proves the rendered contract (`scripts/check-cnpg-network-policy.sh`); packet-level enforcement still depends on the CNI.
 - **No restore/failover drill** — S15-34.
 
 ## S15-29 — Automate database bootstrap, roles and credentials (P0)
@@ -1825,7 +1865,7 @@ ADR-028 decided *where* PostgreSQL runs; S15-27/S15-28 landed the Cluster and th
 - **The rotation runbook is documented and drilled; the app/Job wiring is now landed end-to-end.** The migration Job is wired and enabled in the local profile (`infra/helm/agentflow/values-local.yaml`, S15-31) — a self-sufficient pre-install/pre-upgrade hook, the `agentflow-migrator-credentials` mirror, the read-only CA mount. The app-side connectivity (S15-30) is landed: the chart renders the `postgresql` block, the app composes `verify-full` TLS, and readiness carries the database contributor.
 - **Keycloak is out of scope.** The local profile runs Keycloak with an in-pod H2 database — never the application schema. The two-role contract is orthogonal to Keycloak credentials and, in a prod-like profile, Keycloak gets its own database and role — never the application schema.
 - **Reclaim is retain.** Deleting a role resource leaves the role in the database; the operator never drops it. This is the deliberate fail-safe choice — the roles are never torn down by ordinary apply/rollback.
-- **No TLS / NetworkPolicy / TLS verification here.** ADR-029's role/Secret contract is orthogonal to connection security (S15-30/S15-33) — it establishes *who may exist*, not *how they connect*. TLS verification, the readiness/liveness split and the app-side connection landed with S15-30 (see the S15-30 section); NetworkPolicy enforcement is S15-33.
+- **No TLS / NetworkPolicy / TLS verification here.** ADR-029's role/Secret contract is orthogonal to connection security (S15-30/S15-33) — it establishes *who may exist*, not *how they connect*. TLS verification and the readiness/liveness split landed with S15-30 (see the S15-30 section); the NetworkPolicy/TLS gate landed in S15-33 (2026-12-04 — see the S15-33 section).
 - **No ADR change to ADR-028.** ADR-028's topology decision is unchanged; ADR-029 records the bootstrap/roles decision alongside it.
 
 ---

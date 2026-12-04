@@ -162,11 +162,13 @@ table and both rows were dropped from the live DB afterwards (22 tables,
   in this runbook, not in a green test.
 - **`Last Failed WAL` stamp** — a stale display lag from the DNS/endpoint
   mismatch window (WAL `000000010000000000000014`), not an open failure.
-- **The NetworkPolicy for the `agentflow-data` namespace does not exist yet**
-  (the Garage chart admits only app-pod identities in `agentflow-local`).
-  kind's `kindnet` does not enforce NetworkPolicy at the packet level —
-  this is a known, documented gap owned by S15-33 (the NetworkPolicy/TLS
-  task), not S15-32 (see `infra/postgresql/backup/README.md`).
+- **The database-side NetworkPolicy landed in S15-33** (`infra/postgresql/networkpolicy/`) —
+  the ingress contract admits only the chart's workload identities and the monitoring scraper.
+  The remaining gap is on the **Garage side**: the Garage chart (S15-25) admits only
+  `agentflow-local` app-pod identities, so the backup plugin sidecar in `agentflow-data` is not
+  admitted on a real cluster — the demo works because kind's `kindnet` does not enforce
+  NetworkPolicy at the packet level. See `infra/postgresql/backup/README.md` and
+  `docs/runbooks/postgresql-security.md`.
 - **Restore into a "separate cluster" is verified in-place** — the drill
   cluster is created and deleted with the live cluster untouched; it is not a
   standby promotion.

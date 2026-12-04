@@ -110,7 +110,9 @@ The full runbook with the exact commands and the failure-diagnosis path is in
   never the application schema. A prod-like profile that gives Keycloak a database must give
   it its own database and role (never the application schema).
 - **No TLS / NetworkPolicy here.** ADR-029's role/Secret contract is orthogonal to connection
-  security (S15-33) — this bootstrap establishes *who may exist*, not *how they connect*.
+  security — this bootstrap establishes *who may exist*, not *how they connect*. Connection
+  security landed in S15-33 (the `agentflow-postgresql` ingress rule + verify-full TLS — see
+  `infra/postgresql/networkpolicy/` and `docs/runbooks/postgresql-security.md`).
 
 ## Ownership (Git contract)
 

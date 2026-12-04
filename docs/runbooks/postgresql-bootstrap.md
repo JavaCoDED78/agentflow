@@ -98,5 +98,6 @@ read-write Service, and the scratch verification artifacts were cleaned up.
 Design record: [ADR-029](../adr/ADR-029-postgresql-bootstrap-roles-credentials.md).
 Manifest contract and the grants trade-offs:
 [`infra/postgresql/bootstrap/README.md`](../../infra/postgresql/bootstrap/README.md).
-Connection security (TLS / NetworkPolicy) is S15-33 — this runbook is about *who* the database
-carries, not *how they connect*.
+Connection security (TLS / NetworkPolicy) is owned by S15-33 — see
+[`docs/runbooks/postgresql-security.md`](postgresql-security.md); this runbook is about *who*
+the database carries, not *how they connect*.

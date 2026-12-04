@@ -234,8 +234,13 @@ document — this task does not claim it as landed.
 - **Kubernetes readiness/liveness under live failover** — S15-34 owns the restart/failover drill;
   the readiness/liveness split and the pool behavior are verified by unit tests, not by a live
   cutover.
-- **NetworkPolicy enforcement depends on the CNI** — the gate verifies the *rendered manifests*
-  and egress rules; live enforcement is a cluster-verification step (S15-33 owns the live drill).
+- **NetworkPolicy enforcement depends on the CNI** — the database-side ingress contract landed
+  in S15-33 (`infra/postgresql/networkpolicy/` + `scripts/check-cnpg-network-policy.sh`); the
+  render/self-test gate is the check, and live enforcement still depends on the CNI — on kind's
+  `kindnet` the rules are applied and gate-checked but packet-level denial is not exercised. See
+  `docs/runbooks/postgresql-security.md`. The Garage-side sidecar admission (WAL archiver in
+  `agentflow-data` reaching Garage in `agentflow-local`) remains open — see
+  `infra/postgresql/backup/README.md`.
 - **The CA is the operator-generated self-signed one** — a cert-manager-issued server TLS is a
   future hardening step, never an ad-hoc override.
 - **No credentials in Git** — the chart renders only secret **names**; the bootstrap script and the
