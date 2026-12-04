@@ -283,9 +283,9 @@ jobs:
         run: |
           set -euo pipefail
           curl -sSfL -o helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
-          tar -xzf helm.tar.gz helm-v${HELM_VERSION}-linux-amd64/linux-amd64/helm
-          chmod +x helm-v${HELM_VERSION}-linux-amd64/linux-amd64/helm
-          sudo mv helm-v${HELM_VERSION}-linux-amd64/linux-amd64/helm /usr/local/bin/helm
+          tar -xzf helm.tar.gz linux-amd64/helm
+          chmod +x linux-amd64/helm
+          sudo mv linux-amd64/helm /usr/local/bin/helm
           helm version
       - name: CloudNativePG migration gate
         # Render assertions (hooks/bounds/CA mount/secretRef/no material), overlay
