@@ -21,10 +21,19 @@ automountServiceAccountToken: false
 {{- end }}
 {{- if .Values.migrations.enabled }}
 ---
+# The migrations ServiceAccount is a pre-install,pre-upgrade hook too: the migration
+# Job is a pre-install,pre-upgrade hook (weight -10) that runs BEFORE the rest of the
+# release is created, so a plain SA document would not exist when the Job needs it.
+# This hook creates the SA first (weight -20); it is idempotent (kubectl apply-style)
+# so the later normal render is a harmless no-op, and the Job may then reference its
+# own <fullname>-migrations SA without depending on release ordering.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: {{ include "agentflow.roleServiceAccountName" (dict "root" $ "role" "migrations") | quote }}
+  annotations:
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-weight: "-20"
   labels:
     {{- include "agentflow.labels" $ | nindent 4 }}
     app.kubernetes.io/role: migrations

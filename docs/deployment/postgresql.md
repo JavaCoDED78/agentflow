@@ -35,8 +35,11 @@ establishes:
   readiness only, never liveness (§5);
 - only workloads in the release namespace may reach the cluster (§6).
 
-The **migration Job** is a separate consumer of the same cluster (S15-10/S15-31) and is out of
-scope here — its credentials and ordering are the migration Job's own contract.
+The **migration Job** is a separate consumer of the same cluster (S15-10, wired by S15-31) —
+it runs the same connection contract (read-write Service, verify-full TLS, one-shot pool)
+against the migrator credential and is gated by the same release ordering (S15-31, landed).
+This document covers the three long-running app roles; the Job's own ordering/credentials are
+documented in the [helm README](../../infra/helm/README.md) and the [migration-job gate](../../scripts/check-cnpg-migration.sh).
 
 ---
 
@@ -121,7 +124,7 @@ the pool size is reconciled with the max replica count, **not** raised in isolat
 ```
 total_app_connections = max_pool_size × (max API replicas + max workflow/ingestion replicas)
 budget = total_app_connections
-       + reserve for the migration job (1 × one-time pool — S15-31, currently disabled)
+       + reserve for the migration job (1 × one-time pool — S15-31, enabled by the chart)
        + reserve for monitoring/operator (psql, admin sessions) — suggested 5–10
 ```
 
@@ -131,7 +134,7 @@ budget = total_app_connections
 | Workflow-worker role | 1 × 10 | 10 |
 | Ingestion-worker role | 1 × 10 | 10 |
 | **Total app** | 3 replicas | **30** |
-| Migration job | ~1–2 (one-time, disabled by default) | ~1–2 |
+| Migration job | ~1–2 (one-time, enabled in the chart) | ~1–2 |
 | Monitoring + operator | psql / admin / ad-hoc | 5–10 |
 | **Budget** | | **~46** (of 100) |
 
@@ -225,8 +228,9 @@ document — this task does not claim it as landed.
 
 ## 8. Honest limits (not done, deliberately)
 
-- **The migration Job is not wired here** — its ordering, Secret and lifecycle are S15-31
-  (`infra/postgresql/bootstrap/` + the chart Job).
+- **The migration Job is documented here, not re-validated here** — its wiring, ordering and
+  lifecycle are S15-31's own contract (`infra/postgresql/bootstrap/` + the chart Job, gated
+  by `scripts/check-cnpg-migration.sh`) and is landed (see the S15-31 devlog section).
 - **Kubernetes readiness/liveness under live failover** — S15-34 owns the restart/failover drill;
   the readiness/liveness split and the pool behavior are verified by unit tests, not by a live
   cutover.

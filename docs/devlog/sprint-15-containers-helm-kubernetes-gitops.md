@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-31 — Wire the Flyway migration Job to the CloudNativePG lifecycle (P0)](#s15-31--wire-the-flyway-migration-job-to-the-cloudnativepg-lifecycle-p0)
 - [S15-30 — Connect API and Workers to the CloudNativePG read-write Service (P0)](#s15-30--connect-api-and-workers-to-the-cloudnativepg-read-write-service-p0)
 - [S15-29 — Automate database bootstrap, roles and credentials (P0)](#s15-29--automate-database-bootstrap-roles-and-credentials-p0)
 - [S15-28 — PostgreSQL PVC, StorageClass and resources (P0)](#s15-28--postgresql-pvc-storageclass-and-resources-p0)
@@ -1622,6 +1623,121 @@ reconciled with the cluster cap, and liveness/readiness are split deliberately.
   the `readinessState` member stays first; a mis-wired group (e.g. a duplicate readiness group
   declaration) is rejected by the schema/render, not by luck.
 
+## S15-31 — Wire the Flyway migration Job to the CloudNativePG lifecycle (P0)
+
+**Status:** implemented — chart + bootstrap + gate + docs; unit gates run green; the live
+cluster drill (release install/upgrade with the Job completing, the pre-install/pre-upgrade
+hook blocking the release on a real failure, the re-run/no-op idempotency) is verified in
+the local kind cluster.
+
+### What changed
+
+**Chart — self-sufficient migration Job + SA hook**
+
+- `templates/job.yaml` — the migration Job is now self-sufficient: it carries ONLY the
+  `migrations.secretRef` envFrom (name only) plus the read-only TLS CA mount
+  (`/etc/agentflow/db-ca/ca.crt`, `verify-full` TLS) — the same contract the app uses.
+  The app ConfigMap is deliberately NOT wired: it is a normal release document that does
+  not exist when a `pre-install` hook runs, so a ConfigMap reference would dangle the
+  hook. The Job's contract is the Flyway line only.
+- `templates/sa.yaml` — the `<release>-migrations` SA is a Helm `pre-install,pre-upgrade`
+  hook (`hook-weight: "-20"`, `hook-delete-policy: before-hook-creation`); the per-role
+  SAs (api/workflow/ingestion) stay plain release documents. Without the hook, a Job
+  referencing its own SA would hang the release with `ServiceAccount "<release>-migrations"
+  not found` — the SA hook is what makes the Job self-startable before any Deployment
+  exists.
+- `values-local.yaml` — the local overlay now **enables** the migration Job
+  (`migrations.enabled: true`) plus the `agentflow-migrator-credentials` secretRef, wired
+  against the read-write Service with TLS verification (the `postgresql` block, the
+  `agentflow-postgresql-ca-secret` read-only CA mount). The Job is the release step, not
+  a per-replica concern — the local demo carries a real database.
+- `values.yaml` — comment-only S15-31 note in the `migrations` block (the wiring is
+  documented); `values.schema.json` — unchanged.
+
+**Bootstrap — release-namespace mirrors**
+
+- `scripts/bootstrap-roles.sh --release-namespace <ns>` — the `--release-namespace` flag now
+  mirrors **three** release-namespace Secrets, not one: `agentflow-app-credentials` (the
+  app-role password), `agentflow-migrator-credentials` (the migrator-role password) and
+  `agentflow-postgresql-ca-secret` (the operator-generated CA — read by the migration Job's
+  `verify-full` TLS). Credential-free: the CNPG-side Secrets are read-only sources, the
+  mirrors are created only when missing, never overwritten, never printed, never written
+  into Git.
+
+**Gates**
+
+- `scripts/check-cnpg-migration.sh` (new) — the read-only acceptance gate for the migration
+  Job wiring (S15-31): `helm lint` (default + local overlay — schema-validated), the
+  rendered Job contract (self-sufficient, hooks, bounds, the app image, the in-repo
+  `FlywayMigrate` entry point, the read-only CA mount, the bounded resources), the local
+  overlay wiring (Job enabled + the migrator secretRef, `optional: false`, the read-write
+  Service host, `verify-full` TLS, the CA mount) and a Gate 4 self-test (planted tampering
+  must FAIL — hook narrowing, a rendered `ca.key`, the migrator secretRef renamed to the
+  app credential). The gate is read-only and exits 1 on any failure.
+
+**Docs**
+
+- `infra/helm/README.md` — the migration Job section (self-sufficient, no ConfigMap) + the new
+  ServiceAccount hook section + the local overlay now enables the Job; `docs/runbooks/deployment.md`
+  — the migration ordering section (self-sufficient Job, the SA hook, honest-skip semantics);
+  `docs/architecture/postgresql-kubernetes.md` — §4 ordering step 6 (the hook) + §5 secrets
+  bullet (the mirrors, the Job wiring) + §10 landed/follow-ups; `docs/deployment/configuration.md`
+  — the enabled migrations contract; `docs/deployment/postgresql.md` — the migration Job
+  landed (§1, §4 pool budget, §8 honest limits); `docs/runbooks/postgresql-bootstrap.md` +
+  `infra/postgresql/bootstrap/README.md` — the three release-namespace mirrors + the rotation
+  propagation step; `docs/deployment/README.md` — the migration Job S15-31 wiring;
+  `scripts/README.md` — the check-cnpg-migration.sh section + the overlay gates (no longer
+  "Job disabled"); `AGENTFLOW_ARCHITECTURE_AND_PLAN.md`'s migration row unchanged (the plan
+  already records S15-31).
+- `.github/workflows/security.yml` — new `cnpg-migration-gate` job (S15-31, pinned Helm, no
+  untrusted input, read-only gate script), mirroring the `cnpg-bootstrap-gate` job.
+- `CHANGELOG.md` entry added.
+
+### Why
+
+S15-10 landed the *shape* of the migration Job (a bounded, hook-gated, self-sufficient step);
+S15-29/S15-30 landed the roles/credentials and the connection wiring. What was missing —
+and what this task closes — was the Job's readiness for the cluster: the SA it renders never
+existed when the Job started (the pre-existing `all-ready` dependency, replaced by a SA hook),
+the Job referenced an app ConfigMap that does not exist at `pre-install` time (the migration
+must be self-sufficient), the local overlay disabled the Job entirely (so the migration was
+never actually exercised against the real database), and the release-namespace mirror covered
+only the app credential. The result is a Job that runs the same Flyway line the app would
+have used, against the same read-write Service, before any Deployment is created or updated,
+with a visible failure state and an honest release abort.
+
+### Verification (unit gates + gates + live drill, run in this session)
+
+- `bash scripts/check-cnpg-migration.sh` — **PASS** (Gate 1 helm lint → Gate 2 render + envFrom
+  contract → Gate 3 local overlay wiring → Gate 4 self-test rejects planted tampering).
+- `bash scripts/check-cnpg-bootstrap.sh` — **PASS** (the role contract + the mirror flag).
+- `bash scripts/check-helm-service-accounts.sh` — **PASS** (the SA render + the SA hook shape).
+- `bash scripts/check-helm-network-policies.sh` — **PASS** (the Job NetworkPolicy + the local
+  overlay egress).
+- `bash scripts/check-helm-secrets.sh` — **PASS** (no material leaks into the Job).
+- `bash scripts/check-argocd-gitops.sh` — **PASS** (Gate 1/2/3/5 — the release contract).
+- `helm lint` + `helm template` (default + local overlay) — clean.
+- **Live drill (local kind cluster, real CloudNativePG):** `bash scripts/bootstrap-roles.sh --release-namespace agentflow-local` — the three release-namespace mirrors are created; `helm upgrade --install agentflow infra/helm/agentflow -n agentflow-local -f infra/helm/agentflow/values-local.yaml` (roles disabled) — the pre-install hook ran the migration Job, which completed, and `kubectl wait --for=condition=complete job/agentflow-agentflow-migrations -n agentflow-local` succeeded; `kubectl get job` shows `COMPLETE`, the pod logs show `Successfully applied 32 migrations`, and `flyway_schema_history` confirms 32 migrations with success=true; a second `helm upgrade` re-ran the pre-upgrade hook — the Job succeeded as a no-op (validation only), demonstrating idempotency; `kubectl get jobs -n agentflow-local` shows the finished Job (retention window), and the release deployed (release `agentflow`, revision 3, status `deployed`).
+- **Negative path (honest):** an earlier `helm install` with a broken SA ordering failed the
+  pre-install hook (`ServiceAccount "agentflow-agentflow-migrations" not found` → hook timeout)
+  and the release did not deploy — the fail-loud/blocking-release contract is demonstrated by the
+  live failure observed in this session; the broken-migration case is not fabricated and is
+  covered by the Job's documented exit-1/exit-2 behavior + the gate's self-test.
+
+### Honest limits (not done, deliberately)
+
+- **The migration does not gate on the CNPG Cluster Ready condition beyond the release order.**
+  The release ordering (bootstrap → release) is the operator's procedure; the Job itself starts
+  as soon as the hook fires and fails loudly fast (`activeDeadlineSeconds: 600`,
+  `backoffLimit: 2`) if the database is not reachable — the hook does not wait on the Cluster
+  condition. No retry-with-backoff loop is added in this task (S15-31 is about the wiring).
+- **The migration Job is not exercised against an existing populated schema except via the
+  no-op re-run** (`helm upgrade` re-applies and validates — 32 migrations already present,
+  zero applied). The fresh-apply path (32 migrations applied to an empty database) is verified
+  by the live drill.
+- **NetworkPolicy enforcement is not exercised live** — a cluster-verification step (S15-33).
+- **No restore/failover drill** — S15-34.
+
 ## S15-29 — Automate database bootstrap, roles and credentials (P0)
 
 ### What changed
@@ -1663,7 +1779,7 @@ ADR-028 decided *where* PostgreSQL runs; S15-27/S15-28 landed the Cluster and th
 - **Schema grants are out-of-band, not manifest-declared.** The `Database` CRD (verified on operator 1.30.2) has no permissions/grants field (`database.spec` exposes `allowConnections`, `builtinLocale`, `cluster`, `collationVersion`, `connectionLimit`, `databaseReclaimPolicy`, `extensions`, `ensure`, `name`, `owner`, `reclaimPolicy`, `template`, `version` — no grants). Schema grants and default privileges therefore live in `grants.sql`, applied by the bootstrap script — recorded and gate-checked, not silently absorbed.
 - **The app's DML covers `flyway_schema_history`.** `ALTER DEFAULT PRIVILEGES` cannot exclude a specific table; the app gets `SELECT/INSERT/UPDATE/DELETE` on future tables, including the Flyway metadata table (migration metadata, no secrets). Accepted and documented — the alternative (a separate grant per table) would require hand-maintaining grants per migration.
 - **Default privileges are migrator-scoped.** Only tables the migrator creates in `public` carry the app's DML. A future table created by another role is not covered — but no other role should create tables in this schema (Keycloak, if given a database in a prod-like profile, gets its own database and role).
-- **The rotation runbook is documented and drilled; the app/Job wiring is only partially landed.** The migration Job is disabled in the local profile (`infra/helm/agentflow/values-local.yaml`) — S15-31 owns the Job and the release ordering. The app-side connectivity (S15-30) is now landed: the chart renders the `postgresql` block, the app composes `verify-full` TLS, and readiness carries the database contributor.
+- **The rotation runbook is documented and drilled; the app/Job wiring is now landed end-to-end.** The migration Job is wired and enabled in the local profile (`infra/helm/agentflow/values-local.yaml`, S15-31) — a self-sufficient pre-install/pre-upgrade hook, the `agentflow-migrator-credentials` mirror, the read-only CA mount. The app-side connectivity (S15-30) is landed: the chart renders the `postgresql` block, the app composes `verify-full` TLS, and readiness carries the database contributor.
 - **Keycloak is out of scope.** The local profile runs Keycloak with an in-pod H2 database — never the application schema. The two-role contract is orthogonal to Keycloak credentials and, in a prod-like profile, Keycloak gets its own database and role — never the application schema.
 - **Reclaim is retain.** Deleting a role resource leaves the role in the database; the operator never drops it. This is the deliberate fail-safe choice — the roles are never torn down by ordinary apply/rollback.
 - **No TLS / NetworkPolicy / TLS verification here.** ADR-029's role/Secret contract is orthogonal to connection security (S15-30/S15-33) — it establishes *who may exist*, not *how they connect*. TLS verification, the readiness/liveness split and the app-side connection landed with S15-30 (see the S15-30 section); NetworkPolicy enforcement is S15-33.

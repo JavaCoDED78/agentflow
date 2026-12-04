@@ -11,7 +11,7 @@ Scripts referenced: `scripts/bootstrap-roles.sh` (apply + verify), `scripts/chec
 ## 1. Bootstrap from a clean profile
 
 ```bash
-bash scripts/bootstrap-roles.sh
+bash scripts/bootstrap-roles.sh --release-namespace agentflow-local
 ```
 
 What it does (idempotent — re-running is a safe no-op against existing objects):
@@ -29,6 +29,11 @@ What it does (idempotent — re-running is a safe no-op against existing objects
 6. Behaviorally verifies: migrator creates a scratch table; a temporary client pod reads only
    `agentflow-app-credentials` and is verified to succeed on DML and to be blocked on DDL,
    DROP, CREATE DATABASE and cross-role access.
+7. Mirrors the release-namespace Secrets (`agentflow-app-credentials` /
+   `agentflow-migrator-credentials` / `agentflow-postgresql-ca-secret`) into the release
+   namespace (S15-31) — the release's per-role `envFrom` secretRefs cannot reference a
+   cross-namespace Secret. The mirror is created only when missing (never overwritten),
+   never printed, never logged, never written into Git.
 
 On a fresh cluster the first run can take 1–3 minutes while the operator reconciles.
 
@@ -47,7 +52,9 @@ unset AGENTFLOW_PW
 # 3. Wait for the operator to re-apply the new hash:
 kubectl get databaserole agentflow-app -n agentflow-data \
   -o jsonpath='{.status.conditions[?(@.type=="PasswordSecretChange")].lastTransitionTime}'
-# 4. Verify the rotated credential authenticates through the read-write Service:
+# 4. Propagate the rotated password to the release namespace — re-run the bootstrap with
+#    the mirror flag: bash scripts/bootstrap-roles.sh --release-namespace agentflow-local
+# 5. Verify the rotated credential authenticates through the read-write Service:
 #    a temp client pod with envFrom secretRef for the rotated Secret must answer SELECT 1
 ```
 

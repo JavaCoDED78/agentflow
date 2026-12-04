@@ -33,10 +33,10 @@
 # Idempotency: re-running is a no-op except for the verification phase (fresh
 # probe table, same grants). It never deletes or re-creates an existing Secret.
 #
-# NOTE (honest): the operator can only reconcile the password while it can read
-# the Secret — this script never runs once the app/migration workloads are
-# connected to the roles (S15-30/S15-31); they are the roles' consumers and are
-# owned by their own tasks.
+# NOTE (honest): the verification phase (grants + the behavioral probe pod) must never run
+# once the app/migration workloads are connected to the roles — they are the roles'
+# consumers and are owned by their own tasks (S15-30/S15-31). The release-namespace mirror
+# path (3b/3c/3d) IS designed to run BEFORE the release deploy, never after it.
 #
 # Usage:
 #   bash scripts/bootstrap-roles.sh [--namespace NS] [--cluster NAME] [--skip-verify]
@@ -45,14 +45,23 @@
 # Defaults (the local/demo profile):
 #   --namespace       agentflow-data
 #   --cluster         agentflow
-#   --release-namespace  (unset — the app-side mirror is NOT created)
+#   --release-namespace  (unset — the release-namespace mirrors are NOT created)
 #
 # --release-namespace NS:
-#   Mirror the runtime app credentials into the RELEASE namespace (S15-30). Kubernetes
+#   Mirror the runtime credentials into the RELEASE namespace (S15-30/S15-31). Kubernetes
 #   Secrets are namespace-scoped and the app workloads live in the release namespace (the
-#   chart renders them there), so the app cannot consume the CNPG-side Secret directly —
-#   the bootstrap creates a minimal mirror Secret 'agentflow-app-credentials' in the release
-#   namespace carrying the single key AGENTFLOW_DB_PASSWORD (never a value is printed).
+#   chart renders them there), so the workloads cannot consume the CNPG-side Secrets directly.
+#   The bootstrap creates three minimal mirror Secrets in the release namespace, never printing
+#   a value and never overwriting an existing Secret:
+#     - 'agentflow-app-credentials' (S15-30): the app's runtime credential, single key
+#       AGENTFLOW_DB_PASSWORD.
+#     - 'agentflow-postgresql-ca-secret' (S15-31): the operator-generated cluster CA, single
+#       key ca.crt (NEVER the ca.key private key) — the chart mounts it read-only into every
+#       workload (app + migration Job) at /etc/agentflow/db-ca/ca.crt.
+#     - 'agentflow-migrator-credentials' (S15-31): the migration Job's credential, the three
+#       FLYWAY_* keys (URL/USERNAME/PASSWORD) the FlywayMigrate entry point reads. The URL
+#       is derived from the read-write Service path (<cluster>-rw.<data-namespace>, verify-full
+#       TLS, the CA mount) — the same connection contract as the app, never a Pod IP.
 #   Idempotent: an existing release-namespace Secret is left UNTOUCHED.
 #
 # Exit codes:
@@ -119,6 +128,21 @@ if [[ "$CLUSTER_PHASE" != "Cluster in healthy state" ]]; then
   exit 1
 fi
 
+# 2b) The release namespace (when the release-namespace mirror is requested) —
+# create it idempotently so the mirrors can be applied. The release is then
+# deployed into it by the operator/CI step, never by this script.
+if [[ -n "$RELEASE_NAMESPACE" ]]; then
+  kubectl create namespace "$RELEASE_NAMESPACE" --dry-run=client -o yaml 2>/dev/null \
+    | kubectl apply -f - >/dev/null 2>&1 \
+    || kubectl get namespace "$RELEASE_NAMESPACE" >/dev/null 2>&1 \
+    || {
+      fail "could not create release namespace '$RELEASE_NAMESPACE'"
+      echo "       recovery: kubectl get namespaces; kubectl describe namespace $RELEASE_NAMESPACE" >&2
+      exit 1
+    }
+  info "release namespace '$RELEASE_NAMESPACE' is ready (idempotent)"
+fi
+
 # 3) The role Secrets — create only what is missing, never overwrite.
 ensure_secret() {
   local secret_name="$1" username="$2"
@@ -174,8 +198,7 @@ ensure_secret "agentflow-app-credentials" "agentflow_app"
 # The app workloads live in the release namespace and can only read Secrets in their own
 # namespace (Kubernetes envFrom is not cross-namespace), so the CNPG-side Secret is mirrored
 # as a minimal release-namespace Secret carrying the single key the kubernetes profile reads
-# (AGENTFLOW_DB_PASSWORD — the spring.datasource.password mapping). The migrator Secret stays
-# CNPG-side: the migration Job is out of scope (S15-31) and has no fixture Secret yet.
+# (AGENTFLOW_DB_PASSWORD — the spring.datasource.password mapping).
 # Never prints the password; never overwrites an existing release-namespace Secret.
 mirror_app_secret() {
   [[ -z "$RELEASE_NAMESPACE" ]] && return 0
@@ -210,7 +233,7 @@ manifest = {
             "agentflow.io/role": "app",
         },
     },
-    "type": "kubernetes.io/basic-auth",
+    "type": "Opaque",
     "data": {
         "AGENTFLOW_DB_PASSWORD": base64.b64encode(password.encode()).decode(),
     },
@@ -230,6 +253,149 @@ PY
 }
 
 if ! mirror_app_secret; then
+  exit 1
+fi
+
+# 3c) Mirror the cluster CA certificate into the release namespace (S15-31).
+# The chart mounts the CA read-only into every workload (app + migration Job) at
+# /etc/agentflow/db-ca/ca.crt, and Kubernetes mounts are namespace-scoped — the CNPG-side
+# CA Secret cannot be mounted from the release namespace directly. The bootstrap mirrors
+# the single key `ca.crt` — NEVER the `ca.key` private key — into the release namespace as
+# agentflow-postgresql-ca-secret, the exact name the chart's postgresql.tls.caSecretRef
+# references (values-local.yaml). Never prints the material; never overwrites an existing
+# release-namespace Secret.
+mirror_ca_secret() {
+  [[ -z "$RELEASE_NAMESPACE" ]] && return 0
+  local secret_name="agentflow-postgresql-ca-secret"
+  if [[ -n "$(kubectl get secret "$secret_name" -n "$RELEASE_NAMESPACE" -o jsonpath='{.metadata.name}' 2>/dev/null)" ]]; then
+    info "release-namespace secret '$secret_name' ($RELEASE_NAMESPACE) already exists — leaving it UNTOUCHED"
+    return 0
+  fi
+  local raw
+  raw="$(kubectl get secret "${CLUSTER}-ca" -n "$NAMESPACE" -o json 2>/dev/null)"
+  if [[ -z "$raw" ]]; then
+    fail "could not read the operator-generated CA secret '${CLUSTER}-ca' in namespace '$NAMESPACE'"
+    return 1
+  fi
+  export ENCODED="$raw"
+  export NS="$RELEASE_NAMESPACE"
+  local manifest="$TMP_DIR/ca-secret-release.yaml"
+  python3 - "$secret_name" "$manifest" <<'PY'
+import json, base64, os, sys
+secret_name, path = sys.argv[1], sys.argv[2]
+raw = json.loads(os.environ["ENCODED"])
+data = raw.get("data") or {}
+ca = data.get("ca.crt")
+if not ca:
+    raise SystemExit("CA secret carries no ca.crt key — refusing to mirror")
+manifest = {
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "metadata": {
+        "name": secret_name,
+        "namespace": os.environ["NS"],
+        "labels": {
+            "app.kubernetes.io/part-of": "agentflow",
+            "agentflow.io/component": "database",
+            "agentflow.io/role": "ca",
+        },
+    },
+    "type": "Opaque",
+    "data": {
+        "ca.crt": ca,  # base64 — the same encoding the CNPG-side Secret carries (never the key)
+    },
+}
+with open(path, "w") as f:
+    json.dump(manifest, f)
+os.chmod(path, 0o600)
+PY
+  unset ENCODED NS
+  if ! kubectl apply -f "$manifest" >/dev/null 2>"$TMP_DIR/mirror.log"; then
+    fail "failed to mirror the CA secret '$secret_name' into namespace '$RELEASE_NAMESPACE'"
+    cat "$TMP_DIR/mirror.log" >&2
+    echo "       recovery: kubectl describe secret $secret_name -n $RELEASE_NAMESPACE" >&2
+    return 1
+  fi
+  info "release-namespace secret '$secret_name' created in '$RELEASE_NAMESPACE' (single key ca.crt — never the private key)"
+}
+
+# 3d) Mirror the migration-Job credentials into the release namespace (S15-31).
+# The migration Job renders in the release namespace and pulls the same envFrom contract
+# as the app (the chart's migrations.secretRef), so the CNPG-side Secret is mirrored as a
+# minimal release-namespace Secret carrying the three FLYWAY_* keys the FlywayMigrate
+# entry point reads (FLYWAY_URL / FLYWAY_USERNAME / FLYWAY_PASSWORD — the exact env contract
+# the Job renders, never a value on the command line or in the logs). The URL is derived
+# from the read-write Service path (<cluster>-rw.<data-namespace>, port 5432, database
+# 'agentflow' — the name the bootstrap Database manifest carries, verify-full TLS with the
+# CA mount at /etc/agentflow/db-ca/ca.crt) — the same connection contract as the app,
+# never a Pod IP and never the primary Service. Never prints the password; never
+# overwrites an existing release-namespace Secret.
+mirror_migrator_secret() {
+  [[ -z "$RELEASE_NAMESPACE" ]] && return 0
+  local secret_name="agentflow-migrator-credentials"
+  if [[ -n "$(kubectl get secret "$secret_name" -n "$RELEASE_NAMESPACE" -o jsonpath='{.metadata.name}' 2>/dev/null)" ]]; then
+    info "release-namespace secret '$secret_name' ($RELEASE_NAMESPACE) already exists — leaving it UNTOUCHED"
+    return 0
+  fi
+  local encoded_pw encoded_user
+  encoded_pw="$(kubectl get secret "$secret_name" -n "$NAMESPACE" -o jsonpath='{.data.password}' 2>/dev/null)"
+  encoded_user="$(kubectl get secret "$secret_name" -n "$NAMESPACE" -o jsonpath='{.data.username}' 2>/dev/null)"
+  if [[ -z "$encoded_pw" || -z "$encoded_user" ]]; then
+    fail "could not read the CNPG-side secret '$secret_name' in namespace '$NAMESPACE'"
+    return 1
+  fi
+  export ENCODED_PW="$encoded_pw"
+  export ENCODED_USER="$encoded_user"
+  export NS="$RELEASE_NAMESPACE"
+  export PG_HOST="${CLUSTER}-rw.${NAMESPACE}"
+  local manifest="$TMP_DIR/migrator-secret-release.yaml"
+  python3 - "$secret_name" "$manifest" <<'PY'
+import json, base64, os, sys
+secret_name, path = sys.argv[1], sys.argv[2]
+password = base64.b64decode(os.environ["ENCODED_PW"]).decode()
+username = base64.b64decode(os.environ["ENCODED_USER"]).decode()
+host = os.environ["PG_HOST"]
+# The connection contract: read-write Service (never the Pod IP or the primary Service),
+# verify-full TLS against the mounted CA (the same contract the app uses, S15-30).
+# The database name is the one the bootstrap Database manifest declares — never invented.
+url = f"jdbc:postgresql://{host}:5432/agentflow?sslmode=verify-full&sslrootcert=/etc/agentflow/db-ca/ca.crt"
+manifest = {
+    "apiVersion": "v1",
+    "kind": "Secret",
+    "metadata": {
+        "name": secret_name,
+        "namespace": os.environ["NS"],
+        "labels": {
+            "app.kubernetes.io/part-of": "agentflow",
+            "agentflow.io/component": "database",
+            "agentflow.io/role": "migrator",
+        },
+    },
+    "type": "Opaque",
+    "data": {
+        "FLYWAY_URL": base64.b64encode(url.encode()).decode(),
+        "FLYWAY_USERNAME": base64.b64encode(username.encode()).decode(),
+        "FLYWAY_PASSWORD": base64.b64encode(password.encode()).decode(),
+    },
+}
+with open(path, "w") as f:
+    json.dump(manifest, f)
+os.chmod(path, 0o600)
+PY
+  unset ENCODED_PW ENCODED_USER NS PG_HOST
+  if ! kubectl apply -f "$manifest" >/dev/null 2>"$TMP_DIR/mirror.log"; then
+    fail "failed to mirror secret '$secret_name' into namespace '$RELEASE_NAMESPACE'"
+    cat "$TMP_DIR/mirror.log" >&2
+    echo "       recovery: kubectl describe secret $secret_name -n $RELEASE_NAMESPACE" >&2
+    return 1
+  fi
+  info "release-namespace secret '$secret_name' created in '$RELEASE_NAMESPACE' (FLYWAY_URL/USERNAME/PASSWORD — never printed)"
+}
+
+if ! mirror_ca_secret; then
+  exit 1
+fi
+if ! mirror_migrator_secret; then
   exit 1
 fi
 

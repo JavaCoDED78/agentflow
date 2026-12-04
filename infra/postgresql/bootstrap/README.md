@@ -32,19 +32,35 @@ owner) is operator-managed and is **not** part of this contract.
 
 **Minimal access for workloads.** The API/Workers consume only `agentflow-app-credentials`
 (via `envFrom`/`secretRef`). The Flyway Job consumes only `agentflow-migrator-credentials`.
-No workload references both. The app-side connectivity (S15-30) is landed — the chart renders the
-`postgresql` block and the app connects with `verify-full` TLS — but the migration Job is still
-disabled in the local profile (`infra/helm/agentflow/values-local.yaml`) and the release ordering
-lands with S15-31; this bootstrap provides the roles and credentials those tasks consume, not
-their connectivity.
+No workload references both. The app-side connectivity (S15-30) and the migration Job wiring
+(S15-31) are landed: the chart renders the `postgresql` block and the app connects with
+`verify-full` TLS, and the migration Job is a self-sufficient `pre-install/pre-upgrade` hook
+under the same read-write Service contract.
+
+### Release-namespace mirrors
+
+The CNPG-side Secrets (`agentflow-app-credentials` / `agentflow-migrator-credentials` /
+`agentflow-postgresql-ca-secret`) live in the `agentflow-data` namespace — the bootstrap
+owner's namespace, never the app namespace. The release namespace needs its **own copies**
+(per-role `envFrom` secretRefs render by name in the app namespace, and the migration Job's
+secretRef cannot reference a cross-namespace Secret). For that,
+`scripts/bootstrap-roles.sh --release-namespace <ns>` performs a credential-free
+**mirror**: re-reads the existing `kubernetes.io/basic-auth` Secrets and the operator-generated
+CA Secret, and creates identical `agentflow-app-credentials` / `agentflow-migrator-credentials` /
+`agentflow-postgresql-ca-secret` Secrets in the release namespace — never overwriting an
+existing Secret, never printing or logging any value, never writing anything to Git. The
+CNPG-side Secret is the source of truth; the mirror is the release-namespace projection;
+rotation stays Secret-replacement per the runbook (re-run the bootstrap with the mirror flag to
+propagate a rotated password).
 
 ## Apply / verify
 
 ```bash
 # Idempotent — creates only the missing role Secrets, applies the three manifests,
-# polls the operator for both roles, applies grants.sql, and behaviorally verifies the
-# app-side DDL denial + migrator DDL.
-bash scripts/bootstrap-roles.sh
+# polls the operator for both roles, applies grants.sql, behaviorally verifies the
+# app-side DDL denial + migrator DDL, and (with --release-namespace) mirrors the
+# three release-namespace Secrets (S15-31).
+bash scripts/bootstrap-roles.sh --release-namespace agentflow-local
 
 # Read-only acceptance gate — no cluster access, no changes:
 bash scripts/check-cnpg-bootstrap.sh

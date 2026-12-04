@@ -336,6 +336,10 @@ migrations:
   # secretRef: leave the key absent for the default profile — the Job renders without an
   # envFrom and fails loudly at runtime. Point it at the Secret that carries the three
   # FLYWAY_* variables (see infra/helm/README.md) in the override that provisions one.
+  # S15-31: the local overlay points it at the agentflow-migrator-credentials Secret
+  # (the release-namespace mirror of ADR-029's agentflow_migrator credential) so the Job
+  # runs against the CloudNativePG cluster — the same read-write Service path as the app,
+  # with the same CA mount (postgresql.tls.caSecretRef) and the same networking destination.
   backoffLimit: 2
   activeDeadlineSeconds: 600
   ttlSecondsAfterFinished: 86400

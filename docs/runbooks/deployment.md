@@ -55,7 +55,7 @@ never-do list below.
 ## Image update (the normal upgrade path)
 
 The default chart (`values.yaml`) carries `migrations.enabled: true` and the
-`local` overlay (`values-local.yaml`) disables it (no database in the local demo) —
+`local` overlay (`values-local.yaml`) also enables it (S15-31 — the migration Job is the release step, not a per-replica concern) —
 the procedure is the same either way, with the one honest difference in the
 migration step called out below.
 
@@ -89,7 +89,7 @@ bash scripts/smoke-k8s.sh
 
 Expected: all three Deployments ready (1 replica each), probes 200, the API answering
 `401` unauthenticated, workers past the startup marker, and `SMOKE TEST: PASS` with
-zero failed checks. A `SKIP` — e.g. the migration Job absent in the local overlay, or
+zero failed checks. A `SKIP` — e.g. the migration Job absent in an overlay that disables it, or
 the DB-access / deterministic-workflow checks without a token — means that check is
 honestly not exercised in this environment, never faked.
 
@@ -125,6 +125,12 @@ Migrations are **one controlled step per release**, rendered by the chart as a
   the three `FLYWAY_*` variables are injected by environment, never hard-coded.
   Leave the key absent and the Job renders with no secret `envFrom` and fails loudly
   with the missing-key message instead of booting against a missing database.
+- The Job is **self-sufficient** (S15-31): it renders only the `migrations.secretRef`
+  envFrom — never the app ConfigMap, which is not guaranteed to exist when a
+  `pre-install` hook runs. The migrations ServiceAccount (`<release>-migrations`) is a
+  `pre-install,pre-upgrade` hook (`hook-weight: "-20"`) so the SA exists before the
+  Job (`hook-weight: "-10"`) starts — a Job that references a not-yet-existing SA
+  would hang the release with `ServiceAccount "<release>-migrations" not found`.
 
 **A failed migration aborts the rollout** — the hook fails and the `helm upgrade`
 fails, the Deployments are not updated, and the release stays on its previous
@@ -140,7 +146,7 @@ kubectl describe job/<release>-migrations -n <ns>
 
 Fix the cause (credentials, database reachability, a real checksum mismatch) and
 re-run the same `helm upgrade` — the pre-upgrade hook re-runs with the new tag. If the
-release carries no database (the local overlay disables the Job), say so honestly —
+release carries no database (an overlay disables the Job), say so honestly —
 "migration ordering verified at the render level", never "migration ran".
 
 The migration Job is **one step per release**, never per-replica, and it is not part

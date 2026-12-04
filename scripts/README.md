@@ -294,7 +294,7 @@ Walks the acceptance criterion end to end:
 2. the default rendered manifests carry **one SA per enabled role** (api / workflow-worker / ingestion-worker) plus the **migrations** SA, each carrying `automountServiceAccountToken: false` and a matching `app.kubernetes.io/role` label;
 3. each Deployment references **its own** role SA (`<fullname>-<role>`) and the migration Job references its own (`<fullname>-migrations`) — no workload ever references a shared or another role's SA; every pod spec carries `automountServiceAccountToken: false`;
 4. the rendered set carries **zero RBAC** — no `Role` / `ClusterRole` / `RoleBinding` / `ClusterRoleBinding` and no `cluster-admin` anywhere — and no pod references the bare pre-S15-12 shared SA;
-5. the local overlay renders the three role SAs (no migrations SA — the Job is disabled) and no `kind: Job` at all;
+5. the local overlay renders the four SAs (the three roles + the migrations Job — the overlay enables the Job) and exactly one `kind: Job`;
 6. a self-test proves the gate fails on a planted `ClusterRoleBinding` document and on a planted `automountServiceAccountToken: true` in a Deployment — a gate that cannot fail is not a gate.
 
 The chart never renders RBAC at all: the app holds no Kubernetes API token, it never runs under the cluster-admin identity, and the SA token is never auto-mounted (the render is hard-coded `automountServiceAccountToken: false` — no knob). `serviceAccount.create: false` is the only switch — the chart then renders no SA manifests and the workloads reference pre-created external SAs.
@@ -315,7 +315,7 @@ Walks the acceptance criterion end to end:
 4. the default render carries **no ingress rule anywhere** — the default profile is fail-closed;
 5. every egress rule is **namespace+port only** — `to:` entries carry only `namespaceSelector` with `kubernetes.io/metadata.name` in `{kube-system, <release namespace>}`; `ports:` rules carry only the declared ports (53 / 5432 / 6379 / 9092 / 8080); the gate rejects `ipBlock`, `0.0.0.0/0`, `hostNetwork` or `external` anywhere in the render, and per-role drift — the API carries the full default set (postgres/redis/Kafka/Keycloak), the workers carry no Keycloak, the Job carries only postgres;
 6. a prod-like render (`networkPolicy.ingress.allowedFrom` set on the api role) carries **exactly one** ingress rule — from the declared identity at the service port — and the workers stay deny-all;
-7. the local overlay renders policy-free **ingress** (deny-all) with three role policies (no Job policy — the Job is disabled);
+7. the local overlay renders policy-free **ingress** (deny-all) with four role policies (the three roles + the migrations Job — the overlay enables it);
 8. self-tests prove the gate fails on a planted `ipBlock` egress rule and a planted worker ingress rule — a gate that cannot fail is not a gate.
 
 Every NetworkPolicy the chart renders is fail-closed by construction: `policyTypes: [Ingress, Egress]` on every workload, no ingress rule by default, and the egress rules are additive on top of the default set — `networkPolicy.egress.destinations` is the only knob, declaring extra in-namespace destinations (e.g. an internal S3 endpoint), never a CIDR or a host.
@@ -409,10 +409,10 @@ token value is never printed (the run header reports only "present"/"absent").
 **Not run (honest).** This gate is not a CI job — the release pipeline does not exist
 in this repository yet, so the script is the deliverable and a CI wiring is a follow-up
 (the local demo cluster — no database, no broker by design — reports the DB access and
-deterministic-workflow checks as SKIP, and the absent migration Job as SKIP). The
-migration Job's `kubectl wait` path is exercised when a release carries a Job (default
-overlay); the local overlay disables it. No resource-envelope re-tune — the budgets stay
-as rendered.
+deterministic-workflow checks as SKIP). The migration Job's `kubectl wait` path is
+exercised against a release that carries a Job (both the default overlay and the local
+overlay, which enables it since S15-31); a release that carries no Job reports SKIP,
+never faked. No resource-envelope re-tune — the budgets stay as rendered.
 
 ## `get-service-token.sh` (S15-21)
 
@@ -541,7 +541,14 @@ superuser/createdb/createrole), applies `grants.sql` in-pod (schema `USAGE + CRE
 the migrator, `USAGE` for the app, existing-table DML, default privileges for future
 tables/sequences), and behaviorally verifies: migrator DDL succeeds, the app's DML succeeds,
 the app's DDL/superuser/cross-role access is denied. The app credential is never on the command
-line — the behavioral probe pod reads only its own Secret via `envFrom`. See
+line — the behavioral probe pod reads only its own Secret via `envFrom`.
+
+With `--release-namespace NS` (S15-31) the script also mirrors the three release-namespace
+Secrets into the release namespace — `agentflow-app-credentials` (runtime),
+`agentflow-migrator-credentials` (the Flyway Job) and `agentflow-postgresql-ca-secret` (the
+operator-generated CA the Job mounts for `verify-full` TLS). The CNPG-side Secret is the
+operator-consumed source of truth; the mirror is created only when missing (never
+overwritten), never printed, never written into Git. See
 `infra/postgresql/bootstrap/README.md` for the manifest contract and the rotation runbook
 `docs/runbooks/postgresql-bootstrap.md`.
 
@@ -568,6 +575,38 @@ Four gates, fail-closed:
 It is the local S15-29 acceptance check, wired as the `cnpg-bootstrap-gate` job in
 `.github/workflows/security.yml` — it does not apply anything to the cluster (that is the
 operator's job, run by `scripts/bootstrap-roles.sh`).
+
+## `check-cnpg-migration.sh` (S15-31)
+
+The read-only migration-Job acceptance gate — no cluster access beyond the render, no changes.
+
+```bash
+bash scripts/check-cnpg-migration.sh
+```
+
+Four gates, fail-closed:
+1. **Schema + render gates** — `helm lint` (default + local overlay — the values schema
+   validates the `migrations` block, no credential values anywhere) and `helm template`
+   both renders carry the Job.
+2. **Rendered Job contract** — the Job is the self-sufficient release step:
+   `pre-install,pre-upgrade` hook (`hook-weight: "-10"`), `hook-delete-policy:
+   before-hook-creation`, bounded (`backoffLimit` / `activeDeadlineSeconds` /
+   `ttlSecondsAfterFinished`), the app image with the in-repo `FlywayMigrate` entry point,
+   the read-only CA mount, the read-only tmpfs mount, the 10001 non-root contract. The
+   envFrom carries **only** the `migrations.secretRef` (name only, never a value) — the
+   Job never renders an app ConfigMap (it is not guaranteed to exist at pre-install time).
+3. **Local overlay wiring** — the local overlay enables the Job (`migrations.enabled: true`)
+   plus the `agentflow-migrator-credentials` secretRef (`optional: false`), the read-write Service
+   host, the `AGENTFLOW_DB_TLS_VERIFY_FULL=true` verification, the CA mount and the
+   `agentflow-data` postgres egress destination.
+4. **Self-test** — planted tampering must FAIL (the same predicate Gate 1 uses, replayed
+   on a mutated Job): a hook narrowed to `pre-install` only, a rendered `ca.key`, the
+   migrator secretRef renamed to the app credential. A gate that cannot fail is not a gate.
+
+It is the local S15-31 acceptance check, wired as the `cnpg-migration-gate` job in
+`.github/workflows/security.yml` — it never applies anything to the cluster. The migration
+actually runs in the release (`pre-install`/`pre-upgrade` hook), and the release deploy is
+the live proof.
 
 ## `smoke-storage-k8s.sh` (S15-25)
 

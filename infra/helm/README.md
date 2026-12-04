@@ -23,7 +23,7 @@ env; the API role carries **no** consumer flag, so it never starts a worker. Sec
 ```text
 Chart.yaml          chart metadata (apiVersion v2)
 values.yaml         defaults — per-role flags/replicas/resources/secretRefs, no secrets
-values-local.yaml   local kind-cluster overlay (image tag local, one name-only secretRef per role, ingress and migration Job disabled)
+values-local.yaml   local kind-cluster overlay (image tag local, one name-only secretRef per role, ingress disabled and migration Job enabled)
                      networkPolicies stay enabled — the local kind cluster carries no ingress controller, so the
                      policies render deny-all ingress exactly like the default render
 values.schema.json  JSON schema for the values — helm lint fails on any missing/extra/mistyped key
@@ -121,6 +121,20 @@ Secrets live **outside** the chart, the values files, the ConfigMap and the repo
 
 The values files and the whole rendered manifest set are gated by `scripts/check-helm-secrets.sh`: no credential-like key, no credential-shaped value, no secret material in the default overlay, the local overlay, the packaged release artifact, `.env.example` or any tracked `.env` — only placeholders (`CHANGEME`, `<...>`, `${...}`) and the pinned `sha256` digest. The local fixture (`values-local.yaml`) renders the same one ref into every role — that is the point of the local overlay, not a production topology; a production profile would give each role its own Secret via its own ref.
 
+### Service account hook (S15-31)
+
+The migration Job's SA (`<release>-migrations`) is rendered as a **Helm
+`pre-install,pre-upgrade` hook** (`hook-weight: "-20"` — the SA exists before the
+migration Job, which is `hook-weight: "-10"`, starts). Without this ordering, a Job
+referenced by its SA would be created before the SA existed and would hang the release
+with `ServiceAccount "<release>-migrations" not found`; the hook guarantees the SA
+exists first. The migrations SA is rendered as a hook only — never as a normal release
+document — so the SA and the Job are created together at hook weight and the normal
+release never carries a duplicate. The Deployments reference their own SAs by name (plain
+release documents, created by the release itself) — the app never uses the hook.
+The SA is `automountServiceAccountToken: false` (token never auto-mounted) and carries no
+RBAC (S15-12).
+
 ### Migration Job (S15-10)
 
 One **controlled** migration step per release — never a per-replica concern and never
@@ -151,11 +165,17 @@ The Job gets no `secretRef` unless one is declared: `migrations.secretRef` (opti
 `FlywayMigrate` reads from the environment; the Gradle task passes the same three as `-D`
 flags). Leave the key absent and the Job renders with no `envFrom` secret — it then fails
 loudly at runtime with the exact missing-key message instead of booting against a missing
-database. The ConfigMap is wired as always (the same non-secret config as the roles).
+database. The Job carries **only** the `migrations.secretRef` envFrom (name only) — it is
+self-sufficient by construction: it never reads the app ConfigMap (which is not guaranteed
+to exist when a `pre-install` hook runs) and never renders a value. A value in the chart is
+rejected by schema and forbidden by the gate.
 
-The local overlay (`values-local.yaml`) disables the Job (`migrations.enabled: false`) —
-the local demo has no database; the default chart renders it enabled, so the release
-artifact always carries the controlled migration step.
+The local overlay (`values-local.yaml`) **enables** the Job (`migrations.enabled: true`) plus
+the `agentflow-migrator-credentials` secretRef, wired against the read-write Service with
+TLS verification (`AGENTFLOW_DB_TLS_VERIFY_FULL=true`, the read-only CA mount — see
+`infra/postgresql/cluster/cluster-local.yaml`). The local demo is the release artifact's
+normal path: the migration Job runs against the same CloudNativePG read-write Service the
+app connects to, before any Deployment is created or updated.
 
 ### External exposure (S15-11)
 
