@@ -62,13 +62,13 @@ spec:
         - protocol: TCP
           port: 53
     {{- end }}
-    {{- $ns := $.Values.networkPolicy.egress.namespace | default $.Release.Namespace }}
+    {{- $defaultNs := $.Values.networkPolicy.egress.namespace | default $.Release.Namespace }}
     {{- range $.Values.networkPolicy.egress.destinations }}
     {{- if has $role .roles }}
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ $ns | quote }}
+              kubernetes.io/metadata.name: {{ (.namespace | default $defaultNs) | quote }}
           {{- with .podSelector }}
           podSelector:
             matchLabels:
@@ -116,13 +116,13 @@ spec:
         - protocol: TCP
           port: 53
     {{- end }}
-    {{- $ns := $.Values.networkPolicy.egress.namespace | default $.Release.Namespace }}
+    {{- $defaultNs := $.Values.networkPolicy.egress.namespace | default $.Release.Namespace }}
     {{- range $.Values.networkPolicy.egress.destinations }}
     {{- if has "migrations" .roles }}
     - to:
         - namespaceSelector:
             matchLabels:
-              kubernetes.io/metadata.name: {{ $ns | quote }}
+              kubernetes.io/metadata.name: {{ (.namespace | default $defaultNs) | quote }}
           {{- with .podSelector }}
           podSelector:
             matchLabels:

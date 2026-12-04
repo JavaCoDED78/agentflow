@@ -32,9 +32,11 @@ owner) is operator-managed and is **not** part of this contract.
 
 **Minimal access for workloads.** The API/Workers consume only `agentflow-app-credentials`
 (via `envFrom`/`secretRef`). The Flyway Job consumes only `agentflow-migrator-credentials`.
-No workload references both. Today the migration Job is disabled in the local profile
-(`infra/helm/agentflow/values-local.yaml`); the wiring lands with S15-30/S15-31 — this
-bootstrap provides the roles and credentials those tasks consume, not their connectivity.
+No workload references both. The app-side connectivity (S15-30) is landed — the chart renders the
+`postgresql` block and the app connects with `verify-full` TLS — but the migration Job is still
+disabled in the local profile (`infra/helm/agentflow/values-local.yaml`) and the release ordering
+lands with S15-31; this bootstrap provides the roles and credentials those tasks consume, not
+their connectivity.
 
 ## Apply / verify
 

@@ -148,7 +148,8 @@ the migration Job gets the `migrations` role (already declared in `values.yaml`)
 **Secrets** — never in Git, ConfigMaps or values:
 
 - `agentflow-app-credentials` — the runtime application role's password, referenced by the API/
-  Workers (S15-30) — never the migration path.
+  Workers (S15-30 — envFrom secretRef carrying the single key `AGENTFLOW_DB_PASSWORD`, the
+  release-namespace mirror of the CNPG-side Secret) — never the migration path.
 - `agentflow-migrator-credentials` — the Flyway role's password, referenced by the migration Job
   (S15-31) — never the runtime app.
 - `agentflow-app` (operator-managed `<cluster>-app` Secret) — the bootstrap owner's password;
@@ -288,12 +289,15 @@ owner-facing contract and live evidence live in the cluster README
 - **Plan:** `S02-22` (this decision), `S13-23` (PostgreSQL server metrics — the split in §8),
   `S15-xx` (deployment tasks: operator install, cluster deploy, migration Job, restore drill).
 - **Landed:** the operator install (`S15-26`), the Cluster CR for the local profile
-  (`S15-27`), the PVC/StorageClass/resources contract (`S15-28`, §9) and the database
+  (`S15-27`), the PVC/StorageClass/resources contract (`S15-28`, §9), the database
   bootstrap/roles/credentials contract (`S15-29`, §5 + [ADR-029](../adr/ADR-029-postgresql-bootstrap-roles-credentials.md))
-  — all in the local kind cluster, verified live.
+  and the app-side connection wiring (`S15-30`, the chart `postgresql` block — read-write Service
+  DNS, TLS verify-full with the operator-generated CA, pool budget, liveness/readiness split — see
+  [`docs/deployment/postgresql.md`](../deployment/postgresql.md)) — all in the local kind cluster,
+  verified live.
 - **Follow-ups (not done by `S02-22`, not landed yet):**
-  - Migration Job wiring and the app's postgres dependency (`dependencies.postgres.namespace`)
-    — `S15-31`/`S15-30`.
+  - Migration Job wiring and the release ordering (`dependencies.postgres.namespace` is recorded
+    in the chart; the Job itself is `S15-31`) — `S15-31`.
   - A restore drill (`recovery` bootstrap into a separate Cluster) — same class as the
     `S15-24`/`S15-25` Garage backup/restore tasks, executed against the `ha-test` overlay.
     `S15-34` owns it.

@@ -39,4 +39,21 @@ data:
   AGENTFLOW_OBJECT_STORAGE_BUCKET: {{ .Values.storage.bucket | quote }}
   AGENTFLOW_OBJECT_STORAGE_REGION: {{ .Values.storage.region | quote }}
 {{- end }}
+# The PostgreSQL wiring rendered from the dedicated postgresql block (S15-30): the
+# non-secret host/port/name/username the kubernetes profile reads, the TLS contract
+# (AGENTFLOW_DB_TLS_ENABLED / AGENTFLOW_DB_CA_CERT_PATH) — the CA is the operator-generated
+# self-signed CNPG CA, mounted into the workload at the same path the app expects (mounted
+# from the caSecretRef secret, see deployment.yaml — never a value). The runtime password
+# is delivered via envFrom secretRef to each role (S15-09).
+{{- if .Values.postgresql.enabled }}
+  AGENTFLOW_DB_ENABLED: "true"
+  AGENTFLOW_DB_HOST: {{ .Values.postgresql.host | quote }}
+  AGENTFLOW_DB_PORT: {{ .Values.postgresql.port | quote }}
+  AGENTFLOW_DB_NAME: {{ .Values.postgresql.name | quote }}
+  AGENTFLOW_DB_USERNAME: {{ .Values.postgresql.username | quote }}
+  AGENTFLOW_DB_TLS_ENABLED: {{ .Values.postgresql.tls.enabled | quote }}
+  AGENTFLOW_DB_CA_CERT_PATH: "/etc/agentflow/db-ca/ca.crt"
+{{- else }}
+  AGENTFLOW_DB_ENABLED: "false"
+{{- end }}
 {{- end }}

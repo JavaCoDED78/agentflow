@@ -335,24 +335,34 @@ management:
         # to ON (posting to localhost:4318 on a schedule). Metrics ship through the Prometheus
         # scrape endpoint (S13-02), never through OTLP push — keep the push exporter off.
         enabled: false
-  # Availability probes (S15-08) — the orchestrator's startup/readiness/liveness semantics.
+  # Availability probes (S15-08, S15-30) — the orchestrator's startup/readiness/liveness semantics.
   #
-  # The `liveness`/`readiness` groups are backed by the process-level `livenessState`/
-  # `readinessState` indicators — deliberately NO external-provider indicator (Redis, Garage,
-  # ...): a transient provider outage must never restart an otherwise healthy pod. Do NOT
-  # declare an explicit `health.group.<name>.include: []` instead — Boot's
-  # `IncludeExcludeHealthContributorMembership` treats an empty include set as "all indicators"
+  # The `liveness` group is backed by the process-level `livenessState` indicator —
+  # deliberately NO external-provider indicator: a transient provider outage must never restart
+  # an otherwise healthy pod. Do NOT declare an explicit `health.group.<name>.include: []` instead —
+  # Boot's `IncludeExcludeHealthContributorMembership` treats an empty include set as "all indicators"
   # (an empty include is not an empty group), so the probes would fail on a down provider.
+  #
+  # The `readiness` group is wired everywhere with the process-level `readinessState` member
+  # (S15-30): the database reachability indicator is added at runtime by
+  # DatabaseReadinessGroupPostProcessor when the database contract is enabled, so the API is Ready
+  # only when the database answers when one is configured. The group is deliberately declared with
+  # only `readinessState` at config level — Boot validates every config-declared member against the
+  # contributor registry at startup, and the database contributor may be absent (the contract is
+  # optional), so an absent member can never be declared in the yml.
   # The bare `/actuator/health` still aggregates every indicator as an operator observation
-  # (e.g. `/actuator/health` 503 with a down Redis), and the local/kubernetes profiles group
-  # Redis under the non-critical `cache` group — `/actuator/health/cache` reports DOWN while
-  # the probes stay UP. `add-additional-paths` stays off so the probes keep the
+  # (e.g. `/actuator/health` 503 with a down Redis), and the local/kubernetes profiles group Redis
+  # under the non-critical `cache` group — `/actuator/health/cache` reports DOWN while the probes
+  # stay UP. `add-additional-paths` stays off so the probes keep the
   # `/actuator/health/{liveness,readiness}` paths the chart's probes point at.
   endpoint:
     health:
       probes:
         enabled: true
         add-additional-paths: false
+      group:
+        readiness:
+          include: readinessState
 
 # OpenAPI contract (S03-12). The description is generated deterministically from the running
 # application and checked in under contracts/openapi/; the generation order is stable, so a diff

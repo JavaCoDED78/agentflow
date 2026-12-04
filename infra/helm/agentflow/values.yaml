@@ -237,12 +237,43 @@ storage:
   bucket: "agentflow"
   region: "garage"
 
-# Probes against the actuator health groups (S15-08). Startup proves the app is up and
+# PostgreSQL (S15-30) — the app's primary datastore, the source of truth (ADR-002/ADR-009).
+# This chart does not render the cluster itself (the CloudNativePG operator in the
+# namespace does — see infra/postgresql/); it only renders the non-secret wiring the
+# kubernetes profile reads: AGENTFLOW_DB_ENABLED / _HOST / _PORT / _NAME / _USERNAME /
+# _TLS_ENABLED / _CA_CERT_PATH. Credentials never ride in this block — the runtime password
+# arrives via a per-role secretRef (the runtime Secret provisioned by scripts/bootstrap-roles.sh —
+# the `agentflow-app` role, ADR-029), naming only the Secret. The CA (the operator-generated
+# self-signed CNPG CA) is the one credential-adjacent artifact this block references: the chart
+# mounts the named CA Secret as a read-only file into every role's workload
+# (/etc/agentflow/db-ca/ca.crt), and the app verifies the server certificate against it
+# (sslmode=verify-full).
+postgresql:
+  enabled: false
+  # host is REQUIRED when enabled=true (the schema enforces it — the kubernetes
+  # profile has no default host). Set it to the CNPG cluster's read-write Service
+  # (<cluster>-rw, ClusterIP, never the primary Service name):
+  #   agentflow-rw (with egress to the agentflow-data namespace)
+  # port: 5432 (default)
+  name: "agentflow"   # the CNPG database — created by the bootstrap (infra/postgresql/bootstrap/database.yaml)
+  username: "agentflow_app"  # the least-privilege role (ADR-029) — NOT the bootstrap admin role
+  tls:
+    # TLS (the CNPG contract, ADR-028 — plain HTTP is not a supported shape). The CA is
+    # the operator-generated self-signed CA of the cluster: verify the server certificate
+    # against it (verify-full) rather than trusting any impostor endpoint.
+    enabled: true
+    # name of the Secret carrying the CA certificate (ca.crt) — REQUIRED when
+    # tls.enabled=true (the schema enforces it). The S15-29 bootstrap controller renders
+    # this Secret by default; override the name if your cluster uses a different one.
+    caSecretRef: "agentflow-postgresql-ca-secret"
+
+# Probes against the actuator health groups (S15-08, S15-30). Startup proves the app is up and
 # listening — it hits the same process-level availability group as the liveness probe, so a
-# slow boot (and a transient provider outage) never fails it. Readiness reports the same
-# process-level state; the aggregates (the bare /actuator/health and the non-critical
-# /actuator/health/cache) are operator observations, not pod re-routing signals. The health
-# groups are permitAll (no token needed).
+# slow boot (and a transient provider outage) never fails it. Readiness now reports the
+# database-aware group (readinessState + the database contributor, S15-30): the pod is not
+# Ready until the database answers — a down database removes the pod from rotation without
+# restarting it (liveness stays process-level). The health groups are permitAll
+# (no token needed).
 probes:
   startup:
     httpGet:

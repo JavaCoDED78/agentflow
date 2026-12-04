@@ -301,6 +301,145 @@ class DatabaseConfigurationTest {
     }
   }
 
+  // --- TLS (S15-30) ──────────────────────────────────────────────────────────
+
+  @Test
+  void tls_enabled_without_ca_cert_path_fails_startup_with_a_clear_message() {
+    AgentFlowProperties properties = validProperties();
+    properties.getDatabase().getTls().setEnabled(true);
+    properties.getDatabase().getTls().setCaCertPath("");
+
+    assertThatThrownBy(() -> barePool(properties))
+        .as("enabled TLS with a blank CA path must fail fast with a clear message")
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("ca-cert-path")
+        .hasMessageContaining("agentflow.database.tls.enabled");
+  }
+
+  @Test
+  void tls_enabled_with_a_missing_ca_file_fails_startup_with_a_clear_message(
+      @org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+    AgentFlowProperties properties = validProperties();
+    java.nio.file.Path missing = tempDir.resolve("no-such-ca.crt");
+    properties.getDatabase().getTls().setEnabled(true);
+    properties.getDatabase().getTls().setCaCertPath(missing.toString());
+
+    assertThatThrownBy(() -> barePool(properties))
+        .as("enabled TLS pointing at a missing CA file must fail fast with the path")
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(missing.toString());
+  }
+
+  @Test
+  void valid_tls_config_builds_a_verify_full_url_with_the_ca_path(
+      @org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+    java.nio.file.Path ca = tempDir.resolve("ca.crt");
+    try {
+      java.nio.file.Files.writeString(
+          ca, "-----BEGIN CERTIFICATE-----\nfake\n" + "-----END CERTIFICATE-----\n");
+    } catch (java.io.IOException e) {
+      throw new IllegalStateException(e);
+    }
+    AgentFlowProperties properties = validProperties();
+    properties.getDatabase().getTls().setEnabled(true);
+    properties.getDatabase().getTls().setCaCertPath(ca.toString());
+
+    HikariDataSource pool = barePool(properties);
+    try {
+      assertThat(pool.getJdbcUrl())
+          .as("the URL is composed with sslmode=verify-full and the CA root path")
+          .contains("sslmode=verify-full")
+          .contains("sslrootcert=" + ca.toString())
+          .contains("connectTimeout=10");
+      // The URL must never carry the password.
+      assertThat(pool.getJdbcUrl()).doesNotContain(CANARY_PASSWORD);
+    } finally {
+      pool.close();
+    }
+  }
+
+  @Test
+  void the_startup_log_line_reports_the_tls_mode(
+      @org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
+    java.nio.file.Path ca = tempDir.resolve("ca.crt");
+    try {
+      java.nio.file.Files.writeString(
+          ca, "-----BEGIN CERTIFICATE-----\nfake\n" + "-----END CERTIFICATE-----\n");
+    } catch (java.io.IOException e) {
+      throw new IllegalStateException(e);
+    }
+    AgentFlowProperties properties = validProperties();
+    properties.getDatabase().getTls().setEnabled(true);
+    properties.getDatabase().getTls().setCaCertPath(ca.toString());
+
+    ch.qos.logback.classic.Logger logger =
+        (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(DatabaseConfiguration.class);
+    ch.qos.logback.classic.Level originalLevel = logger.getLevel();
+    logger.setLevel(ch.qos.logback.classic.Level.INFO);
+    ch.qos.logback.core.read.ListAppender<ch.qos.logback.classic.spi.ILoggingEvent> appender =
+        new ch.qos.logback.core.read.ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      DatabaseConfiguration config = new DatabaseConfiguration();
+      javax.sql.DataSource pool = config.dataSource(properties, envWithPassword());
+      try {
+        java.util.List<String> messages =
+            appender.list.stream()
+                .map(ch.qos.logback.classic.spi.ILoggingEvent::getFormattedMessage)
+                .toList();
+        assertThat(messages)
+            .as("the startup log must carry the TLS mode")
+            .anyMatch(message -> message.contains("verify-full"));
+        // And the TLS path must not be accompanied by the password.
+        assertThat(messages).noneMatch(message -> message.contains(CANARY_PASSWORD));
+      } finally {
+        ((HikariDataSource) pool).close();
+      }
+    } finally {
+      logger.detachAppender(appender);
+      if (originalLevel != null) {
+        logger.setLevel(originalLevel);
+      } else {
+        logger.setLevel(null);
+      }
+    }
+  }
+
+  // --- the database health indicator (S15-30) ────────────────────────────────────
+
+  @Test
+  void enabled_context_exposes_the_database_health_indicator() {
+    runner(
+            "agentflow.database.enabled=true",
+            "agentflow.database.host=db.test",
+            "agentflow.database.name=agentflow",
+            "agentflow.database.username=test-user",
+            "spring.datasource.password=" + CANARY_PASSWORD)
+        .run(
+            context -> {
+              String[] names =
+                  context.getBeanNamesForType(
+                      org.springframework.boot.health.contributor.HealthIndicator.class);
+              assertThat(names)
+                  .as("the database health indicator is created with the pool")
+                  .containsExactly("databaseHealthIndicator");
+            });
+  }
+
+  @Test
+  void disabled_by_default_starts_with_no_database_health_indicator() {
+    runner()
+        .run(
+            context -> {
+              assertThat(context.getStartupFailure()).isNull();
+              assertThat(
+                      context.getBeanNamesForType(
+                          org.springframework.boot.health.contributor.HealthIndicator.class))
+                  .isEmpty();
+            });
+  }
+
   // --- helpers ────────────────────────────────────────────────────────────────
 
   /**

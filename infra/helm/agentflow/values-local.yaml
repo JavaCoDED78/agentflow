@@ -52,17 +52,28 @@ roles:
       # wiring carries the runtime Secret (provisioned by scripts/garage-provision-k8s.sh).
       - name: agentflow-garage-runtime-secret
         optional: false
+      # The runtime database credential (S15-30) — the app consumes only the runtime Secret
+      # (agentflow-app-credentials, single key AGENTFLOW_DB_PASSWORD — provisioned by
+      # scripts/bootstrap-roles.sh --release-namespace agentflow-local; the CNPG-side
+      # Secret is the operator-consumed source of truth, the release-namespace mirror is what
+      # the envFrom renders in).
+      - name: agentflow-app-credentials
+        optional: false
   workflow-worker:
     secretRefs:
       - name: agentflow-local-secrets
         optional: false
       - name: agentflow-garage-runtime-secret
         optional: false
+      - name: agentflow-app-credentials
+        optional: false
   ingestion-worker:
     secretRefs:
       - name: agentflow-local-secrets
         optional: false
       - name: agentflow-garage-runtime-secret
+        optional: false
+      - name: agentflow-app-credentials
         optional: false
 
 # Keycloak (S15-21) — the in-cluster Keycloak chart (infra/helm/keycloak). The issuer
@@ -88,8 +99,31 @@ storage:
   bucket: "agentflow"
   region: "garage"
 
-# Migrations — the LOCAL demo has no database (the compose stack starts none), so the
-# Job is disabled here. The default chart (values.yaml) renders it enabled: point it at the
+# PostgreSQL (S15-30) — the in-cluster CloudNativePG cluster (infra/postgresql/cluster/
+# cluster-local.yaml). The wiring is the non-secret contract: host/port/database/username
+# and the TLS contract (verify-full against the operator-generated self-signed CA, mounted
+# at /etc/agentflow/db-ca/ca.crt from the agentflow-postgresql-ca-secret Secret).
+#
+# Credentials never ride in this overlay — the runtime password arrives via the per-role
+# secretRef (agentflow-app-credentials, provisioned by scripts/bootstrap-roles.sh — the
+# `agentflow_app` role, ADR-029). The CA Secret is created out of band (it is the
+# operator-generated CA of the cluster — never written by the app).
+postgresql:
+  enabled: true
+  # The CNPG cluster's read-write Service — NEVER the Pod IP or the primary Service.
+  # The cluster lives in the agentflow-data namespace (ADR-028).
+  host: "agentflow-rw"
+  port: 5432
+  name: "agentflow"
+  username: "agentflow_app"
+  tls:
+    enabled: true
+    caSecretRef: "agentflow-postgresql-ca-secret"
+
+# Migrations — the LOCAL demo has no migrator Secret yet (S15-31 wires the migration Job to
+# CloudNativePG lifecycle — the default chart renders it enabled against the read-write Service).
+# Until that task lands, the Job stays disabled: running it would fail loudly without the
+# migrator Secret (no passwords in Git). Point the default chart's migrations block at the
 # real local database when you are about to run real migrations.
 migrations:
   enabled: false
@@ -105,12 +139,30 @@ migrations:
 ingress:
   enabled: false
 
-# Network policies (S15-13) — left at the defaults (enabled, deny-all ingress). The local
-# kind cluster carries no ingress controller, so no ingress rule is declared here either:
-# the api policy carries no ingress rule in the local overlay, exactly like the default
-# render. The policies ARE rendered — a local kind cluster with the kindnet plugin enforces
-# them, which is the point of keeping the local fixture honest. The egress rules stay
-# bounded to (namespace, ports) — the same default set covers the local demo (the Keycloak
-# endpoint is reached through the configured issuer, which is the same backing service).
+# Network policies (S15-13) — enabled. The policies ARE rendered — a local kind cluster with
+# the kindnet plugin enforces them, which is the point of keeping the local fixture honest.
+# The local demo is reached through kubectl/port-forward (no ingress), so no ingress rule
+# is declared — the api policy carries none, exactly like the default render.
+#
+# The CNPG cluster lives in the separate `agentflow-data` namespace (ADR-028), so the
+# postgres destination carries a per-destination namespace override — the only egress rule
+# that crosses into another namespace. The other destinations stay in the release namespace;
+# the destination list is re-declared whole because overlay arrays replace the default list.
 networkPolicy:
   enabled: true
+  dns: true
+  egress:
+    destinations:
+      - name: postgres
+        namespace: agentflow-data
+        ports: [5432]
+        roles: [api, workflow-worker, ingestion-worker, migrations]
+      - name: redis
+        ports: [6379]
+        roles: [api, workflow-worker, ingestion-worker]
+      - name: kafka
+        ports: [9092]
+        roles: [api, workflow-worker, ingestion-worker]
+      - name: keycloak
+        ports: [8080]
+        roles: [api]
