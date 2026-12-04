@@ -307,18 +307,20 @@ owner-facing contract and live evidence live in the cluster README
   bootstrap/roles/credentials contract (`S15-29`, §5 + [ADR-029](../adr/ADR-029-postgresql-bootstrap-roles-credentials.md)),
   the app-side connection wiring (`S15-30`, the chart `postgresql` block — read-write Service
   DNS, TLS verify-full with the operator-generated CA, pool budget, liveness/readiness split — see
-  [`docs/deployment/postgresql.md`](../deployment/postgresql.md)), and the Flyway migration Job
+  [`docs/deployment/postgresql.md`](../deployment/postgresql.md)), the Flyway migration Job
   wired to the CloudNativePG lifecycle (`S15-31`, the chart `migrations` block — self-sufficient
   `pre-install/pre-upgrade` hook, `agentflow-migrator-credentials`, read-write Service +
-  TLS verify-full, `scripts/check-cnpg-migration.sh` — see [ADR-010](../adr/ADR-010-database-migrations.md)
-  and [`docs/runbooks/deployment.md`](../runbooks/deployment.md)) — all in the local kind cluster,
-  verified live.
+  TLS verify-full, `scripts/check-cnpg-migration.sh` — see [ADR-008](../adr/ADR-008-database-migrations.md)
+  and [`docs/runbooks/deployment.md`](../runbooks/deployment.md)), and the backup path (`S15-32`,
+  the Barman Cloud Plugin — WAL archiving + nightly `ScheduledBackup` + 30d retention + a live
+  PITR drill in a separate Cluster, verified 2026-12-04 — see
+  [`infra/postgresql/backup/README.md`](../../infra/postgresql/backup/README.md),
+  [`docs/runbooks/postgresql-backup-restore.md`](../runbooks/postgresql-backup-restore.md) and
+  [ADR-028](../adr/ADR-028-postgresql-kubernetes.md)) — all in the local kind cluster, verified live.
 - **Follow-ups (not done by `S02-22`, not landed yet):**
-  - A restore drill (`recovery` bootstrap into a separate Cluster) — same class as the
-    `S15-24`/`S15-25` Garage backup/restore tasks, executed against the `ha-test` overlay.
-    `S15-34` owns it.
-  - The Garage S3 compatibility test and the backup-target decision (plugin + Garage) — a
-    separate task, required before the backup path is enabled. `S15-32`.
-  - A deployment/configuration reference entry for the operator/plugin/image versions in
-    `docs/deployment/` — the `S15-28` storage/resource values land in
-    `docs/deployment/configuration.md`; the plugin values stay pending with `S15-32`.
+  - The restore drill against the `ha-test` overlay + PVC-loss restore (`recovery` bootstrap
+    into a separate Cluster after a simulated PVC loss) + measured RTO/RPO — `S15-34` owns it.
+    (S15-32 verified the backup path against the local single-instance profile — WAL archiving,
+    a completed base backup, a PITR drill with schema/extensions/Flyway rows/control records.)
+  - The deployment/configuration reference for the plugin/image versions is pinned in
+    `docs/deployment/configuration.md` (the Backup row, S15-32); nothing stays pending with this task.

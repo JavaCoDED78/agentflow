@@ -1,0 +1,65 @@
+# AgentFlow backup ObjectStore — LOCAL/DEMO profile (S15-32, ADR-028).
+#
+# The single source of truth for the S3-compatible backup target the
+# Barman Cloud Plugin (0.9.0 / appVersion v0.16.0) writes base backups and
+# archived WAL to. Applied by the operator (never GitOps) — see the README.
+#
+# Rules (ADR-028 §5):
+#  - the `serverName` is deliberately ABSENT: the ObjectStore is retained
+#    only for API compatibility with the in-tree barmanObjectStore and must
+#    always be left empty; the Cluster's plugin configuration defines the
+#    server name (the cluster name by default).
+#  - the credentials Secret (`agentflow-backup-credentials`) is created
+#    out of band with a least-privilege bucket key — never in Git, never
+#    in values, never in the manifests. The keys are the same two names
+#    the app runtime Secret uses (`AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` /
+#    `AGENTFLOW_OBJECT_STORAGE_SECRET_KEY`) — the same repo convention,
+#    a different bucket and a different key.
+#  - `s3AddressingStyle: path` — the endpoint is an in-cluster HTTP service
+#    (no virtual-host resolution possible), so bucket names appear as
+#    `endpoint/bucket/key`, never `bucket.endpoint/key`.
+#  - `endpointURL` is the **fully-qualified** service DNS: the Barman Cloud plugin
+#    runs in `agentflow-data` while Garage lives in `agentflow-local`, and a
+#    short service name would only resolve inside one namespace.
+#  - retention is 30d (ADR-028 default): the recovery window the demo
+#    profile offers. It is applied by the plugin, every ~30 minutes.
+#  - NO connection-string, username or password is present in this file.
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: agentflow-backups
+  namespace: agentflow-data
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: database
+    agentflow.io/profile: local-single-instance
+spec:
+  configuration:
+    destinationPath: "s3://agentflow-backups/"
+    endpointURL: "http://agentflow-garage-agentflow-garage.agentflow-local.svc.cluster.local:3900"
+    s3AddressingStyle: path
+    s3Credentials:
+      accessKeyId:
+        name: agentflow-backup-credentials
+        key: AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY
+      secretAccessKey:
+        name: agentflow-backup-credentials
+        key: AGENTFLOW_OBJECT_STORAGE_SECRET_KEY
+    wal:
+      compression: gzip
+    data:
+      compression: gzip
+  # Applied by the plugin (every ~30 minutes by default). 30d is the
+  # ADR-028 default — the demo profile's recovery window.
+  retentionPolicy: "30d"
+  # The plugin runs as a sidecar next to each PostgreSQL instance. Keep the
+  # sidecar bounded — a demo profile has no SLO budget for it.
+  instanceSidecarConfiguration:
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "128Mi"
+      limits:
+        cpu: "500m"
+        memory: "256Mi"

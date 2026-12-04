@@ -425,7 +425,10 @@ the runtime credential.
 - The app's egress to Garage (port 3900) is wired by the **app chart's** storage block
   (S15-23) — the three storage roles egress to the Garage Service, and the app reads
   `AGENTFLOW_OBJECT_STORAGE_*` from the app chart's ConfigMap + the runtime Secret.
-- The single-node profile is a demo contract — no replication, no backup, no SLO, no HA.
+- The single-node profile is a demo contract — no replication, no HA, no SLO. It **is**
+  backed up: WAL archiving + daily base backups + 30d retention + a verified PITR drill
+  via the Barman Cloud Plugin (S15-32, 2026-12-04; see
+  `infra/postgresql/backup/README.md` and `docs/runbooks/postgresql-backup-restore.md`).
   The `meta`/`data` envelopes (1Gi/5Gi) are starting envelopes, never guarantees.
 
 ## Local demo-cluster PostgreSQL — `infra/postgresql/cluster` (S15-27/S15-28)
@@ -446,11 +449,13 @@ architecture view is [`postgresql-kubernetes.md`](../architecture/postgresql-kub
 | PVC size | `10Gi` per instance — **explicit; cannot be decreased; not in-place expandable** (`allowVolumeExpansion: false`) | `spec.storage.size` (S15-28) |
 | Resources | requests `250m`/`512Mi`, limits `1000m`/`1Gi` | `spec.resources` (S15-28) |
 | Capacity guard | human-checked: warn **8 Gi** (80%), critical **9 Gi** (90%) — `du -sh /var/lib/postgresql/data` in-pod; no enforcement (verified: a 512 Mi PVC written 1 Gi) | the cluster README |
-| Reclaim | `Delete` (PV deleted with the PVC) — the PVC is **not** a backup; retention requires a Retain-reclaim StorageClass + S15-32 | the StorageClass + the README |
+| Reclaim | `Delete` (PV deleted with the PVC) — the PVC is **not** a backup; off-cluster retention lives in the `agentflow-backups` object store (WAL archive + daily base backup, 30d, verified drill — S15-32); a production-like profile still needs a Retain-reclaim StorageClass or a snapshot path | the StorageClass + the README + the runbook |
+| Backup (S15-32) | Barman Cloud Plugin (`barman-cloud.cloudnative-pg.io`, `isWALArchiver: true`) — WAL archiving + `ScheduledBackup/agentflow-backup` (`method: plugin`, daily 04:00 UTC) + `ObjectStore/agentflow-backups` (path-style, 30d retention, gzip); credential Secret `agentflow-backup-credentials` held out of band; restore is `recovery` bootstrap into a **separate** Cluster — never in place on the primary | `infra/postgresql/backup/` + `docs/runbooks/postgresql-backup-restore.md` |
 
-No WAL separation (`spec.walStorage` unset — no measured justification). No PVC backup, no
-PITR in this profile. The PVC size is an accounting envelope, not an enforced quota — kind
-local-path does not enforce it at the filesystem level.
+No WAL separation (`spec.walStorage` unset — no measured justification). The PVC is not a
+recovery point — the off-cluster backup path (S15-32) is the recovery point, and the PVC
+reclaim stays `Delete` on this demo profile. The PVC size is an accounting envelope, not
+an enforced quota — kind local-path does not enforce it at the filesystem level.
 
 ## App-side connectivity — the chart → app wiring (S15-30)
 

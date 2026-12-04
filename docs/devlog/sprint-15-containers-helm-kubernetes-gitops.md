@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-32 — PostgreSQL backup, WAL archiving and PITR (P0)](#s15-32--postgresql-backup-wal-archiving-and-pitr-p0)
 - [S15-31 — Wire the Flyway migration Job to the CloudNativePG lifecycle (P0)](#s15-31--wire-the-flyway-migration-job-to-the-cloudnativepg-lifecycle-p0)
 - [S15-30 — Connect API and Workers to the CloudNativePG read-write Service (P0)](#s15-30--connect-api-and-workers-to-the-cloudnativepg-read-write-service-p0)
 - [S15-29 — Automate database bootstrap, roles and credentials (P0)](#s15-29--automate-database-bootstrap-roles-and-credentials-p0)
@@ -1622,6 +1623,48 @@ reconciled with the cluster cap, and liveness/readiness are split deliberately.
 - **The readiness post-processor extends, never replaces, the base process-level readiness** —
   the `readinessState` member stays first; a mis-wired group (e.g. a duplicate readiness group
   declaration) is rejected by the schema/render, not by luck.
+
+## S15-32 — PostgreSQL backup, WAL archiving and PITR (P0)
+
+### What changed
+
+**`infra/postgresql/backup/objectstore.yaml`** (new) — the single source of truth for the
+backup target: `ObjectStore/agentflow-backups` in `agentflow-data`, path-style addressing,
+the **fully-qualified** endpoint DNS name (`http://agentflow-garage-agentflow-garage.agentflow-local.svc.cluster.local:3900` — the plugin runs in `agentflow-data`, Garage lives in `agentflow-local`, and a short name only resolves inside one namespace), 30d retention, gzip WAL+data, sidecar resource bounds (100m/128Mi requests, 500m/256Mi limits). Deliberately no `serverName` — the in-tree compatibility field stays empty; the server name derives from the Cluster name.
+
+**`infra/postgresql/backup/scheduled-backup.yaml`** (new) — `ScheduledBackup/agentflow-backup`, `method: plugin`, `0 0 4 * * *` (daily 04:00 UTC).
+
+**`infra/postgresql/cluster/cluster-local.yaml` + `cluster-ha-test.yaml`** (modified) — `spec.plugins` block (`isWALArchiver: true`, `barmanObjectName: agentflow-backups`); default `spec.backup.pluginConfiguration.name` pinned; retention/walk-through notes.
+
+**`docs/runbooks/postgresql-backup-restore.md`** (new) — the operational runbook: backup contract, healthy-status check (`kubectl cnpg status`), the failure-diagnosis table (newline-in-Secret, short service name, status-refresh race, no-transaction-after-target), and the verified PITR drill evidence.
+
+**`scripts/garage-provision-k8s.sh`** (modified) — the trailing-newline fix in the key/secret temp files (`--secret-key` / `--access-key` values are written as-is, no trailing newline — a newline in the Key ID makes the AWS SDK embed it in the `Authorization` header, i.e. `Invalid header value ...`). A broken Secret must be deleted and re-provisioned after the fix.
+
+**`docs/adr/ADR-028-postgresql-kubernetes.md`** (modified) — the backup-target gate recorded as **green** (S3 operations verified against Garage, live, with the plugin's own credentials), with the honest caveats (no `agentflow-data` NetworkPolicy ingress rule yet; kindnet does not enforce it; `Last Failed WAL` stamp is a stale display lag).
+
+**`infra/postgresql/backup/README.md`** (new) — the backup contract, the operator commands, the Verified table, the pitfalls and the honest limits.
+
+**Docs** — `docs/runbooks/README.md` (the new runbook + the intro line), `CHANGELOG.md` (`Unreleased` entry).
+
+### Why
+
+The demo profile had no backup, no retention and no PITR — the S15-28/S15-29/S15-30/S15-31 work landed *where* the database runs and *how* it is provisioned, but the fail-safe path (backup/restore/PITR) was absent. S15-32 lands the backup path end to end and — the part that was ADR-028's open gate — proves it against Garage, the intended S3-compatible store.
+
+### Verification (unit gates + live drill, run in this session)
+
+- **WAL archiving** — `cnpg status` → `Working WAL archiving: OK`, `WALs waiting to be archived: 0`, `Last Archived WAL: 00000001000000000000001C @ 2026-12-04T14:12:37Z`.
+- **Base backup** — `Backup/backup-20261204135728` (`backupId: 20261204T135728`) — **completed** (0/2→2/2, phase `completed`).
+- **Recovery window** — populated in the ObjectStore status (`First Point of Recoverability: 2026-12-04 16:53:36 +03`, `Last Successful Backup: 2026-12-04 16:57:37 +03`), not just the raw `cnpg status` stamps.
+- **PITR drill (live, separate cluster)** — `agentflow-pitr-drill` in `agentflow-data`, `targetTime: 2026-12-04T14:10:30Z`, Ready in ~50s. Evidence: identical system ID (`7715338999497089047` — the same cluster), identical schema/extensions (`plpgsql, vector`), 32/32 Flyway rows, **control row A (committed 14:08:54Z) present and control row B (committed 14:12:11Z) absent** — the recovery boundary lands exactly where it should. The drill cluster was deleted after verification; the scratch table was dropped from the live DB (back to 22 tables, 32 flyway rows).
+- **Failure diagnosis** — exercised live: a short service name in `endpointURL` fails with `Could not connect to the endpoint URL` (the plugin is in `agentflow-data`, Garage lives in `agentflow-local`); a trailing-newline Key ID in the Secret fails with `Invalid header value ...` — both fixed, and the fixes are documented in the runbook and the README.
+- **Negative path (honest)** — a target time with no transaction after it (`14:00:00Z`, all DB writes were at 12:23) fails with `FATAL: recovery ended before configured recovery target was reached`; the drill target (14:10:30Z, with a real commit at 14:12:11Z) recovers cleanly. The failure is recorded and documented.
+
+### Honest limits (not done, deliberately)
+
+- **The NetworkPolicy for the `agentflow-data` namespace does not exist yet** — the Garage ingress rule admits only the app pods in `agentflow-local`; kind's `kindnet` does not enforce NetworkPolicy at the packet level. Owned by S15-33 (the NetworkPolicy/TLS task), not S15-32 — the first gap to close before production (add the `agentflow-data` ingress rule for `cnpg.io/cluster: agentflow`).
+- **The restore drill is manual** — it is not automated in CI. Its evidence lives in the runbook, not in a green test. The drill cluster is created and deleted with the live cluster untouched (it is not a standby promotion and not an automated restore test).
+- **`Last Failed WAL` stamp** in `cnpg status` is a display lag — not an open failure.
+- **No Argo CD sync** — the backup path is operator-applied, like the rest of `infra/postgresql/`.
 
 ## S15-31 — Wire the Flyway migration Job to the CloudNativePG lifecycle (P0)
 
