@@ -143,7 +143,7 @@ The topics exist to carry the boundary that the durable engine closes (`S06-05`â
   (`outbox_events.event_id`), so a publisher restart after a crash is safe.
 - **Reliable producer (S06-09).** The outbound adapter
   (`com.example.agentflow.messaging.worker.KafkaMessageDeliverer`) builds its client from
-  `AgentFlowProperties.Kafka.Producer`. `acks=all` means the broker confirms only once every
+  `KafkaProducerProps`. `acks=all` means the broker confirms only once every
   in-sync replica holds the record, so a row is marked `SENT` only on a durable send. A send
   that does not confirm within `delivery-timeout-seconds` is **ambiguous** (the broker may or
   may not hold the envelope): it is re-published at a bounded-backoff instant, never treated as

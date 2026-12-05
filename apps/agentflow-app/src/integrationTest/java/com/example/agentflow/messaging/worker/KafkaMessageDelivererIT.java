@@ -2,7 +2,7 @@ package com.example.agentflow.messaging.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.KafkaProducerProps;
 import com.example.agentflow.messaging.application.MessageDeliverer;
 import com.example.agentflow.messaging.domain.OutboxEvent;
 import java.io.IOException;
@@ -167,7 +167,7 @@ public class KafkaMessageDelivererIT {
   public void producer_config_validates_against_producer_client() {
     try (KafkaMessageDeliverer deliverer =
         new KafkaMessageDeliverer(
-            KafkaMessageDeliverer.propsFrom(new AgentFlowProperties.Kafka.Producer()), 60_000L)) {
+            KafkaMessageDeliverer.propsFrom(KafkaProducerProps.defaults()), 60_000L)) {
       // The producer validated its configuration on construction; a ConfigException would
       // propagate and fail the test.
       assertThat(deliverer).isNotNull();

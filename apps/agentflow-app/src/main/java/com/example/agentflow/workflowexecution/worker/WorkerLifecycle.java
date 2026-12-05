@@ -37,9 +37,9 @@ import org.springframework.stereotype.Component;
  * the {@code api} role and the DB-less skeleton never start it, matching the recovery scheduler's
  * own gating.
  *
- * <p>The tenant list is the {@code AgentFlowProperties.Worker#tenants} local-skeleton start-up set;
- * the production driver discovers tenants from the trusted identity layer (invariant 1), never from
- * a body, query or Kafka header.
+ * <p>The tenant list is the {@code WorkerProps#tenants} local-skeleton start-up set; the production
+ * driver discovers tenants from the trusted identity layer (invariant 1), never from a body, query
+ * or Kafka header.
  *
  * <p><b>SmartLifecycle, not plain Lifecycle:</b> Spring's lifecycle processor only auto-starts a
  * bean when it implements {@link SmartLifecycle} with {@code isAutoStartup() == true}. A plain

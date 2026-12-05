@@ -455,7 +455,7 @@ scheduled operator-visible sweep (`S10-02F`), never blind deletion;
 retention is consumer-owned.
 
 The configuration is the typed `agentflow.storage.*` group — `@Validated`
-`@ConfigurationProperties` in `AgentFlowProperties.Storage` (bound at startup):
+`@ConfigurationProperties` in `StorageProps` (bound at startup):
 
 - `enabled` — default `false`. The client is **opt-in**: with the storage profile
  /role disabled, nothing in the group is required and no S3 client is wired.

@@ -1,6 +1,7 @@
 package com.example.agentflow.knowledgebase.application.config;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.UploadProps;
 import com.example.agentflow.knowledgebase.application.DocumentUploadValidator;
 import com.example.agentflow.knowledgebase.domain.DocumentUploadLimits;
 import org.springframework.context.annotation.Bean;
@@ -16,7 +17,7 @@ import org.springframework.context.annotation.Configuration;
  * any upload is processed. The validator is pure — no {@code DataSource}/Kafka dependency — so it
  * is safe in the DB-less skeleton and every profile, including {@code api}. The {@code
  * knowledgebase} module owns the validator's logic; this class only performs the value binding from
- * {@link AgentFlowProperties.Upload}.
+ * {@link UploadProps}.
  *
  * <p>This class lives in the {@code knowledgebase} module (not the global {@code config} package)
  * by design: keeping it in {@code config} would make {@code config} depend on {@code
@@ -37,7 +38,7 @@ public class DocumentUploadConfiguration {
    */
   @Bean
   public DocumentUploadValidator documentUploadValidator(AgentFlowProperties properties) {
-    AgentFlowProperties.Upload upload = properties.getUpload();
+    UploadProps upload = properties.getUpload();
     return new DocumentUploadValidator(
         new DocumentUploadLimits(
             upload.getMaxBytes(),

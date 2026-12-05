@@ -13,6 +13,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.WorkerProps;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionService;
 import com.example.agentflow.workflowdefinition.domain.WorkflowEdge;
 import com.example.agentflow.workflowdefinition.domain.WorkflowGraph;
@@ -1084,8 +1085,8 @@ class WorkflowWorkerTest {
 
     // A per-instance lease id configured on the worker: the run still runs under the stable
     // service principal subject (S07-18), never the per-instance identity.
-    AgentFlowProperties.Worker workerProps = new AgentFlowProperties.Worker();
-    workerProps.setInstanceId("a-per-instance-lease-id");
+    WorkerProps workerProps = WorkerProps.defaults();
+    workerProps = workerProps.withInstanceId("a-per-instance-lease-id");
     AgentFlowProperties properties = mock(AgentFlowProperties.class);
     when(properties.getWorker()).thenReturn(workerProps);
     WorkflowWorker worker = buildWorker(List.of(noop), properties);
@@ -1221,7 +1222,7 @@ class WorkflowWorkerTest {
 
   private WorkflowWorker buildWorker(List<StepHandler> handlers) {
     AgentFlowProperties properties = mock(AgentFlowProperties.class);
-    when(properties.getWorker()).thenReturn(new AgentFlowProperties.Worker());
+    when(properties.getWorker()).thenReturn(WorkerProps.defaults());
     return new WorkflowWorker(
         runRepository,
         stepRepository,
@@ -1251,7 +1252,7 @@ class WorkflowWorkerTest {
 
   private WorkflowWorker buildWorker(List<StepHandler> handlers, SimpleMeterRegistry registry) {
     AgentFlowProperties properties = mock(AgentFlowProperties.class);
-    when(properties.getWorker()).thenReturn(new AgentFlowProperties.Worker());
+    when(properties.getWorker()).thenReturn(WorkerProps.defaults());
     return new WorkflowWorker(
         runRepository,
         stepRepository,

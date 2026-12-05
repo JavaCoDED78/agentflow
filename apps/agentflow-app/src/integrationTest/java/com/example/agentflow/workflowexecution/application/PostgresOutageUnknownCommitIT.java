@@ -276,7 +276,7 @@ class PostgresOutageUnknownCommitIT {
     runRepository.create(runId, tenant, versionId, null, null, "worker@agentflow");
 
     // Claim the run the way the worker does — the claimed epoch fences every later write.
-    AgentFlowProperties properties = new AgentFlowProperties();
+    AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
     RunLeaseService lease = new RunLeaseService(runRepository, Clock.systemUTC(), properties);
     int claimedEpoch = lease.claim(tenant, runId);
     assertThat(claimedEpoch).isPositive();

@@ -69,7 +69,7 @@ release-namespace mirror `agentflow-app-credentials` (provisioned by `scripts/bo
 --release-namespace <release>` — the CNPG-side Secret is the operator-consumed source of truth; the
 mirror carries only the one key the app reads). A missing password fails boot loudly.
 
-**The typed contract carries no credential field** (`AgentFlowProperties.Database`) — the URL
+**The typed contract carries no credential field** (`DatabaseProps`) — the URL
 and the password are composed by `DatabaseConfiguration` at runtime; a missing host / name /
 username / password fails startup with the exact missing-value message, never a silent fallback
 to a local/embedded database.

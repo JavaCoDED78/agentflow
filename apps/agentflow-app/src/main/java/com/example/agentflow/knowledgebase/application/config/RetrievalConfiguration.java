@@ -2,6 +2,7 @@ package com.example.agentflow.knowledgebase.application.config;
 
 import com.example.agentflow.ai.application.EmbeddingPort;
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.RetrievalProps;
 import com.example.agentflow.knowledgebase.application.GroundingPolicy;
 import com.example.agentflow.knowledgebase.application.RetrievalService;
 import com.example.agentflow.knowledgebase.persistence.DocumentChunkRepository;
@@ -55,7 +56,7 @@ public class RetrievalConfiguration {
       ObjectProvider<EmbeddingPort> embeddingPortProvider,
       ObjectProvider<MeterRegistry> meterRegistryProvider,
       ObjectProvider<GroundingPolicy> groundingPolicyProvider) {
-    AgentFlowProperties.Retrieval retrieval = properties.getRetrieval();
+    RetrievalProps retrieval = properties.getRetrieval();
     return new RetrievalService(
         chunkRepositoryProvider.getIfAvailable(),
         knowledgeBaseRepositoryProvider.getIfAvailable(),

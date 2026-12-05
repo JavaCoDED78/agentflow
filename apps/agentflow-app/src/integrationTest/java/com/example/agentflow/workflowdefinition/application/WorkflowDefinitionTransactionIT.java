@@ -124,7 +124,7 @@ class WorkflowDefinitionTransactionIT {
             new WorkflowDefinitionRepository(liveJdbc()),
             new WorkflowVersionRepository(liveJdbc()),
             new AuditService(null),
-            new AgentFlowProperties());
+            AgentFlowProperties.defaults("agentflow-app"));
 
     assertThatThrownBy(
             () ->

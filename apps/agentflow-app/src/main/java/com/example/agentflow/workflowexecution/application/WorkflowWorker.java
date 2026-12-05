@@ -1,6 +1,7 @@
 package com.example.agentflow.workflowexecution.application;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.ExecutionProps;
 import com.example.agentflow.storage.ObjectStorageException;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionService;
 import com.example.agentflow.workflowdefinition.domain.WorkflowGraph;
@@ -290,7 +291,7 @@ public class WorkflowWorker implements DisposableBean {
     this.clock = clock == null ? Clock.systemUTC() : clock;
     // A DB-less skeleton may leave the execution config unset; the defaults keep the loop stopping
     // the run on a limit, never silently ignoring one (S11-13).
-    AgentFlowProperties.Execution execution = properties.getExecution();
+    ExecutionProps execution = properties.getExecution();
     this.executionLimits = execution == null ? RunExecutionLimits.defaults() : toLimits(execution);
     // A heartbeat thread only helps when there is a lease to extend. Guard on the same
     // {@code null} the {@link #executeStep} heartbeat path guards, so a DB-less skeleton builds no
@@ -310,7 +311,7 @@ public class WorkflowWorker implements DisposableBean {
             .register(this.meterRegistry);
   }
 
-  private static RunExecutionLimits toLimits(AgentFlowProperties.Execution execution) {
+  private static RunExecutionLimits toLimits(ExecutionProps execution) {
     return new RunExecutionLimits(
         execution.getMaxSteps(),
         execution.getMaxToolCalls(),

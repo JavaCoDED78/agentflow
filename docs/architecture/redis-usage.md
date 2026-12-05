@@ -131,7 +131,7 @@ Do not add tenant / user / run / document identifiers as labels.
 
 ## 6. Configuration reference
 
-All configuration is typed under `agentflow.redis.*` (`AgentFlowProperties.Redis`, `@Valid`),
+All configuration is typed under `agentflow.redis.*` (`RedisProps`, `@Valid`),
 bound by the base profile and overridden per environment. The typed config carries **no password
 field** — the password is read from the environment (`spring.redis.password`) by
 `RedisConnectionConfiguration`, so it can never reach the configprops Actuator, the logs or the

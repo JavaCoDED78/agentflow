@@ -1,6 +1,7 @@
 package com.example.agentflow.ingestion.application.config;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.IngestionProps;
 import com.example.agentflow.ingestion.application.DocumentParser;
 import com.example.agentflow.ingestion.application.parser.BoundedDocumentParser;
 import com.example.agentflow.ingestion.application.parser.TikaDocumentParser;
@@ -42,7 +43,7 @@ public class DocumentExtractionConfiguration {
    */
   @Bean
   public DocumentParser documentParser(AgentFlowProperties properties) {
-    AgentFlowProperties.Ingestion ingestion = properties.getIngestion();
+    IngestionProps ingestion = properties.getIngestion();
     return new BoundedDocumentParser(
         new TikaDocumentParser(ingestion.getMaxPages(), ingestion.getMaxChars()),
         Duration.ofSeconds(ingestion.getMaxExtractionSeconds()));

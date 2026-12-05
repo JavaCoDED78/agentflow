@@ -6,7 +6,9 @@ import com.example.agentflow.ai.application.ChatModelPort;
 import com.example.agentflow.config.AgentFlowProperties;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.openai.OpenAiChatModel;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Configuration;
 
 /**
  * S09-02 / S09-09 configuration test for {@link OpenAiChatModelConfiguration}.
@@ -29,10 +31,14 @@ class OpenAiChatModelConfigurationTest {
 
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
+          .withPropertyValues(
+              "agentflow.app-name=agentflow-app",
+              "agentflow.security.issuer-uri=https://keycloak.test/realms/agentflow",
+              "agentflow.security.audience=agentflow-api")
           .withUserConfiguration(
               OpenAiChatModelConfiguration.class,
               ProviderExceptionClassifier.class,
-              AgentFlowProperties.class);
+              TestPropertiesConfig.class);
 
   @Test
   void chat_model_port_is_wired_only_when_the_provider_is_openai() {
@@ -81,4 +87,8 @@ class OpenAiChatModelConfigurationTest {
         "agentflow.ai.provider.openai.base-url=https://example.test/openai",
         "agentflow.ai.provider.openai.model=gpt-4o-mini");
   }
+
+  @Configuration(proxyBeanMethods = false)
+  @EnableConfigurationProperties(AgentFlowProperties.class)
+  static class TestPropertiesConfig {}
 }

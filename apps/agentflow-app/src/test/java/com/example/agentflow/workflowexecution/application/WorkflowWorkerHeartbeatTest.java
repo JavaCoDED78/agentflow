@@ -11,6 +11,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.WorkerProps;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionService;
 import com.example.agentflow.workflowdefinition.domain.WorkflowGraph;
 import com.example.agentflow.workflowdefinition.domain.WorkflowNode;
@@ -142,10 +143,10 @@ class WorkflowWorkerHeartbeatTest {
 
   private WorkflowWorker buildWorker(StepHandler handler) {
     AgentFlowProperties properties = mock(AgentFlowProperties.class);
-    AgentFlowProperties.Worker workerProps = new AgentFlowProperties.Worker();
+    WorkerProps workerProps = WorkerProps.defaults();
     // minimum cadence: @Min(1) in production, clamped to 1 ms so several beats land during the
     // handler's block in this fast test
-    workerProps.getLease().setHeartbeatIntervalSeconds(0);
+    workerProps = workerProps.withLease(workerProps.getLease().withHeartbeatIntervalSeconds(0));
     when(properties.getWorker()).thenReturn(workerProps);
     return new WorkflowWorker(
         runRepository,

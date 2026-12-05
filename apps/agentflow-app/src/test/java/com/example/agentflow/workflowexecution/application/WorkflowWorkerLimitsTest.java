@@ -12,6 +12,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.ExecutionProps;
+import com.example.agentflow.config.props.WorkerProps;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionService;
 import com.example.agentflow.workflowdefinition.domain.WorkflowEdge;
 import com.example.agentflow.workflowdefinition.domain.WorkflowGraph;
@@ -84,7 +86,7 @@ class WorkflowWorkerLimitsTest {
 
     Harness h = new Harness(stepState, tenant, runId, versionId);
     h.configure(graph);
-    h.execution.setMaxSteps(1); // the first step is the only one allowed
+    h.execution = h.execution.withMaxSteps(1); // the first step is the only one allowed
 
     WorkflowWorker worker = h.build(List.of(new DeterministicStepHandler()));
 
@@ -124,7 +126,7 @@ class WorkflowWorkerLimitsTest {
 
     Harness h = new Harness(stepState, tenant, runId, versionId);
     h.configure(graph);
-    h.execution.setMaxWallClockSeconds(5);
+    h.execution = h.execution.withMaxWallClockSeconds(5);
     Clock clock = advancingClock(RUN_STARTED);
 
     WorkflowWorker worker = h.build(List.of(new DeterministicStepHandler()), clock);
@@ -166,7 +168,7 @@ class WorkflowWorkerLimitsTest {
 
     Harness h = new Harness(stepState, tenant, runId, versionId);
     h.configure(graph);
-    h.execution.setMaxToolCalls(1); // each step reports one tool call
+    h.execution = h.execution.withMaxToolCalls(1); // each step reports one tool call
 
     WorkflowWorker worker = h.build(List.of(toolReporting()), advancingClock(RUN_STARTED));
 
@@ -204,7 +206,7 @@ class WorkflowWorkerLimitsTest {
 
     Harness h = new Harness(stepState, tenant, runId, versionId);
     h.configure(graph);
-    h.execution.setMaxOutputBytes(10L);
+    h.execution = h.execution.withMaxOutputBytes(10L);
 
     WorkflowWorker worker = h.build(List.of(bigOutputHandler()));
 
@@ -240,7 +242,7 @@ class WorkflowWorkerLimitsTest {
 
     Harness h = new Harness(stepState, tenant, runId, versionId);
     h.configure(graph);
-    h.execution.setMaxParallelCalls(1);
+    h.execution = h.execution.withMaxParallelCalls(1);
 
     WorkflowWorker worker = h.build(List.of(parallelHandler()));
 
@@ -276,7 +278,9 @@ class WorkflowWorkerLimitsTest {
 
     Harness h = new Harness(stepState, tenant, runId, versionId);
     h.configure(graph);
-    h.execution.setMaxRetries(0); // no retry is permitted — the first transient fault is terminal
+    h.execution =
+        h.execution.withMaxRetries(
+            0); // no retry is permitted — the first transient fault is terminal
 
     WorkflowWorker worker = h.build(List.of(retryableFault()));
 
@@ -317,12 +321,14 @@ class WorkflowWorkerLimitsTest {
     Harness h = new Harness(stepState, tenant, runId, versionId);
     h.configure(graph);
     // modest but generous bounds
-    h.execution.setMaxSteps(100L);
-    h.execution.setMaxToolCalls(100L);
-    h.execution.setMaxRetries(5L);
-    h.execution.setMaxWallClockSeconds(3600L);
-    h.execution.setMaxOutputBytes(1_000_000L);
-    h.execution.setMaxParallelCalls(4);
+    h.execution =
+        h.execution
+            .withMaxSteps(100L)
+            .withMaxToolCalls(100L)
+            .withMaxRetries(5L)
+            .withMaxWallClockSeconds(3600L)
+            .withMaxOutputBytes(1_000_000L)
+            .withMaxParallelCalls(4);
 
     WorkflowWorker worker = h.build(List.of(new DeterministicStepHandler()));
 
@@ -455,7 +461,7 @@ class WorkflowWorkerLimitsTest {
     final UUID tenant;
     final UUID runId;
     final UUID versionId;
-    AgentFlowProperties.Execution execution = new AgentFlowProperties.Execution();
+    ExecutionProps execution = ExecutionProps.defaults();
 
     Harness(Map<String, WorkflowStepState> stepState, UUID tenant, UUID runId, UUID versionId) {
       this.stepState = stepState;
@@ -505,7 +511,7 @@ class WorkflowWorkerLimitsTest {
 
     WorkflowWorker build(List<StepHandler> handlers, Clock clock) {
       AgentFlowProperties properties = mock(AgentFlowProperties.class);
-      when(properties.getWorker()).thenReturn(new AgentFlowProperties.Worker());
+      when(properties.getWorker()).thenReturn(WorkerProps.defaults());
       when(properties.getExecution()).thenReturn(execution);
       return new WorkflowWorker(
           runRepository,

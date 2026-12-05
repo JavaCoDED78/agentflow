@@ -3,7 +3,7 @@ package com.example.agentflow;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.agentflow.config.AgentFlowProperties;
-import com.example.agentflow.config.AgentFlowProperties.Storage;
+import com.example.agentflow.config.props.StorageProps;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
@@ -42,7 +42,7 @@ class StoragePropertiesTest {
     runner.run(
         context -> {
           assertThat(context.getStartupFailure()).isNull();
-          Storage storage = context.getBean(AgentFlowProperties.class).getStorage();
+          StorageProps storage = context.getBean(AgentFlowProperties.class).getStorage();
           assertThat(storage.getBucket()).isEqualTo("agentflow");
           assertThat(storage.getRegion()).isEqualTo("garage");
           // The endpoint is environment-specific and supplied by a profile (never defaulted here).
@@ -68,7 +68,7 @@ class StoragePropertiesTest {
         .run(
             context -> {
               assertThat(context.getStartupFailure()).isNull();
-              Storage storage = context.getBean(AgentFlowProperties.class).getStorage();
+              StorageProps storage = context.getBean(AgentFlowProperties.class).getStorage();
               assertThat(storage.isEnabled()).isTrue();
               assertThat(storage.isPathStyleAddressing()).isFalse();
               assertThat(storage.getConnectionTimeoutSeconds()).isEqualTo(10);
@@ -136,7 +136,7 @@ class StoragePropertiesTest {
     // the storage config hierarchy, so an operator cannot opt into it, and any unknown
     // `agentflow.storage.*` key (such as a stale `public-access=public`) is ignored and cannot
     // change the bucket's access policy (fail-closed). The structure is the whole guarantee.
-    Class<?> type = Storage.class;
+    Class<?> type = StorageProps.class;
     while (type != null && type != Object.class) {
       for (java.lang.reflect.Field field : type.getDeclaredFields()) {
         String name = field.getName().toLowerCase().replace("-", "").replace("_", "");
@@ -159,7 +159,7 @@ class StoragePropertiesTest {
         .run(
             context -> {
               assertThat(context.getStartupFailure()).isNull();
-              Storage storage = context.getBean(AgentFlowProperties.class).getStorage();
+              StorageProps storage = context.getBean(AgentFlowProperties.class).getStorage();
               assertThat(storage).as("the typed storage config must bind").isNotNull();
             });
   }
@@ -174,7 +174,7 @@ class StoragePropertiesTest {
         .run(
             context -> {
               assertThat(context.getStartupFailure()).isNull();
-              Storage storage = context.getBean(AgentFlowProperties.class).getStorage();
+              StorageProps storage = context.getBean(AgentFlowProperties.class).getStorage();
               assertThat(storage.getEndpoint()).isEqualTo("http://garage.internal:3900");
               assertThat(storage.getBucket()).isEqualTo("other-bucket");
               assertThat(storage.getRegion()).isEqualTo("eu-west-1");

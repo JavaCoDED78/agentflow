@@ -153,7 +153,8 @@ class OutboxCommitToPublishLatencyIT {
             return result;
           };
       OutboxPublisherService publisher =
-          new OutboxPublisherService(outbox, timed, null, new AgentFlowProperties());
+          new OutboxPublisherService(
+              outbox, timed, null, AgentFlowProperties.defaults("agentflow-app"));
 
       // A dedicated poll thread drives the publisher at a bounded cadence — a stand-in for the
       // operator's poll-loop wiring. The single publisher instance is touched only here.

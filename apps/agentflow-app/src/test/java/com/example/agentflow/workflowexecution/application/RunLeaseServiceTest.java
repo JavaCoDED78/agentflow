@@ -7,6 +7,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.WorkerProps;
 import com.example.agentflow.workflowexecution.persistence.WorkflowRunRepository;
 import java.time.Clock;
 import java.time.Instant;
@@ -112,18 +113,17 @@ class RunLeaseServiceTest {
     assertThat(workerArg.getValue()).isNotNull();
   }
 
-  /** Builds a {@link AgentFlowProperties.Worker} with a given instance id and lease duration. */
-  private static AgentFlowProperties.Worker workerProperties(int durationSeconds) {
+  /** Builds a {@link WorkerProps} with a given instance id and lease duration. */
+  private static WorkerProps workerProperties(int durationSeconds) {
     return workerPropertiesWithId("worker-1", durationSeconds);
   }
 
-  private static AgentFlowProperties.Worker workerPropertiesWithId(
-      String instanceId, int durationSeconds) {
-    AgentFlowProperties.Worker worker = new AgentFlowProperties.Worker();
+  private static WorkerProps workerPropertiesWithId(String instanceId, int durationSeconds) {
+    WorkerProps worker = WorkerProps.defaults();
     if (instanceId != null) {
-      worker.setInstanceId(instanceId);
+      worker = worker.withInstanceId(instanceId);
     }
-    worker.getLease().setDurationSeconds(durationSeconds);
+    worker = worker.withLease(worker.getLease().withDurationSeconds(durationSeconds));
     return worker;
   }
 }

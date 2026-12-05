@@ -1,6 +1,6 @@
 package com.example.agentflow.config;
 
-import com.example.agentflow.config.AgentFlowProperties.Redis;
+import com.example.agentflow.config.props.RedisProps;
 import io.lettuce.core.ClientOptions;
 import io.lettuce.core.TimeoutOptions;
 import java.time.Duration;
@@ -26,8 +26,8 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
  * the single creator of the connection, so there is never a second bean pointing at an unconfigured
  * host.
  *
- * <p>The password is never held in the typed config ({@code AgentFlowProperties.Redis} has no
- * password field): it is read from the environment ({@code spring.redis.password}, set from {@code
+ * <p>The password is never held in the typed config ({@code RedisProps} has no password field): it
+ * is read from the environment ({@code spring.redis.password}, set from {@code
  * AGENTFLOW_REDIS_PASSWORD} in the local / kubernetes profiles) by this class and handed to the
  * connection directly, so it can never reach the {@code configprops} Actuator, the {@code toString}
  * of the typed config, or the logs (S12-16 acceptance). A missing {@code host} when enabled fails
@@ -54,7 +54,7 @@ public class RedisConnectionConfiguration {
   @Bean
   public RedisConnectionFactory redisConnectionFactory(
       AgentFlowProperties properties, Environment env) {
-    Redis redis = properties.getRedis();
+    RedisProps redis = properties.getRedis();
 
     String host = redis.getHost();
     if (host == null || host.isBlank()) {
@@ -112,7 +112,7 @@ public class RedisConnectionConfiguration {
    * blocked Redis can never pin a virtual thread indefinitely (S12-16: bounded timeouts). TLS is
    * enabled only when {@code agentflow.redis.tls=true}.
    */
-  private static LettuceClientConfiguration buildClientConfig(Redis redis) {
+  private static LettuceClientConfiguration buildClientConfig(RedisProps redis) {
     ClientOptions clientOptions =
         ClientOptions.builder()
             .timeoutOptions(

@@ -129,7 +129,7 @@ class OutboxPublisherConcurrencyIT {
   @Test
   void n_publishers_drain_all_rows_and_deliver_each_exactly_once() throws InterruptedException {
     List<UUID> eventIds = seedPendingRows();
-    AgentFlowProperties props = new AgentFlowProperties();
+    AgentFlowProperties props = AgentFlowProperties.defaults("agentflow-app");
 
     // One publisher instance per thread (the acceptance criterion is literally about two or more
     // publisher instances racing), each with its own delivery counter; a single shared registry
@@ -221,7 +221,7 @@ class OutboxPublisherConcurrencyIT {
         id);
 
     // claim-timeout-seconds defaults to 300; the row's claimed_at is a day old, so it is stale.
-    AgentFlowProperties props = new AgentFlowProperties();
+    AgentFlowProperties props = AgentFlowProperties.defaults("agentflow-app");
     OutboxPublisherService publisher =
         new OutboxPublisherService(repository, deliverer, null, props);
 

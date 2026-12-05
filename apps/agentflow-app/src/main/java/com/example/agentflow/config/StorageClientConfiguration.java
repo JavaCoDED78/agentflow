@@ -1,6 +1,6 @@
 package com.example.agentflow.config;
 
-import com.example.agentflow.config.AgentFlowProperties.Storage;
+import com.example.agentflow.config.props.StorageProps;
 import com.example.agentflow.storage.ObjectStoragePort;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -27,8 +27,8 @@ import software.amazon.awssdk.services.s3.S3Configuration;
  *
  * <p>The {@link S3Client} bean exists only when {@code agentflow.storage.enabled=true}; otherwise
  * no client is created and the app boots and passes readiness with no endpoint and no credentials —
- * the same opt-in shape as Redis ({@code S12-16}). The endpoint and the bounded transport settings
- * come from the validated typed config ({@code agentflow.storage.*}), which is the only
+ * the same opt-in shape as RedisProps ({@code S12-16}). The endpoint and the bounded transport
+ * settings come from the validated typed config ({@code agentflow.storage.*}), which is the only
  * storage-typed state this bean reads. The access key and secret key are read from the environment
  * ({@code AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY} / {@code AGENTFLOW_OBJECT_STORAGE_SECRET_KEY}) and
  * never from configuration or source (invariant 8) — this class has no credential fields, the typed
@@ -84,7 +84,7 @@ public class StorageClientConfiguration {
    */
   @Bean(destroyMethod = "close")
   public S3Client s3Client(AgentFlowProperties properties, Environment env) {
-    Storage storage = properties.getStorage();
+    StorageProps storage = properties.getStorage();
 
     String endpoint = requireEndpoint(storage);
     String accessKey = requireCredential(env, ACCESS_KEY_ENV);
@@ -123,7 +123,7 @@ public class StorageClientConfiguration {
    */
   @Bean(destroyMethod = "close")
   public S3Client putS3Client(AgentFlowProperties properties, Environment env) {
-    Storage storage = properties.getStorage();
+    StorageProps storage = properties.getStorage();
 
     String endpoint = requireEndpoint(storage);
     String accessKey = requireCredential(env, ACCESS_KEY_ENV);
@@ -143,7 +143,7 @@ public class StorageClientConfiguration {
     return client;
   }
 
-  private static String requireEndpoint(Storage storage) {
+  private static String requireEndpoint(StorageProps storage) {
     String endpoint = storage.getEndpoint();
     if (endpoint == null || endpoint.isBlank()) {
       throw new IllegalStateException(
@@ -185,7 +185,7 @@ public class StorageClientConfiguration {
    * @return the bounded client
    */
   public static S3Client buildClient(
-      Storage storage, String endpoint, String accessKey, String secretKey, int maxAttempts) {
+      StorageProps storage, String endpoint, String accessKey, String secretKey, int maxAttempts) {
     return S3Client.builder()
         .endpointOverride(URI.create(endpoint))
         .region(Region.of(storage.getRegion()))

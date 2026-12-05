@@ -3,8 +3,8 @@ package com.example.agentflow;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.agentflow.config.AgentFlowProperties;
-import com.example.agentflow.config.AgentFlowProperties.Storage;
 import com.example.agentflow.config.StorageClientConfiguration;
+import com.example.agentflow.config.props.StorageProps;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
@@ -210,14 +210,13 @@ class StorageClientConfigurationTest {
 
   /** The enabled, complete typed config the startup-log test drives through the production path. */
   private static AgentFlowProperties storageProperties() {
-    AgentFlowProperties properties = new AgentFlowProperties();
-    properties.setAppName("agentflow-app");
-    Storage storage = properties.getStorage();
-    storage.setEnabled(true);
-    storage.setEndpoint("http://garage.test:3900");
-    storage.setBucket("agentflow");
-    storage.setRegion("garage");
-    return properties;
+    return AgentFlowProperties.defaults("agentflow-app")
+        .withStorage(
+            StorageProps.defaults()
+                .withEnabled(true)
+                .withEndpoint("http://garage.test:3900")
+                .withBucket("agentflow")
+                .withRegion("garage"));
   }
 
   @Test
@@ -225,7 +224,7 @@ class StorageClientConfigurationTest {
     // The typed config structurally cannot hold a credential: no field named access-key /
     // secret-key / password anywhere in the class hierarchy, so a configured credential can
     // never be a bound value, an actuator entry or a toString value (S07-06A acceptance).
-    Class<?> type = Storage.class;
+    Class<?> type = StorageProps.class;
     while (type != null && type != Object.class) {
       // The structural check targets credential-shaped names only; there is no public-access
       // knob anymore either (S07-06G) — the access policy is enforced by the absence of the field.

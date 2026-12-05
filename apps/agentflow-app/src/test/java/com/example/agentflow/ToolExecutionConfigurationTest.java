@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.example.agentflow.agentcatalog.domain.ToolRiskClass;
 import com.example.agentflow.config.AgentFlowProperties;
 import com.example.agentflow.config.ToolExecutionConfiguration;
+import com.example.agentflow.config.props.ToolExecutorProps;
 import com.example.agentflow.toolexecution.application.BoundedToolExecutor;
 import com.example.agentflow.toolexecution.application.ToolInvocationListener;
 import com.example.agentflow.toolexecution.domain.JsonSchema;
@@ -59,7 +60,7 @@ class ToolExecutionConfigurationTest {
     runner.run(
         context -> {
           assertThat(context.getStartupFailure()).isNull();
-          AgentFlowProperties.Tools.Executor executor =
+          ToolExecutorProps executor =
               context.getBean(AgentFlowProperties.class).getTools().getExecutor();
           assertThat(executor.getPoolSize()).isEqualTo(8);
           assertThat(executor.getGlobalMaxConcurrency()).isEqualTo(32);
@@ -86,7 +87,7 @@ class ToolExecutionConfigurationTest {
         .run(
             context -> {
               assertThat(context.getStartupFailure()).isNull();
-              AgentFlowProperties.Tools.Executor executor =
+              ToolExecutorProps executor =
                   context.getBean(AgentFlowProperties.class).getTools().getExecutor();
               assertThat(executor.getPoolSize()).isEqualTo(4);
               assertThat(executor.getGlobalMaxConcurrency()).isEqualTo(16);

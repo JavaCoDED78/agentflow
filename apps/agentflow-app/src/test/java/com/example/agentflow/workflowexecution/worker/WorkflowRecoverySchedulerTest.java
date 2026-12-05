@@ -28,7 +28,7 @@ class WorkflowRecoverySchedulerTest {
   private final WorkflowRunRepository runRepository = mock(WorkflowRunRepository.class);
   private final RunLeaseService leaseService = mock(RunLeaseService.class);
   private final MeterRegistry meterRegistry = new SimpleMeterRegistry();
-  private final AgentFlowProperties properties = new AgentFlowProperties();
+  private final AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
 
   private WorkflowRecoveryScheduler scheduler() {
     return new WorkflowRecoveryScheduler(runRepository, leaseService, properties, meterRegistry);

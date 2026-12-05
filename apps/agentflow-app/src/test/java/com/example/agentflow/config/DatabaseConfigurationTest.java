@@ -3,7 +3,9 @@ package com.example.agentflow.config;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import com.example.agentflow.config.AgentFlowProperties.Database;
+import com.example.agentflow.config.props.DatabasePoolProps;
+import com.example.agentflow.config.props.DatabaseProps;
+import com.example.agentflow.config.props.SecurityProps;
 import com.zaxxer.hikari.HikariDataSource;
 import java.lang.reflect.Field;
 import java.util.Map;
@@ -133,10 +135,15 @@ class DatabaseConfigurationTest {
   @Test
   void min_idle_above_max_size_fails_startup_with_a_clear_message() {
     AgentFlowProperties properties = validProperties();
-    properties.getDatabase().getPool().setMaxSize(2);
-    properties.getDatabase().getPool().setMinIdle(5);
+    properties =
+        properties.withDatabase(
+            properties.getDatabase().withPool(properties.getDatabase().getPool().withMaxSize(2)));
+    properties =
+        properties.withDatabase(
+            properties.getDatabase().withPool(properties.getDatabase().getPool().withMinIdle(5)));
 
-    assertThatThrownBy(() -> new DatabaseConfiguration().dataSource(properties, envWithPassword()))
+    final AgentFlowProperties captured = properties;
+    assertThatThrownBy(() -> new DatabaseConfiguration().dataSource(captured, envWithPassword()))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("min-idle")
         .hasMessageContaining("max-size");
@@ -145,10 +152,19 @@ class DatabaseConfigurationTest {
   @Test
   void max_lifetime_must_exceed_the_validation_timeout() {
     AgentFlowProperties properties = validProperties();
-    properties.getDatabase().getPool().setMaxLifetimeSeconds(2);
-    properties.getDatabase().getPool().setValidationTimeoutSeconds(2);
+    properties =
+        properties.withDatabase(
+            properties
+                .getDatabase()
+                .withPool(properties.getDatabase().getPool().withMaxLifetimeSeconds(2)));
+    properties =
+        properties.withDatabase(
+            properties
+                .getDatabase()
+                .withPool(properties.getDatabase().getPool().withValidationTimeoutSeconds(2)));
 
-    assertThatThrownBy(() -> new DatabaseConfiguration().dataSource(properties, envWithPassword()))
+    final AgentFlowProperties captured = properties;
+    assertThatThrownBy(() -> new DatabaseConfiguration().dataSource(captured, envWithPassword()))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("max-lifetime-seconds")
         .hasMessageContaining("validation-timeout-seconds");
@@ -223,7 +239,7 @@ class DatabaseConfigurationTest {
     // Structural guarantee: no field named password / credential / key anywhere in the typed
     // config hierarchy, so a configured credential can never be a bound value, an actuator entry
     // or an echoed toString value.
-    Class<?> type = Database.class;
+    Class<?> type = DatabaseProps.class;
     while (type != null && type != Object.class) {
       for (Field field : type.getDeclaredFields()) {
         String name = field.getName().toLowerCase().replace("-", "").replace("_", "");
@@ -306,10 +322,15 @@ class DatabaseConfigurationTest {
   @Test
   void tls_enabled_without_ca_cert_path_fails_startup_with_a_clear_message() {
     AgentFlowProperties properties = validProperties();
-    properties.getDatabase().getTls().setEnabled(true);
-    properties.getDatabase().getTls().setCaCertPath("");
+    properties =
+        properties.withDatabase(
+            properties.getDatabase().withTls(properties.getDatabase().getTls().withEnabled(true)));
+    properties =
+        properties.withDatabase(
+            properties.getDatabase().withTls(properties.getDatabase().getTls().withCaCertPath("")));
 
-    assertThatThrownBy(() -> barePool(properties))
+    final AgentFlowProperties captured = properties;
+    assertThatThrownBy(() -> barePool(captured))
         .as("enabled TLS with a blank CA path must fail fast with a clear message")
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("ca-cert-path")
@@ -321,10 +342,17 @@ class DatabaseConfigurationTest {
       @org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) {
     AgentFlowProperties properties = validProperties();
     java.nio.file.Path missing = tempDir.resolve("no-such-ca.crt");
-    properties.getDatabase().getTls().setEnabled(true);
-    properties.getDatabase().getTls().setCaCertPath(missing.toString());
+    properties =
+        properties.withDatabase(
+            properties.getDatabase().withTls(properties.getDatabase().getTls().withEnabled(true)));
+    properties =
+        properties.withDatabase(
+            properties
+                .getDatabase()
+                .withTls(properties.getDatabase().getTls().withCaCertPath(missing.toString())));
 
-    assertThatThrownBy(() -> barePool(properties))
+    final AgentFlowProperties captured = properties;
+    assertThatThrownBy(() -> barePool(captured))
         .as("enabled TLS pointing at a missing CA file must fail fast with the path")
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining(missing.toString());
@@ -341,8 +369,14 @@ class DatabaseConfigurationTest {
       throw new IllegalStateException(e);
     }
     AgentFlowProperties properties = validProperties();
-    properties.getDatabase().getTls().setEnabled(true);
-    properties.getDatabase().getTls().setCaCertPath(ca.toString());
+    properties =
+        properties.withDatabase(
+            properties.getDatabase().withTls(properties.getDatabase().getTls().withEnabled(true)));
+    properties =
+        properties.withDatabase(
+            properties
+                .getDatabase()
+                .withTls(properties.getDatabase().getTls().withCaCertPath(ca.toString())));
 
     HikariDataSource pool = barePool(properties);
     try {
@@ -369,8 +403,14 @@ class DatabaseConfigurationTest {
       throw new IllegalStateException(e);
     }
     AgentFlowProperties properties = validProperties();
-    properties.getDatabase().getTls().setEnabled(true);
-    properties.getDatabase().getTls().setCaCertPath(ca.toString());
+    properties =
+        properties.withDatabase(
+            properties.getDatabase().withTls(properties.getDatabase().getTls().withEnabled(true)));
+    properties =
+        properties.withDatabase(
+            properties
+                .getDatabase()
+                .withTls(properties.getDatabase().getTls().withCaCertPath(ca.toString())));
 
     ch.qos.logback.classic.Logger logger =
         (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(DatabaseConfiguration.class);
@@ -462,23 +502,26 @@ class DatabaseConfigurationTest {
 
   /** A complete, valid typed config — the direct bean call bypasses the context binding. */
   private static AgentFlowProperties validProperties() {
-    AgentFlowProperties properties = new AgentFlowProperties();
-    properties.setAppName("agentflow-app");
-    properties.getSecurity().setIssuerUri("https://keycloak.test/realms/agentflow");
-    properties.getSecurity().setAudience("agentflow-api");
-    Database database = properties.getDatabase();
-    database.setEnabled(true);
-    database.setHost("db.test");
-    database.setPort(5432);
-    database.setName("agentflow");
-    database.setUsername("test-user");
-    database.setConnectTimeoutSeconds(10);
-    database.getPool().setMaxSize(7);
-    database.getPool().setMinIdle(2);
-    database.getPool().setMaxLifetimeSeconds(60);
-    database.getPool().setConnectionTimeoutSeconds(30);
-    database.getPool().setValidationTimeoutSeconds(5);
-    return properties;
+    return AgentFlowProperties.defaults("agentflow-app")
+        .withSecurity(
+            SecurityProps.defaults()
+                .withIssuerUri("https://keycloak.test/realms/agentflow")
+                .withAudience("agentflow-api"))
+        .withDatabase(
+            DatabaseProps.defaults()
+                .withEnabled(true)
+                .withHost("db.test")
+                .withPort(5432)
+                .withName("agentflow")
+                .withUsername("test-user")
+                .withConnectTimeoutSeconds(10)
+                .withPool(
+                    DatabasePoolProps.defaults()
+                        .withMaxSize(7)
+                        .withMinIdle(2)
+                        .withMaxLifetimeSeconds(60)
+                        .withConnectionTimeoutSeconds(30)
+                        .withValidationTimeoutSeconds(5)));
   }
 
   private HikariDataSource barePool(AgentFlowProperties properties) {

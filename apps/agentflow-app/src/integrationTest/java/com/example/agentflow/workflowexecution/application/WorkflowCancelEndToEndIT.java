@@ -84,7 +84,7 @@ class WorkflowCancelEndToEndIT {
         .load()
         .migrate();
 
-    properties = new AgentFlowProperties();
+    properties = AgentFlowProperties.defaults("agentflow-app");
 
     jdbc = new JdbcTemplate(dataSource());
 

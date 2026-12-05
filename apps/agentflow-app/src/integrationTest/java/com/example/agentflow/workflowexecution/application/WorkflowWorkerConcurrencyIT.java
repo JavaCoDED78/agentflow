@@ -102,10 +102,18 @@ class WorkflowWorkerConcurrencyIT {
         .load()
         .migrate();
 
-    properties = new AgentFlowProperties();
-    properties.getWorker().getLease().setDurationSeconds(LEASE_DURATION_SECONDS);
-    properties.getWorker().getLease().setHeartbeatIntervalSeconds(HEARTBEAT_INTERVAL_SECONDS);
-    properties.getWorker().getLease().setRecoveryIntervalSeconds(RECOVERY_INTERVAL_SECONDS);
+    properties = AgentFlowProperties.defaults("agentflow-app");
+    properties =
+        properties.withWorker(
+            properties
+                .getWorker()
+                .withLease(
+                    properties
+                        .getWorker()
+                        .getLease()
+                        .withDurationSeconds(LEASE_DURATION_SECONDS)
+                        .withHeartbeatIntervalSeconds(HEARTBEAT_INTERVAL_SECONDS)
+                        .withRecoveryIntervalSeconds(RECOVERY_INTERVAL_SECONDS)));
 
     jdbc = new JdbcTemplate(dataSource());
 
@@ -147,11 +155,17 @@ class WorkflowWorkerConcurrencyIT {
   }
 
   private static WorkflowWorker buildWorker(UUID instanceId, List<StepHandler> handlers) {
-    AgentFlowProperties cfg = new AgentFlowProperties();
-    cfg.getWorker().getLease().setDurationSeconds(LEASE_DURATION_SECONDS);
-    cfg.getWorker().getLease().setHeartbeatIntervalSeconds(HEARTBEAT_INTERVAL_SECONDS);
-    cfg.getWorker().getLease().setRecoveryIntervalSeconds(RECOVERY_INTERVAL_SECONDS);
-    cfg.getWorker().setInstanceId(instanceId.toString());
+    AgentFlowProperties cfg = AgentFlowProperties.defaults("agentflow-app");
+    cfg =
+        cfg.withWorker(
+            cfg.getWorker()
+                .withInstanceId(instanceId.toString())
+                .withLease(
+                    cfg.getWorker()
+                        .getLease()
+                        .withDurationSeconds(LEASE_DURATION_SECONDS)
+                        .withHeartbeatIntervalSeconds(HEARTBEAT_INTERVAL_SECONDS)
+                        .withRecoveryIntervalSeconds(RECOVERY_INTERVAL_SECONDS)));
     RunLeaseService lease = new RunLeaseService(runRepository, Clock.systemUTC(), cfg);
     RunHeartbeatService heartbeat = new RunHeartbeatService(runRepository, Clock.systemUTC(), cfg);
     return new WorkflowWorker(

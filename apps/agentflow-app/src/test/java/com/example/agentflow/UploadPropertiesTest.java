@@ -3,7 +3,7 @@ package com.example.agentflow;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.agentflow.config.AgentFlowProperties;
-import com.example.agentflow.config.AgentFlowProperties.Upload;
+import com.example.agentflow.config.props.UploadProps;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
@@ -40,7 +40,7 @@ class UploadPropertiesTest {
     runner.run(
         context -> {
           assertThat(context.getStartupFailure()).isNull();
-          Upload upload = context.getBean(AgentFlowProperties.class).getUpload();
+          UploadProps upload = context.getBean(AgentFlowProperties.class).getUpload();
           assertThat(upload.getMaxBytes()).isEqualTo(10 * 1024 * 1024);
           assertThat(upload.getMaxFileNameLength()).isEqualTo(255);
           assertThat(upload.getMaxMediaDurationSeconds()).isEqualTo(300);
@@ -57,7 +57,7 @@ class UploadPropertiesTest {
         .run(
             context -> {
               assertThat(context.getStartupFailure()).isNull();
-              Upload upload = context.getBean(AgentFlowProperties.class).getUpload();
+              UploadProps upload = context.getBean(AgentFlowProperties.class).getUpload();
               assertThat(upload.getMaxBytes()).isEqualTo(2097152);
               assertThat(upload.getMaxFileNameLength()).isEqualTo(120);
               assertThat(upload.getMaxMediaDurationSeconds()).isEqualTo(60);

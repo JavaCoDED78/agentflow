@@ -10,6 +10,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.CheckpointProps;
+import com.example.agentflow.config.props.ExecutionProps;
 import com.example.agentflow.storage.CreateObjectRequest;
 import com.example.agentflow.storage.ObjectMetadata;
 import com.example.agentflow.storage.ObjectReference;
@@ -50,12 +52,12 @@ class CheckpointAdapterTest {
   void stubExecutionLimit() {
     // The adapter's read path caps the declared size at the step-output bound; the mock has no
     // execution limits by default (null), so stub it with the safe default instance.
-    when(properties.getExecution()).thenReturn(new AgentFlowProperties.Execution());
+    when(properties.getExecution()).thenReturn(ExecutionProps.defaults());
   }
 
   @Test
   void save_persists_the_redacted_output_and_schema_version() {
-    when(properties.getCheckpoint()).thenReturn(new AgentFlowProperties.Checkpoint());
+    when(properties.getCheckpoint()).thenReturn(CheckpointProps.defaults());
     CheckpointAdapter adapter = new CheckpointAdapter(repository, properties);
     UUID tenant = UUID.randomUUID();
     UUID runId = UUID.randomUUID();
@@ -67,7 +69,7 @@ class CheckpointAdapterTest {
 
   @Test
   void save_redacts_before_it_persists() {
-    when(properties.getCheckpoint()).thenReturn(new AgentFlowProperties.Checkpoint());
+    when(properties.getCheckpoint()).thenReturn(CheckpointProps.defaults());
     CheckpointAdapter adapter = new CheckpointAdapter(repository, properties);
 
     adapter.saveCheckpoint(
@@ -87,7 +89,7 @@ class CheckpointAdapterTest {
 
   @Test
   void save_is_a_no_op_for_null_output() {
-    when(properties.getCheckpoint()).thenReturn(new AgentFlowProperties.Checkpoint());
+    when(properties.getCheckpoint()).thenReturn(CheckpointProps.defaults());
     CheckpointAdapter adapter = new CheckpointAdapter(repository, properties);
 
     adapter.saveCheckpoint(UUID.randomUUID(), UUID.randomUUID(), "tool", 1, "v1", null);
@@ -99,7 +101,7 @@ class CheckpointAdapterTest {
 
   @Test
   void save_is_a_no_op_for_empty_output() {
-    when(properties.getCheckpoint()).thenReturn(new AgentFlowProperties.Checkpoint());
+    when(properties.getCheckpoint()).thenReturn(CheckpointProps.defaults());
     CheckpointAdapter adapter = new CheckpointAdapter(repository, properties);
 
     adapter.saveCheckpoint(UUID.randomUUID(), UUID.randomUUID(), "tool", 1, "v1", "");
@@ -113,7 +115,7 @@ class CheckpointAdapterTest {
   void save_is_a_no_op_when_redacted_output_exceeds_the_inline_bound() {
     // max inline = 4 characters; a 6-character redacted output does not fit and is externalized
     // (S15-06), so it is not persisted inline and is treated as non-reusable.
-    AgentFlowProperties.Checkpoint checkpoint = Mockito.mock(AgentFlowProperties.Checkpoint.class);
+    CheckpointProps checkpoint = Mockito.mock(CheckpointProps.class);
     when(properties.getCheckpoint()).thenReturn(checkpoint);
     when(checkpoint.getMaxInlineBytes()).thenReturn(4);
     CheckpointAdapter adapter = new CheckpointAdapter(repository, properties);
@@ -211,8 +213,8 @@ class CheckpointAdapterTest {
     UUID tenant = UUID.randomUUID();
     UUID runId = UUID.randomUUID();
     UUID stepRunId = UUID.randomUUID();
-    AgentFlowProperties.Checkpoint checkpoint = new AgentFlowProperties.Checkpoint();
-    checkpoint.setMaxInlineBytes(64); // force the large path
+    CheckpointProps checkpoint = CheckpointProps.defaults();
+    checkpoint = checkpoint.withMaxInlineBytes(64); // force the large path
     when(properties.getCheckpoint()).thenReturn(checkpoint);
     CheckpointAdapter adapter = new CheckpointAdapter(repository, properties, port);
     String raw = "x".repeat(200);
@@ -243,8 +245,8 @@ class CheckpointAdapterTest {
     UUID tenant = UUID.randomUUID();
     UUID runId = UUID.randomUUID();
     UUID stepRunId = UUID.randomUUID();
-    AgentFlowProperties.Checkpoint checkpoint = new AgentFlowProperties.Checkpoint();
-    checkpoint.setMaxInlineBytes(64);
+    CheckpointProps checkpoint = CheckpointProps.defaults();
+    checkpoint = checkpoint.withMaxInlineBytes(64);
     when(properties.getCheckpoint()).thenReturn(checkpoint);
     CheckpointAdapter adapter = new CheckpointAdapter(repository, properties, port);
     String raw = "y".repeat(200);
@@ -270,8 +272,8 @@ class CheckpointAdapterTest {
     UUID tenant = UUID.randomUUID();
     UUID runId = UUID.randomUUID();
     UUID stepRunId = UUID.randomUUID();
-    AgentFlowProperties.Checkpoint checkpoint = new AgentFlowProperties.Checkpoint();
-    checkpoint.setMaxInlineBytes(64);
+    CheckpointProps checkpoint = CheckpointProps.defaults();
+    checkpoint = checkpoint.withMaxInlineBytes(64);
     when(properties.getCheckpoint()).thenReturn(checkpoint);
     CheckpointAdapter adapter = new CheckpointAdapter(repository, properties, port);
     String raw = "z".repeat(200);
@@ -291,8 +293,8 @@ class CheckpointAdapterTest {
 
   @Test
   void save_external_path_is_a_no_op_when_no_object_storage_port_is_wired() {
-    AgentFlowProperties.Checkpoint checkpoint = new AgentFlowProperties.Checkpoint();
-    checkpoint.setMaxInlineBytes(64);
+    CheckpointProps checkpoint = CheckpointProps.defaults();
+    checkpoint = checkpoint.withMaxInlineBytes(64);
     when(properties.getCheckpoint()).thenReturn(checkpoint);
     CheckpointAdapter adapter = new CheckpointAdapter(repository, properties); // no port
 
@@ -306,8 +308,8 @@ class CheckpointAdapterTest {
   @Test
   void save_external_path_throws_when_the_step_row_cannot_be_resolved() {
     ObjectStoragePort port = Mockito.mock(ObjectStoragePort.class);
-    AgentFlowProperties.Checkpoint checkpoint = new AgentFlowProperties.Checkpoint();
-    checkpoint.setMaxInlineBytes(64);
+    CheckpointProps checkpoint = CheckpointProps.defaults();
+    checkpoint = checkpoint.withMaxInlineBytes(64);
     when(properties.getCheckpoint()).thenReturn(checkpoint);
     CheckpointAdapter adapter = new CheckpointAdapter(repository, properties, port);
     when(repository.findStepId(any(), any(), any())).thenReturn(Optional.empty());

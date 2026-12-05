@@ -79,7 +79,7 @@ class WorkflowVersionServiceIT {
         new WorkflowDefinitionRepository(jdbc),
         new WorkflowVersionRepository(jdbc),
         new AuditService(new AuditRepository(jdbc)),
-        new AgentFlowProperties());
+        AgentFlowProperties.defaults("agentflow-app"));
   }
 
   @Test

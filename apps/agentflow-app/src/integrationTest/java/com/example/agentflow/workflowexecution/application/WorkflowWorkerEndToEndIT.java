@@ -92,7 +92,7 @@ class WorkflowWorkerEndToEndIT {
     // Fresh defaults: nested Worker/Lease/Graph settings carry their built-in defaults; appName is
     // intentionally left null (only Spring's config binding is required to supply it in
     // production).
-    properties = new AgentFlowProperties();
+    properties = AgentFlowProperties.defaults("agentflow-app");
 
     jdbc = new JdbcTemplate(dataSource());
 

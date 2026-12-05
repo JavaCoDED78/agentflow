@@ -178,14 +178,14 @@ build and repository, not assumed:
   for every operation, retryable/permanent classification (`UNAVAILABLE`/`TIMEOUT` retryable, the
   retry loop living in the bounded wired client) and request/correlation id preservation. The
   `S07-06A` typed `agentflow.storage.*`
-  configuration (`AgentFlowProperties.Storage`) and its opt-in singleton S3 client
+  configuration (`StorageProps`) and its opt-in singleton S3 client
   wiring (`StorageClientConfiguration`) live under `config`. The observability wiring landed with
   `S07-06I` — the adapter registers the bounded `agentflow.storage.operation.*` metrics on the
   shared registry (operation/result labels, never a tenant/key/filename, percentiles-histogram opt-in
   on the latency timer) and `StorageHealthIndicator` probes Garage with a bounded single-key list
   request on a non-critical health group (never part of readiness/liveness). Two further packages live under
   the same root but are **not** domain modules: `config` (framework wiring —
-  Hikari, rate limiter, Redis, MCP/OpenAPI beans, the storage S3 client) and
+  Hikari, rate limiter, Redis, MCP/OpenAPI beans, the storage S3 client — and the `config/props` `@Validated` records the root `AgentFlowProperties` aggregates) and
   `tooling` (build tooling — `FlywayMigrate`, `OpenApiContractTool`). Today Garage /
   S3 is an external runtime dependency.
 - **External systems.** Keycloak (OIDC), the model provider, Garage / S3 object

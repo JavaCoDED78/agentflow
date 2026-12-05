@@ -52,7 +52,7 @@ class WorkflowVersionServiceTest {
   @Mock private WorkflowVersionRepository versionRepository;
   @Mock private AuditService auditService;
 
-  private final AgentFlowProperties properties = new AgentFlowProperties();
+  private final AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
 
   private WorkflowVersionService service() {
     return new WorkflowVersionService(

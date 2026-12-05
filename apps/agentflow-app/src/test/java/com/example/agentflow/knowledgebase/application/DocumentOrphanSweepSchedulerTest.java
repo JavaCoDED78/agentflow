@@ -24,7 +24,7 @@ class DocumentOrphanSweepSchedulerTest {
 
   private final DocumentOrphanReconciliationService service =
       mock(DocumentOrphanReconciliationService.class);
-  private final AgentFlowProperties properties = new AgentFlowProperties();
+  private AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
   private final MeterRegistry meterRegistry = new SimpleMeterRegistry();
 
   private final DocumentOrphanSweepScheduler scheduler =
@@ -36,15 +36,21 @@ class DocumentOrphanSweepSchedulerTest {
 
   @Test
   void one_pass_builds_the_configured_options_and_counts_the_deleted_objects() {
-    properties.getWorker().setOrphanSweepGracePeriodMs(3_600_000);
-    properties.getWorker().setOrphanSweepMaxObjectsPerPass(9);
-    properties.getWorker().setOrphanSweepListPageSize(7);
-    properties.getWorker().setOrphanSweepMaxTenantsPerPass(2);
-    properties.getWorker().setOrphanSweepMaxRowsPerTenant(3);
-    properties.getWorker().setOrphanSweepDryRun(false);
+    properties =
+        properties.withWorker(
+            properties
+                .getWorker()
+                .withOrphanSweepGracePeriodMs(3_600_000)
+                .withOrphanSweepMaxObjectsPerPass(9)
+                .withOrphanSweepListPageSize(7)
+                .withOrphanSweepMaxTenantsPerPass(2)
+                .withOrphanSweepMaxRowsPerTenant(3)
+                .withOrphanSweepDryRun(false));
+    DocumentOrphanSweepScheduler configuredScheduler =
+        new DocumentOrphanSweepScheduler(service, properties, meterRegistry, null);
     when(service.reconcileAll(any())).thenReturn(report(3));
 
-    OrphanReconciliationReport report = scheduler.sweepPass();
+    OrphanReconciliationReport report = configuredScheduler.sweepPass();
 
     assertThat(report.objectsDeleted()).isEqualTo(3);
     verify(service)
@@ -66,11 +72,13 @@ class DocumentOrphanSweepSchedulerTest {
 
   @Test
   void a_dry_run_pass_increments_the_counter_zero_times() {
-    properties.getWorker().setOrphanSweepDryRun(true);
+    properties = properties.withWorker(properties.getWorker().withOrphanSweepDryRun(true));
+    DocumentOrphanSweepScheduler dryRunScheduler =
+        new DocumentOrphanSweepScheduler(service, properties, meterRegistry, null);
     when(service.reconcileAll(any()))
         .thenReturn(new OrphanReconciliationReport(1, 0, 0, 1, 0, 0, 0, 0, List.of(), List.of()));
 
-    OrphanReconciliationReport report = scheduler.sweepPass();
+    OrphanReconciliationReport report = dryRunScheduler.sweepPass();
 
     assertThat(report.objectsWouldDelete()).isEqualTo(1);
     assertThat(meterRegistry.find(DocumentOrphanSweepScheduler.DELETED_METRIC).counter().count())

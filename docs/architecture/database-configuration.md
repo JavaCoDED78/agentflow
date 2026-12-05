@@ -31,6 +31,17 @@ single source of truth; the profiles and the code are the implementation.
 
 ## The contract
 
+### Shape
+
+The typed contract is split into top-level records under `config/props/` —
+`DatabaseProps` (host/port/name/username/timeouts), `DatabasePoolProps` (the pool limits) and
+`DatabaseTlsProps` (TLS verification) — aggregated by the root `AgentFlowProperties` record.
+`AgentFlowProperties` is the single `agentflow.*` binding holder (`@ConfigurationProperties(
+prefix = "agentflow")`); the props records are its components, bound through its nested binding —
+they carry `@Validated` but no `@ConfigurationProperties` of their own and are not separate
+bindings. Every component carries `@DefaultValue` so a missing group falls back to its defaults,
+and the required database components are validated at startup and fail boot explicitly.
+
 ### Identity
 
 | Key | Bound from (profile → env) | Required | Default | Notes |

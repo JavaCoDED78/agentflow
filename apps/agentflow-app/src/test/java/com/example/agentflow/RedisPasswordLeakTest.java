@@ -2,7 +2,7 @@ package com.example.agentflow;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.example.agentflow.config.AgentFlowProperties.Redis;
+import com.example.agentflow.config.props.RedisProps;
 import com.example.agentflow.observability.SecretRedactingValueMasker;
 import java.io.BufferedReader;
 import java.io.IOException;
@@ -37,9 +37,9 @@ import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactor
  *   <li><b>Logs</b> — the same {@link SecretRedactingValueMasker} the {@code logback-spring.xml}
  *       registers is asked to mask a value that quotes a {@code password=} before it reaches stdout
  *       / Loki, so a secret embedded in a log line is masked before it is observable.
- *   <li><b>Typed config</b> — {@link Redis} has no {@code password} field in its class hierarchy,
- *       so a configured password can never be a bound value, an Actuator {@code configprops} entry
- *       or a {@code toString} of the typed config.
+ *   <li><b>Typed config</b> — {@link RedisProps} has no {@code password} field in its class
+ *       hierarchy, so a configured password can never be a bound value, an Actuator {@code
+ *       configprops} entry or a {@code toString} of the typed config.
  *   <li><b>Connection factory</b> — the connection object built the way {@code
  *       RedisConnectionConfiguration} builds it does not echo the password in its {@code toString}
  *       (Lettuce omits the credentials there).
@@ -128,7 +128,7 @@ class RedisPasswordLeakTest {
     // The typed config structurally cannot hold a secret: no field named "password" anywhere in
     // the class hierarchy, so a configured password can never be a bound value, an actuator entry
     // or a toString value (S12-16 acceptance).
-    Class<?> type = Redis.class;
+    Class<?> type = RedisProps.class;
     while (type != null && type != Object.class) {
       for (Field field : type.getDeclaredFields()) {
         assertThat(field.getName())
