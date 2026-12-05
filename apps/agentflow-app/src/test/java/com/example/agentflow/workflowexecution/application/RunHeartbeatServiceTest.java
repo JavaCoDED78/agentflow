@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.WorkerProps;
 import com.example.agentflow.workflowexecution.persistence.WorkflowRunRepository;
 import java.time.Clock;
 import java.time.Instant;
@@ -115,10 +116,10 @@ class RunHeartbeatServiceTest {
         .hasMessageContaining("no database connection");
   }
 
-  /** Builds a {@link AgentFlowProperties.Worker} with a given lease duration. */
-  private static AgentFlowProperties.Worker workerProperties(int durationSeconds) {
-    AgentFlowProperties.Worker worker = new AgentFlowProperties.Worker();
-    worker.getLease().setDurationSeconds(durationSeconds);
+  /** Builds a {@link WorkerProps} with a given lease duration. */
+  private static WorkerProps workerProperties(int durationSeconds) {
+    WorkerProps worker = WorkerProps.defaults();
+    worker = worker.withLease(worker.getLease().withDurationSeconds(durationSeconds));
     return worker;
   }
 }

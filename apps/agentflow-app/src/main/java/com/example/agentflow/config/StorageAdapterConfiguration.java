@@ -1,6 +1,6 @@
 package com.example.agentflow.config;
 
-import com.example.agentflow.config.AgentFlowProperties.Storage;
+import com.example.agentflow.config.props.StorageProps;
 import com.example.agentflow.storage.adapter.GarageS3Adapter;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.beans.factory.ObjectProvider;
@@ -50,7 +50,7 @@ public class StorageAdapterConfiguration {
       S3Client putS3Client,
       AgentFlowProperties properties,
       ObjectProvider<MeterRegistry> meterRegistryProvider) {
-    Storage storage = properties.getStorage();
+    StorageProps storage = properties.getStorage();
     return new GarageS3Adapter(
         s3Client, putS3Client, storage.getBucket(), meterRegistryProvider.getIfAvailable());
   }
@@ -69,7 +69,7 @@ public class StorageAdapterConfiguration {
    */
   @Bean
   public HealthIndicator storageHealthIndicator(S3Client s3Client, AgentFlowProperties properties) {
-    Storage storage = properties.getStorage();
+    StorageProps storage = properties.getStorage();
     return new StorageHealthIndicator(s3Client, storage.getBucket());
   }
 }

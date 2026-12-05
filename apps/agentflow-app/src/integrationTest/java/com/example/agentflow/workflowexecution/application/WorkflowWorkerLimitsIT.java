@@ -89,7 +89,7 @@ class WorkflowWorkerLimitsIT {
 
     // Fresh defaults: nested Worker/Lease settings carry their built-in defaults; appName is left
     // null (only Spring's config binding is required to supply it in production).
-    properties = new AgentFlowProperties();
+    properties = AgentFlowProperties.defaults("agentflow-app");
 
     jdbc = new JdbcTemplate(dataSource());
 
@@ -225,8 +225,8 @@ class WorkflowWorkerLimitsIT {
 
     // The worker reads the limits once, at construction: pin maxSteps to 1 (and keep the other
     // bounds generous) BEFORE building the worker, so the second step trips the step budget.
-    AgentFlowProperties props = new AgentFlowProperties();
-    props.getExecution().setMaxSteps(1);
+    AgentFlowProperties props = AgentFlowProperties.defaults("agentflow-app");
+    props = props.withExecution(props.getExecution().withMaxSteps(1));
     WorkflowWorker worker = newWorker(props);
 
     int processed = worker.pollOnce(tenant);
@@ -278,7 +278,7 @@ class WorkflowWorkerLimitsIT {
     // The defaults (maxSteps=1000, maxToolCalls=100, ...) leave the two-step chain inside every
     // bound, so the run should complete SUCCEEDED — the positive control that the limits do not
     // interfere with a healthy run.
-    WorkflowWorker worker = newWorker(new AgentFlowProperties());
+    WorkflowWorker worker = newWorker(AgentFlowProperties.defaults("agentflow-app"));
 
     int processed = worker.pollOnce(tenant);
 

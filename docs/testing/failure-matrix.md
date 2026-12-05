@@ -148,7 +148,7 @@ Recovery without manual action: the health indicator re-probes on every HTTP cal
 | **Metric / alert** | **No auth-specific metric exists** (honest gap — the secured chain returns 401s, it does not emit counters). The standard signals do not carry tokens or identifiers: no `token` label, no `tenantId`/`runId`/`userId` (invariant 9, `TelemetryPrivacyTest`), logs are masked JSON via the shared encoder |
 | **Evidence** | `KeycloakOutageRotationTest` (4 fresh runs against a real `quay.io/keycloak/keycloak:26.8.2` container — outage + recovery, tampered/unknown-kid fail-closed during outage, rotation picked up without restart, stale-cache fail-closed after TTL — 4/4 XML-verified) · `CachingIssuerJwkSourceTest` (7 unit tests — cache-serve within TTL, TTL expiry re-fetch, kid-miss force refresh, fail-closed with/without cache — XML-verified) · `KeycloakDownReadinessIsolationTest` (2 tests — readiness UP with a dead issuer; no keycloak component in the health document; the redis contributor still shows DOWN as the operator observation — XML-verified) · `SecretRedactorTest` (13 tests — the bare-JWT rule now tested: 3 new tests, XML-verified) · `TelemetryPrivacyTest` (labels/attributes) |
 
-The stale-cache behaviour is documented in the decoder (`SecurityConfiguration`), the typed property (`AgentFlowProperties#jwksCacheTtlSeconds`) and this row: within TTL the cached set rides out the outage; past it the refresh failure is a 401, never a silent stale match.
+The stale-cache behaviour is documented in the decoder (`SecurityConfiguration`), the typed property (`SecurityProps#jwksCacheTtlSeconds`) and this row: within TTL the cached set rides out the outage; past it the refresh failure is a 401, never a silent stale match.
 
 ## Known gaps
 

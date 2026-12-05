@@ -66,7 +66,7 @@ class WorkflowRecoverySchedulerIT {
         new DriverManagerDataSource(
             postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword());
     jdbc = new JdbcTemplate(dataSource);
-    properties = new AgentFlowProperties();
+    properties = AgentFlowProperties.defaults("agentflow-app");
   }
 
   @BeforeEach
@@ -91,7 +91,7 @@ class WorkflowRecoverySchedulerIT {
 
   @Test
   void expired_lease_run_is_reclaimed_by_the_recovery_and_the_counter_increments() {
-    properties.getWorker().setMaxConcurrentRuns(8);
+    properties = properties.withWorker(properties.getWorker().withMaxConcurrentRuns(8));
     UUID version = seedTenant();
     UUID run = UUID.randomUUID();
     UUID deadOwner = UUID.randomUUID();
@@ -116,7 +116,7 @@ class WorkflowRecoverySchedulerIT {
 
   @Test
   void terminal_run_is_not_reclaimed_even_with_an_expired_lease() {
-    properties.getWorker().setMaxConcurrentRuns(8);
+    properties = properties.withWorker(properties.getWorker().withMaxConcurrentRuns(8));
     UUID version = seedTenant();
     UUID run = UUID.randomUUID();
     seedExpiredRun(currentTenant, run, UUID.randomUUID(), 5, version);
@@ -141,7 +141,7 @@ class WorkflowRecoverySchedulerIT {
   @Test
   void the_concurrency_limit_bounds_the_scan() {
     int limit = 3;
-    properties.getWorker().setMaxConcurrentRuns(limit);
+    properties = properties.withWorker(properties.getWorker().withMaxConcurrentRuns(limit));
     // seed ten expired runs in one tenant — so cleanup removes all of them
     UUID version = seedTenant();
     for (int i = 0; i < 10; i++) {

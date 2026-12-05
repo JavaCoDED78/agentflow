@@ -49,9 +49,13 @@ class RealJwtDecoderTest {
   @BeforeAll
   static void startFixture() {
     fixture = new KeycloakRealmFixture();
-    properties = new AgentFlowProperties();
-    properties.getSecurity().setIssuerUri(fixture.issuerUri());
-    properties.getSecurity().setAudience("agentflow-api");
+    properties = AgentFlowProperties.defaults("agentflow-app");
+    properties =
+        properties.withSecurity(
+            properties
+                .getSecurity()
+                .withIssuerUri(fixture.issuerUri())
+                .withAudience("agentflow-api"));
   }
 
   @AfterAll
@@ -95,9 +99,13 @@ class RealJwtDecoderTest {
     // The agentflow
     // token is signed by the agentflow realm; a decoder pinned to the master realm must not trust
     // it.
-    AgentFlowProperties wrongIssuer = new AgentFlowProperties();
-    wrongIssuer.getSecurity().setIssuerUri(fixture.baseUrl() + "/realms/master");
-    wrongIssuer.getSecurity().setAudience("agentflow-api");
+    AgentFlowProperties wrongIssuer = AgentFlowProperties.defaults("agentflow-app");
+    wrongIssuer =
+        wrongIssuer.withSecurity(
+            wrongIssuer
+                .getSecurity()
+                .withIssuerUri(fixture.baseUrl() + "/realms/master")
+                .withAudience("agentflow-api"));
 
     String token = fixture.mintUserToken("tenant-a-member");
     JwtDecoder decoder = new SecurityConfiguration(wrongIssuer, null, null).jwtDecoder();
@@ -110,9 +118,13 @@ class RealJwtDecoderTest {
   @Test
   @DisplayName("a token whose audience does not match the configured audience is rejected")
   void wrongAudience_rejected() {
-    AgentFlowProperties wrongAudience = new AgentFlowProperties();
-    wrongAudience.getSecurity().setIssuerUri(fixture.issuerUri());
-    wrongAudience.getSecurity().setAudience("wrong-audience");
+    AgentFlowProperties wrongAudience = AgentFlowProperties.defaults("agentflow-app");
+    wrongAudience =
+        wrongAudience.withSecurity(
+            wrongAudience
+                .getSecurity()
+                .withIssuerUri(fixture.issuerUri())
+                .withAudience("wrong-audience"));
 
     String token = fixture.mintUserToken("tenant-a-member");
     JwtDecoder decoder = new SecurityConfiguration(wrongAudience, null, null).jwtDecoder();

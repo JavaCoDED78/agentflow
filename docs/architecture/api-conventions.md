@@ -122,7 +122,7 @@ applies to these endpoints:
 The `RateLimiter` port and the per-group budgets are the S04-16 contract; the actual per-key
 counting lives in a storage-agnostic adapter — the in-memory adapter (S04-17) and the Redis
 adapter (S12-19) — which the `RateLimiter` interface abstracts. The budgets are typed, validated
-configuration (`agentflow.ratelimit.*`, bound to `AgentFlowProperties.RateLimit`); a value below
+configuration (`agentflow.ratelimit.*`, bound to `RateLimitProps`); a value below
 the per-group minimum is a startup failure, never a silent no-op, so a misconfiguration is loud.
 The Redis adapter is switched by configuration alone, and a Redis outage degrades to the
 in-memory limiter rather than dropping a run (invariant 2 — correctness never depends on the

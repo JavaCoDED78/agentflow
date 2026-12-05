@@ -1,7 +1,7 @@
 package com.example.agentflow.tooling;
 
-import com.example.agentflow.config.AgentFlowProperties;
 import com.example.agentflow.config.StorageClientConfiguration;
+import com.example.agentflow.config.props.StorageProps;
 import com.example.agentflow.storage.CreateObjectRequest;
 import com.example.agentflow.storage.DeleteResult;
 import com.example.agentflow.storage.ObjectMetadata;
@@ -122,12 +122,13 @@ public final class StorageSmokeRunner {
       }
     }
 
-    AgentFlowProperties.Storage storage = new AgentFlowProperties.Storage();
-    storage.setEnabled(true);
-    storage.setEndpoint(endpointEnv());
-    storage.setBucket(bucketEnv());
-    storage.setRegion(regionEnv());
-    storage.setPathStyleAddressing(true);
+    StorageProps storage =
+        StorageProps.defaults()
+            .withEnabled(true)
+            .withEndpoint(endpointEnv())
+            .withBucket(bucketEnv())
+            .withRegion(regionEnv())
+            .withPathStyleAddressing(true);
 
     String endpoint = storage.getEndpoint();
     if (endpoint == null || endpoint.isBlank()) {

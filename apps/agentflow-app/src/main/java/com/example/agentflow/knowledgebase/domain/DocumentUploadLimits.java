@@ -11,7 +11,7 @@ import java.util.Objects;
  * value, never silently accepting everything.
  *
  * <p>Constructed in {@code knowledgebase.application.config.DocumentUploadConfiguration} from
- * {@link com.example.agentflow.config.AgentFlowProperties.Upload}.
+ * {@link com.example.agentflow.config.props.UploadProps}.
  */
 public final class DocumentUploadLimits {
 

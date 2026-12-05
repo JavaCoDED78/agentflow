@@ -19,10 +19,10 @@ import org.springframework.stereotype.Service;
  * on every subsequent run/step write; a mismatch fences a stale or in-flight owner (invariant 5).
  *
  * <p>Configuration, not magic numbers: the lease lifetime is {@link
- * AgentFlowProperties.Worker.Lease#getDurationSeconds()} (bound from {@code agentflow.worker.*})
- * and this worker's identity is {@link AgentFlowProperties.Worker#getInstanceId()} (bound from
- * {@code agentflow.worker.instance-id}), or a generated UUID when unset so {@code lease_owner} is
- * never blank on the recovery scan.
+ * WorkerLeaseProps#getDurationSeconds()} (bound from {@code agentflow.worker.*}) and this worker's
+ * identity is {@link WorkerProps#getInstanceId()} (bound from {@code
+ * agentflow.worker.instance-id}), or a generated UUID when unset so {@code lease_owner} is never
+ * blank on the recovery scan.
  *
  * <p>The bean is only wired when a {@link WorkflowRunRepository} is available (the repository is
  * {@code @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue =

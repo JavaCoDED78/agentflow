@@ -3,6 +3,8 @@ package com.example.agentflow.ai.provider;
 import com.example.agentflow.ai.application.ChatModelPort;
 import com.example.agentflow.ai.application.ProviderResiliencePolicy;
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.AiProps;
+import com.example.agentflow.config.props.AiTimeoutProps;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
@@ -73,7 +75,7 @@ public class OpenAiChatModelConfiguration {
       @Value("${agentflow.ai.provider.openai.api-key:${OPENAI_API_KEY:}}") String apiKey,
       @Value("${agentflow.ai.provider.openai.base-url:}") String baseUrl,
       @Value("${agentflow.ai.provider.openai.model:gpt-4o-mini}") String model) {
-    AgentFlowProperties.Ai.Timeout timeout = properties.getAi().getTimeout();
+    AiTimeoutProps timeout = properties.getAi().getTimeout();
     OpenAiChatOptions.Builder options =
         OpenAiChatOptions.builder()
             .apiKey(StringUtils.hasText(apiKey) ? apiKey : null)
@@ -152,7 +154,7 @@ public class OpenAiChatModelConfiguration {
       ProviderExceptionClassifier classifier,
       ObjectProvider<MeterRegistry> meterRegistryProvider,
       ObjectProvider<SdkTracerProvider> tracerProvider) {
-    AgentFlowProperties.Ai ai = properties.getAi();
+    AiProps ai = properties.getAi();
     ProviderResiliencePolicy policy =
         ProviderResiliencePolicy.of(
             ai.getRetry().getMaxAttempts(),

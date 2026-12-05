@@ -5,7 +5,7 @@ import java.util.Map;
 /**
  * The resolved per-group rate-limit policy ({@code S04-16}): a storage-agnostic value the adapter
  * uses to derive the budget for a {@link RateLimitGroup}. It is produced from the {@code
- * AgentFlowProperties.RateLimit} configuration group by {@code RateLimitConfiguration} and consumed
+ * RateLimitProps configuration group by {@code RateLimitConfiguration} and consumed
  * by the adapter (in-memory {@code S04-17}, Redis {@code S12-19}). A group with no entry is
  * unthrottled, and the whole policy can be disabled; the map is immutable so the resolved limits
  * cannot be mutated after binding.

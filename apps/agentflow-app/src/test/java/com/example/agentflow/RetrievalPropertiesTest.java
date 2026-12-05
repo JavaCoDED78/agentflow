@@ -3,7 +3,7 @@ package com.example.agentflow;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.agentflow.config.AgentFlowProperties;
-import com.example.agentflow.config.AgentFlowProperties.Retrieval;
+import com.example.agentflow.config.props.RetrievalProps;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
@@ -40,7 +40,7 @@ class RetrievalPropertiesTest {
     runner.run(
         context -> {
           assertThat(context.getStartupFailure()).isNull();
-          Retrieval retrieval = context.getBean(AgentFlowProperties.class).getRetrieval();
+          RetrievalProps retrieval = context.getBean(AgentFlowProperties.class).getRetrieval();
           assertThat(retrieval.getDefaultTopK()).isEqualTo(10);
           assertThat(retrieval.getMaxTopK()).isEqualTo(50);
           assertThat(retrieval.getThreshold()).isEqualTo(0.5);
@@ -57,7 +57,7 @@ class RetrievalPropertiesTest {
         .run(
             context -> {
               assertThat(context.getStartupFailure()).isNull();
-              Retrieval retrieval = context.getBean(AgentFlowProperties.class).getRetrieval();
+              RetrievalProps retrieval = context.getBean(AgentFlowProperties.class).getRetrieval();
               assertThat(retrieval.getDefaultTopK()).isEqualTo(5);
               assertThat(retrieval.getMaxTopK()).isEqualTo(20);
               assertThat(retrieval.getThreshold()).isEqualTo(0.35);

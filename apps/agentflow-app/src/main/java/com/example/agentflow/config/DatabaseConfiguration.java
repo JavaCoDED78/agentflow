@@ -1,6 +1,8 @@
 package com.example.agentflow.config;
 
-import com.example.agentflow.config.AgentFlowProperties.Database;
+import com.example.agentflow.config.props.DatabasePoolProps;
+import com.example.agentflow.config.props.DatabaseProps;
+import com.example.agentflow.config.props.DatabaseTlsProps;
 import com.zaxxer.hikari.HikariDataSource;
 import javax.sql.DataSource;
 import org.slf4j.Logger;
@@ -18,9 +20,9 @@ import org.springframework.transaction.PlatformTransactionManager;
  *
  * <p>The sole creator of the {@link DataSource} bean when {@code agentflow.database.enabled=true}
  * (the default is {@code false} — the skeleton boots and passes readiness with no database). All
- * connection parameters come from the validated typed {@link AgentFlowProperties.Database} group
- * and the environment — nothing is hardcoded in code. The JDBC URL is composed from the typed
- * values (host/port/database) at bean creation time, so the connection string never appears in
+ * connection parameters come from the validated typed {@link DatabaseProps} group and the
+ * environment — nothing is hardcoded in code. The JDBC URL is composed from the typed values
+ * (host/port/database) at bean creation time, so the connection string never appears in
  * configuration files or code; the password is read from {@code spring.datasource.password} (the
  * standard Spring Boot key, bound per profile from the environment) and is never logged or put in a
  * toString. Boot's {@code DataSourceAutoConfiguration} is excluded in the base profile so no second
@@ -29,8 +31,8 @@ import org.springframework.transaction.PlatformTransactionManager;
  * <p>The pool (HikariCP, the BOM-managed {@code spring-boot-starter-jdbc} driver) is configured
  * from the typed {@code agentflow.database.pool.*} knobs — max size, minimum idle, max lifetime,
  * borrow (connection) timeout and validation timeout — with the safe defaults recorded in {@link
- * AgentFlowProperties.Database.Pool}. The JDBC connect timeout is passed to the PostgreSQL driver
- * as {@code connectTimeout} on the composed URL.
+ * DatabasePoolProps}. The JDBC connect timeout is passed to the PostgreSQL driver as {@code
+ * connectTimeout} on the composed URL.
  *
  * <p>Missing host, database name, username or password fails startup with a message naming the
  * missing key — this is the fail-loud contract, never a silent fallback to a local/embedded
@@ -56,8 +58,8 @@ public class DatabaseConfiguration {
 
   @Bean
   public DataSource dataSource(AgentFlowProperties properties, Environment environment) {
-    Database database = properties.getDatabase();
-    Database.Pool pool = database.getPool();
+    DatabaseProps database = properties.getDatabase();
+    DatabasePoolProps pool = database.getPool();
 
     String host = trimToNull(database.getHost());
     if (host == null) {
@@ -110,7 +112,7 @@ public class DatabaseConfiguration {
 
     int port = database.getPort() == null ? 5432 : database.getPort();
     long connectTimeoutSeconds = database.getConnectTimeoutSeconds();
-    Database.Tls tls = database.getTls();
+    DatabaseTlsProps tls = database.getTls();
 
     // TLS (S15-30): enabled ⇒ the connection is verified against the CA root in
     // ca-cert-path. sslmode=verify-full makes the driver verify the server certificate

@@ -1,6 +1,7 @@
 package com.example.agentflow.ingestion.application.config;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.ChunkingProps;
 import com.example.agentflow.ingestion.application.chunk.Chunker;
 import com.example.agentflow.ingestion.domain.ChunkingConfig;
 import com.example.agentflow.ingestion.domain.Strategy;
@@ -40,7 +41,7 @@ public class DocumentChunkingConfiguration {
    */
   @Bean
   public Chunker chunker(AgentFlowProperties properties) {
-    AgentFlowProperties.Chunking chunking = properties.getChunking();
+    ChunkingProps chunking = properties.getChunking();
     Strategy strategy = parseStrategy(chunking.getStrategy());
     return new Chunker(
         new ChunkingConfig(strategy, chunking.getMaxChunkChars(), chunking.getOverlapChars()));

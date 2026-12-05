@@ -1,6 +1,7 @@
 package com.example.agentflow.messaging.worker;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.KafkaProducerProps;
 import com.example.agentflow.messaging.application.CorrelationHeaders;
 import com.example.agentflow.messaging.application.MessageDeliverer;
 import com.example.agentflow.messaging.application.MessagingTracing;
@@ -40,8 +41,8 @@ import org.springframework.stereotype.Service;
  * <p>The publisher (S06-07 / S06-08) never holds a database transaction across a network call, so
  * {@link #deliver} performs a single blocking send outside any transaction and classifies the
  * broker outcome so the publisher can apply its own bounded retry. It wires the standard Kafka
- * producer client settings from {@link AgentFlowProperties.Kafka.Producer} (documented by Spring
- * Kafka), tuned for reliability:
+ * producer client settings from {@link KafkaProducerProps} (documented by Spring Kafka), tuned for
+ * reliability:
  *
  * <ul>
  *   <li><b>acks=all</b> &mdash; the broker confirms only once every in-sync replica holds the
@@ -269,7 +270,7 @@ public class KafkaMessageDeliverer implements MessageDeliverer, Closeable {
    * @return the Kafka producer client properties mapped from the typed configuration (the same keys
    *     Spring Kafka documents).
    */
-  static Map<String, Object> propsFrom(AgentFlowProperties.Kafka.Producer config) {
+  static Map<String, Object> propsFrom(KafkaProducerProps config) {
     Map<String, Object> props = new HashMap<>();
     props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, config.getBootstrapServers());
     props.put(ProducerConfig.ACKS_CONFIG, config.getAcks());

@@ -8,6 +8,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.WorkerProps;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionService;
 import com.example.agentflow.workflowdefinition.domain.WorkflowEdge;
 import com.example.agentflow.workflowdefinition.domain.WorkflowGraph;
@@ -123,7 +124,7 @@ class WorkflowWorkerShutdownTest {
 
   private WorkflowWorker buildWorker() {
     AgentFlowProperties properties = mock(AgentFlowProperties.class);
-    when(properties.getWorker()).thenReturn(new AgentFlowProperties.Worker());
+    when(properties.getWorker()).thenReturn(WorkerProps.defaults());
     return new WorkflowWorker(
         runRepository,
         stepRepository,

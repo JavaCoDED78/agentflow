@@ -173,7 +173,7 @@ complementary, not duplicated.
 
 ### 3.4 Configuration (not magic numbers)
 
-The lease tuning is bound through `AgentFlowProperties.Worker` (`@ConfigurationProperties`, from
+The lease tuning is bound through `WorkerProps` (`@ConfigurationProperties`, from
 `agentflow.worker.*`) with validated defaults chosen so the relationships hold:
 
 | Parameter (key) | Default | Rule |

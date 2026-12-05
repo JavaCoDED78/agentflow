@@ -1,6 +1,7 @@
 package com.example.agentflow.knowledgebase.application;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.WorkerProps;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
@@ -130,7 +131,7 @@ public class DocumentOrphanSweepScheduler {
     if (properties == null || properties.getWorker() == null) {
       return defaultOptions();
     }
-    AgentFlowProperties.Worker worker = properties.getWorker();
+    WorkerProps worker = properties.getWorker();
     return new OrphanReconciliationOptions(
         Duration.ofMillis(worker.getOrphanSweepGracePeriodMs()),
         worker.isOrphanSweepDryRun(),

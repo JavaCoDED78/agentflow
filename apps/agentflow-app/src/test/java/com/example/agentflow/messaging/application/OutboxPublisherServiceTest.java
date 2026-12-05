@@ -12,6 +12,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.PublisherProps;
 import com.example.agentflow.messaging.domain.OutboxEvent;
 import com.example.agentflow.messaging.persistence.OutboxEventRepository;
 import java.time.Clock;
@@ -249,36 +250,18 @@ class OutboxPublisherServiceTest {
         null);
   }
 
-  /** Reflection helper: set the private publisher knobs, like {@code AgentFlowPropertiesTest}. */
+  /** Builds an instance with the given publisher knobs. */
   private static AgentFlowProperties props(
       int batch, int max, long base, long maxDelay, long claimTimeout) {
-    AgentFlowProperties properties = new AgentFlowProperties();
-    AgentFlowProperties.Outbox.Publisher pub = properties.getOutbox().getPublisher();
-    setInt(pub, "batchSize", batch);
-    setInt(pub, "maxAttempts", max);
-    setLong(pub, "baseDelaySeconds", base);
-    setLong(pub, "maxDelaySeconds", maxDelay);
-    setLong(pub, "claimTimeoutSeconds", claimTimeout);
-    return properties;
-  }
-
-  private static void setInt(Object target, String field, int value) {
-    try {
-      java.lang.reflect.Field f = target.getClass().getDeclaredField(field);
-      f.setAccessible(true);
-      f.setInt(target, value);
-    } catch (ReflectiveOperationException e) {
-      throw new IllegalStateException(e);
-    }
-  }
-
-  private static void setLong(Object target, String field, long value) {
-    try {
-      java.lang.reflect.Field f = target.getClass().getDeclaredField(field);
-      f.setAccessible(true);
-      f.setLong(target, value);
-    } catch (ReflectiveOperationException e) {
-      throw new IllegalStateException(e);
-    }
+    AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
+    PublisherProps publisher = properties.getOutbox().getPublisher();
+    publisher =
+        publisher
+            .withBatchSize(batch)
+            .withMaxAttempts(max)
+            .withBaseDelaySeconds(base)
+            .withMaxDelaySeconds(maxDelay)
+            .withClaimTimeoutSeconds(claimTimeout);
+    return properties.withOutbox(properties.getOutbox().withPublisher(publisher));
   }
 }

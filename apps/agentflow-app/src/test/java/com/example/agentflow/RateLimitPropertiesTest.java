@@ -3,7 +3,7 @@ package com.example.agentflow;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.agentflow.config.AgentFlowProperties;
-import com.example.agentflow.config.AgentFlowProperties.RateLimit;
+import com.example.agentflow.config.props.RateLimitProps;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
@@ -41,7 +41,7 @@ class RateLimitPropertiesTest {
     runner.run(
         context -> {
           assertThat(context.getStartupFailure()).isNull();
-          RateLimit rateLimit = context.getBean(AgentFlowProperties.class).getRateLimit();
+          RateLimitProps rateLimit = context.getBean(AgentFlowProperties.class).getRateLimit();
           assertThat(rateLimit.isEnabled()).isTrue();
           assertThat(rateLimit.getLimits().getCreateRun().getMaxPerMinute()).isEqualTo(60);
           assertThat(rateLimit.getLimits().getUpload().getMaxPerMinute()).isEqualTo(30);
@@ -61,7 +61,7 @@ class RateLimitPropertiesTest {
             "agentflow.ratelimit.limits.ops.max-per-minute=500")
         .run(
             context -> {
-              RateLimit rateLimit = context.getBean(AgentFlowProperties.class).getRateLimit();
+              RateLimitProps rateLimit = context.getBean(AgentFlowProperties.class).getRateLimit();
               assertThat(rateLimit.isEnabled()).isFalse();
               assertThat(rateLimit.getLimits().getCreateRun().getMaxPerMinute()).isEqualTo(15);
               assertThat(rateLimit.getLimits().getUpload().getMaxPerMinute()).isEqualTo(5);

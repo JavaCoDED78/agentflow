@@ -27,7 +27,7 @@ byte is written to object storage and before a single `documents` row is committ
   decodes the WAV duration. [`domain.DocumentUploadLimits`](domain/DocumentUploadLimits.java) is the
   immutable domain view of the three configured limits. [`domain.DocumentUploadStatus`](domain/DocumentUploadStatus.java)
   is the upload lifecycle state.
-- The limits bind from `agentflow.upload.*` (`config.AgentFlowProperties.Upload`); `knowledgebase.application.config.DocumentUploadConfiguration`
+- The limits bind from `agentflow.upload.*` (`config.props.UploadProps`); `knowledgebase.application.config.DocumentUploadConfiguration`
   wires the validator, following `ToolExecutionConfiguration`.
 
 The S3 client, the `documents` schema (`S10-05`) and the ingestion worker are separate; this layer only
@@ -181,7 +181,7 @@ originals prefix — the objects the lifecycle never reaches. It composes the up
 - `DocumentRepository` gains the bounded reads the sweep drives: `findDistinctTenantIds(limit)`,
   `findStatusesByTenantAndIds(tenantId, ids)` (tenant-scoped), `findStaleFailedRows(tenantId,
   cutoff, limit)` (oldest-first, `?::timestamptz` cutoff) and `findMostRecentRows(tenantId, limit)`
-  (bounded, tenant-scoped). The `AgentFlowProperties.Worker` group gains the bounded
+  (bounded, tenant-scoped). The `WorkerProps` group gains the bounded
   `orphan-sweep-*` knobs (enabled / fixed-rate-ms / grace-period-ms / dry-run / max-objects-per-pass
   / list-page-size / max-tenants-per-pass / max-rows-per-tenant), validated at startup.
 

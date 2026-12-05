@@ -10,8 +10,8 @@ import org.springframework.util.Assert;
  * attempted (the zero-sentinel convention: {@code 0} permits nothing of that kind).
  *
  * <p>This is the pure value object the {@link RunExecutionMonitor} checks against. The worker
- * builds one from {@code AgentFlowProperties.Execution}; the constructors take plain primitives so
- * the domain layer never depends on the configuration layer.
+ * builds one from {@code ExecutionProps}; the constructors take plain primitives so the domain
+ * layer never depends on the configuration layer.
  *
  * @see RunExecutionMonitor the per-run, mutable accounting that reports against these bounds
  * @see RunExecutionLimitExceeded the breach the worker turns into a documented {@code FAILED} run
@@ -35,8 +35,8 @@ public final class RunExecutionLimits {
   }
 
   /**
-   * The default bounds, mirroring {@code AgentFlowProperties.Execution}: steps unlimited-ish,
-   * tool-calls 100, retries 10, wall-clock one hour, output 10 MiB, parallel 4.
+   * The default bounds, mirroring {@code ExecutionProps}: steps unlimited-ish, tool-calls 100,
+   * retries 10, wall-clock one hour, output 10 MiB, parallel 4.
    */
   public static final RunExecutionLimits DEFAULTS =
       new RunExecutionLimits(1000L, 100L, 10L, 3600L, 10_000_000L, 4L);

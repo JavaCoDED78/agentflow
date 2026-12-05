@@ -1,5 +1,6 @@
 package com.example.agentflow.config;
 
+import com.example.agentflow.config.props.ToolExecutorProps;
 import com.example.agentflow.toolexecution.application.BoundedToolExecutor;
 import com.example.agentflow.toolexecution.application.ToolInvocationListener;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -62,7 +63,7 @@ public class ToolExecutionConfiguration {
       AgentFlowProperties properties,
       ObjectProvider<ToolInvocationListener> history,
       ObjectProvider<MeterRegistry> meterRegistryProvider) {
-    AgentFlowProperties.Tools.Executor executor = properties.getTools().getExecutor();
+    ToolExecutorProps executor = properties.getTools().getExecutor();
     return new BoundedToolExecutor(
         pool,
         executor.getGlobalMaxConcurrency(),

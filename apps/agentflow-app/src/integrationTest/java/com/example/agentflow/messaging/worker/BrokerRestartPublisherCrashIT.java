@@ -365,7 +365,8 @@ class BrokerRestartPublisherCrashIT {
 
   /** Build an outbox publisher that drains {@code outbox_events} through the given deliverer. */
   private OutboxPublisherService publisherAt(MessageDeliverer deliverer) {
-    return new OutboxPublisherService(outbox, deliverer, null, new AgentFlowProperties());
+    return new OutboxPublisherService(
+        outbox, deliverer, null, AgentFlowProperties.defaults("agentflow-app"));
   }
 
   /**

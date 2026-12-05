@@ -65,7 +65,8 @@ class WorkerLifecycleTest {
   @Test
   void start_then_stop_sets_shutting_down_and_drains_the_loop() throws Exception {
     AgentFlowProperties properties = workerProperties(50L, 30L);
-    properties.getWorker().setTenants(List.of(UUID.randomUUID()));
+    properties =
+        properties.withWorker(properties.getWorker().withTenants(List.of(UUID.randomUUID())));
 
     WorkflowWorker worker =
         new WorkflowWorker(
@@ -145,7 +146,7 @@ class WorkerLifecycleTest {
     stubClaimableRun(tenant, runId, versionId);
 
     AgentFlowProperties properties = workerProperties(50L, 1L);
-    properties.getWorker().setTenants(List.of(tenant));
+    properties = properties.withWorker(properties.getWorker().withTenants(List.of(tenant)));
 
     WorkflowWorker worker =
         new WorkflowWorker(
@@ -211,9 +212,10 @@ class WorkerLifecycleTest {
   }
 
   private static AgentFlowProperties workerProperties(long pollIntervalMs, long drainSeconds) {
-    AgentFlowProperties properties = new AgentFlowProperties();
-    properties.getWorker().setPollIntervalMs(pollIntervalMs);
-    properties.getWorker().setShutdownTimeoutSeconds(drainSeconds);
+    AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
+    properties = properties.withWorker(properties.getWorker().withPollIntervalMs(pollIntervalMs));
+    properties =
+        properties.withWorker(properties.getWorker().withShutdownTimeoutSeconds(drainSeconds));
     return properties;
   }
 

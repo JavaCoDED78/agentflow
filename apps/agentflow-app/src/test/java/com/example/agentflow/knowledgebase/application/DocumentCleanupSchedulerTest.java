@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test;
 class DocumentCleanupSchedulerTest {
 
   private final DocumentDeleteService deleteService = mock(DocumentDeleteService.class);
-  private final AgentFlowProperties properties = new AgentFlowProperties();
+  private AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
   private final MeterRegistry meterRegistry = new SimpleMeterRegistry();
 
   private final DocumentCleanupScheduler scheduler =
@@ -45,10 +45,12 @@ class DocumentCleanupSchedulerTest {
 
   @Test
   void a_bounded_pass_reads_the_configured_bound() {
-    properties.getWorker().setCleanupSweepBatchSize(5);
+    properties = properties.withWorker(properties.getWorker().withCleanupSweepBatchSize(5));
+    DocumentCleanupScheduler boundedScheduler =
+        new DocumentCleanupScheduler(deleteService, properties, meterRegistry);
     when(deleteService.sweepPendingCleanup(eq(5))).thenReturn(0);
 
-    int completed = scheduler.sweepPass();
+    int completed = boundedScheduler.sweepPass();
 
     assertThat(completed).isZero();
     verify(deleteService).sweepPendingCleanup(5);

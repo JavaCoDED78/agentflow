@@ -126,7 +126,7 @@ class OutboxPublisherBenchmarkIT {
 
   /** The default publisher tuning: 50-row batch, bounded retry. */
   private AgentFlowProperties props() {
-    return new AgentFlowProperties();
+    return AgentFlowProperties.defaults("agentflow-app");
   }
 
   @Test

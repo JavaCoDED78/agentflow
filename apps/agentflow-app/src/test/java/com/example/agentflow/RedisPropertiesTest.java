@@ -3,7 +3,7 @@ package com.example.agentflow;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.agentflow.config.AgentFlowProperties;
-import com.example.agentflow.config.AgentFlowProperties.Redis;
+import com.example.agentflow.config.props.RedisProps;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.autoconfigure.context.ConfigurationPropertiesAutoConfiguration;
@@ -43,7 +43,7 @@ class RedisPropertiesTest {
     runner.run(
         context -> {
           assertThat(context.getStartupFailure()).isNull();
-          Redis redis = context.getBean(AgentFlowProperties.class).getRedis();
+          RedisProps redis = context.getBean(AgentFlowProperties.class).getRedis();
           // Opt-in: disabled by default, so no connection bean is created when this binds.
           assertThat(redis.isEnabled()).isFalse();
           assertThat(redis.getHost()).isNull();
@@ -66,7 +66,7 @@ class RedisPropertiesTest {
             "agentflow.redis.command-timeout-seconds=15")
         .run(
             context -> {
-              Redis redis = context.getBean(AgentFlowProperties.class).getRedis();
+              RedisProps redis = context.getBean(AgentFlowProperties.class).getRedis();
               assertThat(redis.isEnabled()).isTrue();
               assertThat(redis.getHost()).isEqualTo("redis.local");
               assertThat(redis.getPort()).isEqualTo(6380);

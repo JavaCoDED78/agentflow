@@ -63,9 +63,13 @@ class KeycloakOutageRotationTest {
   @BeforeAll
   static void startFixture() {
     fixture = new KeycloakRealmFixture();
-    properties = new AgentFlowProperties();
-    properties.getSecurity().setIssuerUri(fixture.issuerUri());
-    properties.getSecurity().setAudience("agentflow-api");
+    properties = AgentFlowProperties.defaults("agentflow-app");
+    properties =
+        properties.withSecurity(
+            properties
+                .getSecurity()
+                .withIssuerUri(fixture.issuerUri())
+                .withAudience("agentflow-api"));
   }
 
   @AfterAll
@@ -200,10 +204,14 @@ class KeycloakOutageRotationTest {
   @Test
   @DisplayName("a stale cache during an outage fails closed (401), then a fresh decoder recovers")
   void staleCache_fails_closed_after_outage_then_recovers() {
-    AgentFlowProperties staleProperties = new AgentFlowProperties();
-    staleProperties.getSecurity().setIssuerUri(fixture.issuerUri());
-    staleProperties.getSecurity().setAudience("agentflow-api");
-    staleProperties.getSecurity().setJwksCacheTtlSeconds(1);
+    AgentFlowProperties staleProperties = AgentFlowProperties.defaults("agentflow-app");
+    staleProperties =
+        staleProperties.withSecurity(
+            staleProperties
+                .getSecurity()
+                .withIssuerUri(fixture.issuerUri())
+                .withAudience("agentflow-api")
+                .withJwksCacheTtlSeconds(1));
     JwtDecoder decoder = new SecurityConfiguration(staleProperties, null, null).jwtDecoder();
     String token = fixture.mintUserToken("tenant-a-member");
 

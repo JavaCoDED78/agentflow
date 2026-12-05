@@ -42,7 +42,7 @@ class ApprovalExpirySchedulerTest {
   private final ApprovalRepository approvalRepository = mock(ApprovalRepository.class);
   private final WorkflowRunRepository runRepository = mock(WorkflowRunRepository.class);
   private final ApprovalService approvalService = mock(ApprovalService.class);
-  private final AgentFlowProperties properties = new AgentFlowProperties();
+  private final AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
   private final MeterRegistry meterRegistry = new SimpleMeterRegistry();
 
   private final ApprovalExpiryScheduler scheduler =

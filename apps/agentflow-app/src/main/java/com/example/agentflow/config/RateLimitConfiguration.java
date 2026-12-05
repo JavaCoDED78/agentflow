@@ -7,6 +7,7 @@ import com.example.agentflow.common.rate_limit.InMemoryRateLimiter;
 import com.example.agentflow.common.rate_limit.RedisRateLimiter;
 import com.example.agentflow.common.rate_limit.TenantSource;
 import com.example.agentflow.common.redis.RedisKeyBuilder;
+import com.example.agentflow.config.props.RateLimitProps;
 import com.example.agentflow.identity.application.TenantContextResolver;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
@@ -21,8 +22,8 @@ import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.oauth2.jwt.Jwt;
 
 /**
- * Wires the {@link RateLimitPolicy} (S04-16) from the {@code AgentFlowProperties.RateLimit} config
- * group and produces the {@link com.example.agentflow.common.RateLimiter} adapter for the enabled
+ * Wires the {@link RateLimitPolicy} (S04-16) from the {@code RateLimitProps} config group and
+ * produces the {@link com.example.agentflow.common.RateLimiter} adapter for the enabled
  * environment.
  *
  * <p>Exactly one adapter is produced, by explicit and mutually exclusive conditions on {@code
@@ -40,10 +41,10 @@ class RateLimitConfiguration {
   private static final Logger log = LoggerFactory.getLogger(RateLimitConfiguration.class);
 
   /**
-   * The {@code env} tag of the Redis keys is the active Spring profile (the deployment marker this
-   * app already uses: {@code local}, {@code kubernetes}, {@code test}). It is a trusted, bounded
-   * config value (never caller-controlled), so the same Redis namespace is reused across restarts
-   * of the same deployment; it defaults to {@code local} when no profile is active.
+   * The {@code env} tag of the RedisProps keys is the active Spring profile (the deployment marker
+   * this app already uses: {@code local}, {@code kubernetes}, {@code test}). It is a trusted,
+   * bounded config value (never caller-controlled), so the same Redis namespace is reused across
+   * restarts of the same deployment; it defaults to {@code local} when no profile is active.
    */
   private static String envTag(Environment environment) {
     String[] profiles = environment.getActiveProfiles();
@@ -55,7 +56,7 @@ class RateLimitConfiguration {
 
   @Bean
   RateLimitPolicy rateLimitPolicy(AgentFlowProperties properties) {
-    AgentFlowProperties.RateLimit rateLimit = properties.getRateLimit();
+    RateLimitProps rateLimit = properties.getRateLimit();
     java.util.EnumMap<RateLimitGroup, Integer> budgets =
         new java.util.EnumMap<>(RateLimitGroup.class);
     budgets.put(RateLimitGroup.CREATE_RUN, rateLimit.getLimits().getCreateRun().getMaxPerMinute());
@@ -74,16 +75,18 @@ class RateLimitConfiguration {
   }
 
   /**
-   * The Redis {@link com.example.agentflow.common.RateLimiter} adapter ({@code S12-19}). Produced
-   * only when {@code agentflow.redis.enabled=true}, when the connection factory and the Redis
-   * auto-configuration beans exist. It fails open to a bounded in-memory limiter on a Redis outage
-   * (the same window it uses), so a down Redis throttles the JVM, not every request (ADR-021).
+   * The RedisProps {@link com.example.agentflow.common.RateLimiter} adapter ({@code S12-19}).
+   * Produced only when {@code agentflow.redis.enabled=true}, when the connection factory and the
+   * RedisProps auto-configuration beans exist. It fails open to a bounded in-memory limiter on a
+   * Redis outage (the same window it uses), so a down Redis throttles the JVM, not every request
+   * (ADR-021).
    *
    * @param connectionFactory the Redis connection (present only when Redis is enabled)
    * @param policy the resolved per-group policy; the value the adapter uses to derive budgets
    * @param meterRegistry the registry for the fail-open meter (no high-cardinality labels)
-   * @param environment the Spring environment; its active profile becomes the Redis key {@code env}
-   * @return the Redis {@link com.example.agentflow.common.RateLimiter} adapter
+   * @param environment the Spring environment; its active profile becomes the RedisProps key {@code
+   *     env}
+   * @return the RedisProps {@link com.example.agentflow.common.RateLimiter} adapter
    */
   /**
    * The tenant-resolution contract the {@code RateLimitInterceptor} consumes (ADR-026): the

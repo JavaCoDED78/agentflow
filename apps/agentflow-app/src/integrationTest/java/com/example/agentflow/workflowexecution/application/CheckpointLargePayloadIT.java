@@ -79,10 +79,12 @@ class CheckpointLargePayloadIT {
         .load()
         .migrate();
 
-    properties = new AgentFlowProperties();
+    properties = AgentFlowProperties.defaults("agentflow-app");
     // A tiny inline bound so a few hundred characters take the external path.
-    properties.getCheckpoint().setMaxInlineBytes(64);
-    properties.getExecution().setMaxOutputBytes(1_000_000L);
+    properties =
+        properties
+            .withCheckpoint(properties.getCheckpoint().withMaxInlineBytes(64))
+            .withExecution(properties.getExecution().withMaxOutputBytes(1_000_000L));
 
     jdbc = new JdbcTemplate(dataSource());
     definitionRepository = new WorkflowDefinitionRepository(jdbc);

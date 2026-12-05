@@ -18,7 +18,9 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.annotation.Configuration;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -173,10 +175,14 @@ class RealProviderContractTest {
   private static ApplicationContextRunner runner() {
     ApplicationContextRunner runner =
         new ApplicationContextRunner()
+            .withPropertyValues(
+                "agentflow.app-name=agentflow-app",
+                "agentflow.security.issuer-uri=https://keycloak.test/realms/agentflow",
+                "agentflow.security.audience=agentflow-api")
             .withUserConfiguration(
                 OpenAiChatModelConfiguration.class,
                 ProviderExceptionClassifier.class,
-                AgentFlowProperties.class)
+                TestPropertiesConfig.class)
             .withPropertyValues(
                 "agentflow.ai.provider=openai",
                 "agentflow.ai.provider.openai.api-key=" + apiKey(),
@@ -255,4 +261,8 @@ class RealProviderContractTest {
         ? Duration.ofMillis(Long.parseLong(configured))
         : Duration.ofMillis(500);
   }
+
+  @Configuration(proxyBeanMethods = false)
+  @EnableConfigurationProperties(AgentFlowProperties.class)
+  static class TestPropertiesConfig {}
 }
