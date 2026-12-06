@@ -1,0 +1,279 @@
+# Kafka in Kubernetes — AgentFlow
+
+> **Status:** Accepted
+> **Owner:** `messaging` (the event transport: the `agentflow.*` topic namespace, the envelope,
+> the publisher/consumer and the DLQ) — the cluster is owned by the `agentflow-kafka`
+> infrastructure namespace, not by the app chart; per-role client identities are owned by the
+> consuming modules
+> **Task:** `S02-23`
+> **Upstream reference:** `AGENTFLOW_ARCHITECTURE_AND_PLAN.md` (Sprint 2 `S02-23`, Sprint 15
+> deployment tasks `S15-36`…`S15-53`, Sprint 13 Kafka observability `S13-24`) ·
+> [`ADR-030`](../adr/ADR-030-kafka-kubernetes.md) (the decision this document anchors) ·
+> `ADR-002`/`ADR-003`/`ADR-004` (PostgreSQL source of truth; at-least-once + idempotency;
+> transactional outbox) · [`kafka-topics.md`](./kafka-topics.md) (the topic catalogue) ·
+> `S01-12` (the Compose profile, the source of truth for the pinned stack)
+> **Purpose:** the operational reference for how the Kafka event transport runs in the local
+> Kubernetes profile — what is managed, what is not, how the versions are pinned, and what the
+> local profile explicitly does **not** promise.
+
+---
+
+## 0. Where this sits
+
+The runtime stacks are deliberately separate:
+
+| Scope | What it owns | Who manages it |
+|---|---|---|
+| **Compose** (`infra/compose/docker-compose.yml`) | The pinned local development stack — one combined KRaft node (`apache/kafka:4.3.1`, `broker,controller` roles, PLAINTEXT listeners) | Compose (`messaging` / `full` profiles, `S01-12`) |
+| **Kubernetes** (`infra/helm/agentflow/`) | The stateless workloads (api / workflow-worker / ingestion-worker) | the app Helm chart |
+| **Kubernetes — event transport** (`strimzi-system` + `agentflow-kafka` namespaces, `infra/kafka/`) | The Strimzi operator, the `KafkaNodePool`/`Kafka` CRs, the broker PVCs, the `KafkaUser`/`KafkaTopic` CRs, NetworkPolicy and monitoring | the Strimzi operator + GitOps (Sprint 15) |
+
+The app chart is **stateless** and renders no Kafka infrastructure; the cluster is owned by the
+dedicated infrastructure namespaces, not the app chart. The compose profile is unchanged by this
+document — `S01-12` is still the default local development path (a single PLAINTEXT node). This
+document governs the Kubernetes profile: the same Kafka version (4.3.1), the stricter security
+path (internal TLS + SCRAM-SHA-512 + ACL — §5) and the operator-managed lifecycle. The local
+kind demo has no broker today — "the local demo has no broker, so the overlay disables the
+publisher bean" (`docs/deployment/configuration.md`) — and the Sprint 15 tasks land the broker
+into that profile.
+
+---
+
+## 1. The operator: Strimzi
+
+The decision, the pinned versions and the compatibility verification live in
+[`ADR-030`](../adr/ADR-030-kafka-kubernetes.md) §1–§2. In short:
+
+- **Strimzi Kafka Operator 1.3.1** (released 2026-11-04), installed from the official Helm
+  chart asset `strimzi-kafka-operator-helm-3-chart-1.3.1.tgz` into the dedicated
+  **`strimzi-system`** namespace (`S15-36`) — never a `latest` tag, never a floating `main`.
+- Watching is scoped to the Kafka infrastructure namespace (`agentflow-kafka`) — the operator
+  never watches the app namespace or all cluster namespaces.
+- CRD API: **`kafka.strimzi.io/v1`** (stable since Strimzi 1.0.0). Manifests are written against
+  v1 directly; the v1beta2→v1 conversion tool is not used (known field-preservation defects —
+  `ADR-030` §1).
+- The chart owns the CRD lifecycle: uninstall does not delete the CRDs. Operator/CRD upgrades
+  are a separate path from broker upgrades (`S15-51`).
+- The operator is never reachable through an external Ingress; the application workloads never
+  hold cluster-admin.
+
+---
+
+## 2. Topology — three profiles, never mixed
+
+| Profile | Shape | Quorum / durability | Purpose |
+|---|---|---|---|
+| `local` | One combined node (`roles: [controller, broker]`, `replicas: 1`) + persistent storage | RF 1 / min ISR 1 — **no quorum margin, no replication** | Development; mirrors the Compose single-node profile. Explicitly **non-HA** |
+| `ha-test` | Three combined nodes (`replicas: 3`) + persistent storage | 3-member KRaft quorum (tolerates one failure), RF 3 / min ISR 2 for critical topics | Failover and replication demonstrations (`S15-37`, `S15-49`) |
+| `prod-like` | Dedicated controller pool (3 controllers) + broker pool (≥ 3 brokers), anti-affinity / topology spread | 3-member controller quorum, RF 3 / min ISR 2 | The documented target topology for a real cluster |
+
+Honest limits (`ADR-030` §4, §10):
+
+- The kind cluster is a **single control-plane node** — the `ha-test` quorum is exercised at
+  pod level: a protocol demo, not a production-HA claim.
+- `prod-like` is **not deployed on the single-node kind cluster** — it is the target the
+  manifests describe; the local profiles never impersonate it.
+- No profile mixes roles silently: the combined `[controller, broker]` shape is a compact
+  profile choice (`local`, `ha-test`), the dedicated pools are the `prod-like` choice.
+
+---
+
+## 3. Version pinning and verification
+
+| Component | Pin | Source / verification |
+|---|---|---|
+| Strimzi operator | `1.3.1` (latest stable) | strimzi.io/downloads + official GitHub release, verified 2026-12-06 |
+| Operator Helm chart | `strimzi-kafka-operator-helm-3-chart-1.3.1.tgz` | official 1.3.1 release assets |
+| Operator image | `quay.io/strimzi/operator@sha256:55f43849559a0d151be473c588c89e9d72649ecadf088c8b9d92d37654a5e5eb` | official 1.3.1 release notes |
+| Apache Kafka | `4.3.1` | Compose pin (`apache/kafka:4.3.1`, `S01-12`) + 1.3.1 release image table (4.2.0–4.3.2) |
+| Broker image | `quay.io/strimzi/kafka@sha256:3d3bd43298d606299a2ede84ffe926606d8f1ef90f32982429e0a32a8e91d85a` | official 1.3.1 release notes (Apache Kafka 4.3.1) |
+| Kubernetes | kind `kindest/node:v1.37.0` (`infra/kind/kind-config.yaml`) | Strimzi 1.3.1 supports Kubernetes 1.32 and newer (release notes) |
+
+A bump is a coordinated PR: the Compose pin, the pins above and the compatibility re-check
+change together — never `latest`, never one profile alone. Kafka 4.3.2 is supported by 1.3.1 but
+is not adopted now (one broker version across profiles wins — `ADR-030` §2, alternative 8).
+
+---
+
+## 4. Installation and rollout order (GitOps)
+
+The plan's order is fixed (`ADR-030` §10, `S15-52`):
+
+```text
+Strimzi Operator/CRD Ready
+  → KafkaNodePool / Kafka CR Ready
+  → KafkaUser / KafkaTopic provisioned
+  → monitoring
+  → API / worker producer-consumer rollout
+```
+
+- The Argo CD applications are separate per layer (operator → cluster → topics/users →
+  monitoring → AgentFlow workloads); the Kafka infrastructure is **not** part of the app chart.
+- Argo CD prune/delete protection covers the Kafka CRs, PVCs and Secrets: an ordinary app
+  rollback never deletes stateful resources (`S15-52`).
+- The repeat sync is idempotent; the operator and CRDs are Ready before any Kafka CR is applied
+  (`S15-36`).
+
+---
+
+## 5. Listeners, access, TLS, ACL and NetworkPolicy
+
+- **One internal listener with TLS** for client traffic; no plaintext listener is published.
+  Clients connect through the Strimzi-generated bootstrap Service
+  `agentflow-kafka-kafka-bootstrap` and reach the per-broker advertised endpoints
+  (`agentflow-kafka-<id>.agentflow-kafka-kafka-brokers.<namespace>.svc`) from the API/worker
+  pods (`S15-38`).
+- **No external exposure in the MVP**: no external listener, no Ingress/NodePort/LoadBalancer;
+  Pod IPs and host networking are excluded from client config.
+- **Client authentication: SCRAM-SHA-512** via `KafkaUser` CRs (`S15-42`, `S15-43`). Keycloak
+  OIDC authenticates users at the API boundary — it does **not** imply OAuth at the broker.
+- **Authorization: *** ACLs, least privilege per runtime identity. The skeleton matrix
+  (the full access matrix lands here with `S15-42` — its stated result):
+
+| Identity | Read | Write | Consumer groups |
+|---|---|---|---|
+| API / outbox publisher | — | the command/event topics it publishes | — |
+| workflow worker | its command topics | the step/result topics it produces | `agentflow.workflow-worker` (+ owned groups) |
+| ingestion worker | `agentflow.document.ingestion-requested.v1` | `agentflow.document.indexed.v1` (+ failure events) | `agentflow.ingestion-worker` (+ owned groups) |
+| smoke | — | the test topic only | — |
+| operations | — | bounded admin scope | — |
+
+  No wildcard `*` ACL for runtime identities; each consumer role is scoped to its own groups.
+- **NetworkPolicy** (`S15-45`, `S15-13`): client-listener ingress only from the API,
+  workflow-worker and ingestion-worker pods (plus the bounded smoke/monitoring identities);
+  controller/broker internal ports only between Kafka pods and the operator components;
+  Prometheus scrape only to the metrics endpoints; DNS egress permitted; a negative test with an
+  arbitrary pod proves the deny.
+- **Secrets**: SCRAM passwords and certificates live in Kubernetes Secret references only —
+  never in Git, values, logs or traces (invariant 8); rotation follows the runbook procedures
+  (`S15-42`/`S15-43`) without manual credential copying.
+
+---
+
+## 6. Topics, users and durability policy
+
+- Topics exist only as declared **`KafkaTopic` CRs** provisioned before the app rollout
+  (`S15-41`); runtime producers never create topics. The catalogue — six workflow topics, two
+  document topics, partition key `tenantId:<aggregateId>` — lives in
+  [`kafka-topics.md`](./kafka-topics.md); partition-count changes require a key-ordering
+  assessment.
+- **DLQ topics** are separate CRs with bounded access and a longer retention window — evidence
+  for investigation, never an infinite retry queue (`S06-11`, `S15-41`).
+- Durability per profile (`ADR-030` §9, `S15-40`):
+
+| Concern | `local` | `ha-test` / `prod-like` |
+|---|---|---|
+| Replication factor | 1 | 3 |
+| `min.insync.replicas` (critical topics) | 1 | 2 |
+| `offsets.topic.replication.factor`, transaction-state-log replication/min ISR | 1 | aligned with the broker count |
+| `unclean.leader.election.enable` | `false` | `false` |
+| Retention (workflow/document topics) | 7 days (catalogue default) | 7 days (catalogue default) |
+| Retention (DLQ topics) | 30 days (catalogue default) | 30 days (catalogue default) |
+
+- Producers use `acks=all` + idempotence + bounded retries — the outbox publisher already does
+  (`S06-09`, [`kafka-topics.md`](./kafka-topics.md)); the Spring Kafka client wiring lands with
+  `S15-44`. JVM heap is sized inside the pod memory limit (`S15-40`).
+- A profile never promises durability it does not have the brokers/replicas for: `local` is a
+  development profile, full stop.
+
+---
+
+## 7. Storage and resources
+
+- Per-broker **`persistent-claim`** volumes — one individual PVC per broker, never a shared RWX
+  volume (`S15-39`); the kind profiles use the same `standard` StorageClass
+  (rancher.io/local-path) that PostgreSQL uses on kind.
+- `deleteClaim: false` is set explicitly on every volume: the 1.3.1 schema default is already
+  `false`, and the explicit pin means a future default change can never silently alter the
+  durability contract. PVCs survive Kafka CR deletion and app rollback; data survives pod
+  restart and reschedule (verified in `S15-39`).
+- Capacity on kind local-path is an **accounting envelope, not a quota**; expansion follows the
+  CSI/StorageClass online-resize procedure where supported (`S15-39`).
+- Requests/limits and JVM heap are sized per profile so the whole stack fits the kind node
+  (`S15-37`, `S15-40`); scheduling behaviour on volume/node unavailability is checked in
+  `S15-39`.
+
+---
+
+## 8. Monitoring
+
+- Strimzi/Kafka **JMX metrics** plus a **Kafka Exporter** for consumer-group lag, scraped by the
+  existing Prometheus stack through explicitly declared internal Service/Pod endpoints — the
+  scrape does **not** assume Prometheus Operator/ServiceMonitor CRDs (`S13-24`, `S15-46`); the
+  exporter image/version is pinned in `S15-46`.
+- The `agentflow-kafka-lag` alert rule already exists (`S13-17`); dashboards and the rest of the
+  alert set are code-provisioned (`S15-47`) — never a manual UI edit.
+- Metrics carry `cluster`, `broker`, `topic`, `consumer_group` labels per the cardinality
+  policy — never `tenantId`, `runId` or `documentId` (invariant 9); the exporter and the metrics
+  endpoints are never reachable from outside.
+
+---
+
+## 9. DR and replay policy
+
+The full policy is [`ADR-030`](../adr/ADR-030-kafka-kubernetes.md) §12. In short: Kafka is the
+transport and a bounded event log — **never the source of truth** (`ADR-002`). Recovery is
+infrastructure from Git + broker data from the surviving PVCs/replicas; delivery recovery
+runs through the PostgreSQL outbox/inbox and idempotency (`ADR-003`/`ADR-004`), replaying only
+from a guaranteed-retained source. PVC snapshots and the replication factor are **not
+backups** — they protect against pod/node loss, not logical corruption or deletion.
+Inter-cluster replication (MirrorMaker2) is adopted only under a separate, stated RPO/RTO
+requirement; `S15-50` lands the `kafka-recovery` runbook and the accepted policy refinement,
+and `S15-51` the upgrade order (CRD/operator → Kafka version → node pools/brokers, no
+unsupported downgrade).
+
+---
+
+## 10. Limits and honest non-claims
+
+- The `local` profile is **not HA** and gives no survivability guarantee: a pod loss takes the
+  broker and its PVC with it; the app fails closed (the outbox retains events, the recovery
+  scheduler re-publishes), never a silent fallback.
+- The `ha-test` quorum on a single-node kind cluster is a **pod-level demo**, not a
+  production-HA claim; `prod-like` is documented but not deployed locally.
+- kind local-path PVCs are an accounting envelope, not a quota; a node-level failure takes the
+  whole local profile down.
+- Broker data has **no backup** beyond PVCs/replicas — by design: Kafka is not the source of
+  truth, and the replay contract is the outbox/inbox + retention window.
+- No exactly-once promise anywhere: delivery is at-least-once with idempotency (invariant 3).
+- The Compose profile stays PLAINTEXT single-node (unchanged, `S01-12`); the Kubernetes
+  profiles use the TLS + SCRAM-SHA-512 + ACL path from day one, so the security contract is
+  exercised in `local`/`ha-test` — not invented at prod-like time.
+- The Strimzi broker image lineage differs from Compose's upstream `apache/kafka` image — the
+  same Kafka version, a different build; a bump touches both pins in one PR.
+- The scrape shape assumes no Prometheus Operator CRDs; if ServiceMonitors ever appear, that is
+  a documented change, not an assumption.
+
+---
+
+## 11. Trace to plan and follow-ups
+
+- **Decision anchor:** this document and [`ADR-030`](../adr/ADR-030-kafka-kubernetes.md) close
+  the Sprint 2 gate's open Kafka lifecycle decision (`S02-23`); the topic semantics stay in
+  [`kafka-topics.md`](./kafka-topics.md) (link, do not restate).
+- **Landing map (Sprint 15):** `S15-36` operator install · `S15-37` node pools + the three
+  profiles · `S15-38` Cluster CR + internal listeners · `S15-39` persistent storage ·
+  `S15-40` durability/replication/resources · `S15-41` `KafkaTopic` CRs · `S15-42`
+  `KafkaUser` identities + ACL — **the full access matrix lands in §5 of this document** ·
+  `S15-43` TLS/SASL + rotation · `S15-44` Spring Kafka client wiring · `S15-45` NetworkPolicy ·
+  `S15-46` broker/consumer-lag metrics · `S15-47` dashboards + alerts as code · `S15-48`
+  provisioning + end-to-end smoke · `S15-49` broker restart / node loss / KRaft failover tests
+  (`docs/testing/kafka-kubernetes-failure-tests.md`) · `S15-50` DR/replay policy +
+  `docs/runbooks/kafka-recovery.md` · `S15-51` upgrade documentation and checks · `S15-52`
+  Argo CD GitOps lifecycle · `S15-53` the operations guide + `kafka-operations`/`kafka-upgrade`
+  runbooks — **extending this document** with the clean-deployment runbook.
+- **Version bumps** (Strimzi, Kafka, Kubernetes) are coordinated PRs updating §3's pin table,
+  the Compose pin and the compatibility re-check together.
+
+## Related
+
+- [`ADR-030`](../adr/ADR-030-kafka-kubernetes.md) — the decision this document anchors.
+- [`kafka-topics.md`](./kafka-topics.md) — the topic catalogue (names, keys, owners, retention).
+- [`ADR-002`](../adr/ADR-002-postgresql-source-of-truth.md),
+  [`ADR-003`](../adr/ADR-003-at-least-once-idempotency.md),
+  [`ADR-004`](../adr/ADR-004-transactional-outbox.md) — why Kafka is the transport and
+  PostgreSQL is the source of truth.
+- [`postgresql-kubernetes.md`](./postgresql-kubernetes.md) — the sibling infrastructure
+  reference (the same namespace/pinning/GitOps posture for the database).
+- [`docs/deployment/configuration.md`](../deployment/configuration.md) — the app-side Kafka
+  configuration surface (`AGENTFLOW_KAFKA_BOOTSTRAP`, the producer toggle).
