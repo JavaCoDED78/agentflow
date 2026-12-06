@@ -71,9 +71,9 @@ value of v1.
 
 The minimum that makes v1 a *reliable* platform, not a chat wrapper:
 
-- **OIDC auth + tenant-aware authorization** (`identity`), with the local
-  auth-only bypass confined to a **test** profile and removed before v1 go-live
-  (`S04-10`).
+- **OIDC auth + tenant-aware authorization** (`identity`), with the permissive
+  mock authentication confined to a **test-only** profile — it never runs on
+  the `kubernetes`/production profile (`S04-10`).
 - **Versioned workflow definitions**, with a pinned immutable activated version
   that every run references (`S05-12`).
 - **Durable execution:** run/step state machine, leases + fencing tokens,
@@ -159,19 +159,27 @@ column is a valid future idea but must not be built into v1.
 
 ---
 
-## 8. Open decisions and risks
+## 8. Decisions and risks
 
-These remain unresolved and need an ADR or a later task; none is a blocker for
-writing code against the scope above.
+The decisions that were still open when this document was written (Sprint 1)
+have since been made; each bullet records the outcome and the artifact that
+pins it. None of them reopens the scope above.
 
-- **Single confirmed persona** — the analyst is the v1 persona, but the exact
-  login/permission surface (roles vs. scopes) is fixed in Sprint 4.
-- **Provider choice** — the *shape* (one adapter-backed provider) is decided;
-  the concrete vendor/patch version is chosen in `S09-02` after checking Spring
-  AI/Boot compatibility.
-- **Idempotency/return policy for re-uploads** — whether re-uploading the same
-  file returns the existing version or a new one is a product policy to decide
-  with the ingestion idempotency design (`S06-06`, document uniqueness).
+- **Single confirmed persona** — the analyst is the v1 persona, and the exact
+  login/permission surface is fixed: scope-based permissions from the `S04-04`
+  catalogue (`Permission` is the single source of truth for authority ids,
+  claim mapping is deny-by-default) plus the endpoint access matrix (`S04-08`)
+  — `docs/architecture/module-api.md`.
+- **Provider choice** — the *shape* (one adapter-backed provider) was decided
+  and the vendor is fixed: one OpenAI-compatible `ChatModel` behind the
+  provider port (`agentflow.ai.provider=openai`, default model `gpt-4o-mini`;
+  the `fake` provider serves CI) — `docs/ai/provider-configuration.md`
+  (`S09-02`).
+- **Idempotency/return policy for re-uploads** — decided: a re-upload whose
+  `(tenant_id, sha256)` matches an existing document returns that document and
+  writes no new row or event; the `sha256` column is indexed, not unique, so a
+  `pipeline_version` change still reindexes as a new document —
+  `docs/rag/pipeline.md`.
 - **Risk:** scope creep is the main hazard. Any "while we're at it" addition
   (second provider, UI, billing) must be pushed to the v2 column.
 

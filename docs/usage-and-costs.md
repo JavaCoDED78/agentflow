@@ -9,7 +9,7 @@ operator inspects and redrive a held message without a database shell.
 
 This is **not** a billing document: the platform records measurements, not invoices. `usage_records`
 is a ledger of what was consumed, not a bill sent to a tenant (glossary §10, `docs/product-scope.md`
-§3). The **usage** module owns all of this; it never writes to any other module's table.
+§5). The **usage** module owns all of this; it never writes to any other module's table.
 
 > Read this alongside [`docs/domain-glossary.md` §10](domain-glossary.md#section-10-usage-budgets-and-audit)
 > (the value vocabulary) and [`docs/devlog/sprint-12-usage-metering-cost.md`](devlog/sprint-12-usage-metering-cost.md)
