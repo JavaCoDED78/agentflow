@@ -183,6 +183,16 @@ services:
       KAFKA_TRANSACTION_STATE_TOPIC_REPLICATION_FACTOR: "1"
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: "1"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # JMX for the metrics sidecars (S13-24): the broker exposes the JMX endpoint
+      # on :9997 — internal only, never host-published — and advertises it under
+      # the stable compose DNS name `kafka`, so the kafka-jmx-exporter sidecar on
+      # the shared network resolves the RMI stubs after any broker restart. The
+      # apache/kafka launch script enables jmxremote (plaintext, no auth) by
+      # default when KAFKA_JMX_PORT is set; plaintext JMX is the local-dev
+      # posture for a container-network-only port — the Kubernetes/Strimzi path
+      # configures its own JMX surface (S15-46).
+      KAFKA_JMX_PORT: "9997"
+      KAFKA_JMX_HOSTNAME: "kafka"
     ports:
       - "${KAFKA_PORT:-9092}:9092"
     # Named volume keeps the Raft log across restarts; nothing lands in Git.
@@ -207,6 +217,92 @@ services:
       retries: 20
       start_period: 30s
     logging: *shared-logging
+    profiles: ["messaging", "full"]
+
+  # ---------------------------------------------------------------------------
+  # Kafka metrics exporters (S13-24): the broker/cluster monitoring pair for the
+  # local KRaft stack — their configuration as code lives in
+  # infra/kafka/monitoring/ (README + the bounded JMX rule set). Two deliberately
+  # separate surfaces:
+  #   - kafka-exporter (danielqsj/kafka-exporter v1.12.0) — the client-side view:
+  #     consumer-group lag (the task's deliverable signal), topic/partition
+  #     offsets and replication shape, broker count. Bounded by the topic/group
+  #     filters: only the `agentflow.*` namespace from
+  #     docs/architecture/kafka-topics.md — the label space stays enumerable
+  #     from Git.
+  #   - kafka-jmx-exporter (bitnami/jmx-exporter 1.7.0, standalone jar) — the
+  #     broker's own JMX surface: controller/quorum health, offline and
+  #     under-replicated partitions, ISR shrink/expand, produce/fetch latency,
+  #     bytes/messages throughput, network/request-queue idle. The bounded rule
+  #     set is infra/kafka/monitoring/jmx-exporter-kafka.yaml (mounted read-only).
+  # Both read the broker over the internal `agentflow` network and are scraped by
+  # the dedicated Prometheus over the `observability` network; neither is
+  # host-published (metrics never require external access). They live in the
+  # `messaging`/`full` profiles — the profiles where `kafka` lives — with a
+  # healthy-gated depends_on: kafka-exporter fatals at startup when the broker
+  # is unreachable, and the `observability` profile must stay self-contained
+  # (the clean-start script's invocation) — the same reason postgres-exporter
+  # deliberately avoids depends_on. When the messaging profile is not up, the
+  # two Prometheus jobs are simply absent/DOWN — the same honest posture as the
+  # agentflow-api job while the app is not running.
+  # ---------------------------------------------------------------------------
+  kafka-exporter:
+    image: danielqsj/kafka-exporter@sha256:c3e9a1ee6bdaea3f912e59d6faf2acde71264fa6182823bdd4626dd67fbc3451
+    container_name: agentflow-kafka-exporter
+    restart: unless-stopped
+    command:
+      - "--kafka.server=kafka:9092"
+      # Bounded to the agentflow.* topic/group namespace (docs/architecture/
+      # kafka-topics.md) — topic/partition/consumer-group label cardinality
+      # stays enumerable from Git (invariant 9, S13-24 label discipline).
+      - "--topic.filter=^agentflow\\."
+      - "--group.filter=^agentflow\\."
+    depends_on:
+      kafka:
+        condition: service_healthy
+    # Not host-published (internal only); scraped by the dedicated Prometheus.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://localhost:9308/metrics"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging: *shared-logging
+    networks: [observability, agentflow]
+    profiles: ["messaging", "full"]
+
+  kafka-jmx-exporter:
+    image: bitnami/jmx-exporter@sha256:8b9e025bce25ddfe5214e97226b7e2a8fddee9e39e6ece296957efd26ff70e67
+    container_name: agentflow-kafka-jmx-exporter
+    restart: unless-stopped
+    # Standalone mode: serve :5556 and scrape the broker's JMX endpoint
+    # (kafka:9997, enabled by the KAFKA_JMX_PORT env on the broker) with the
+    # repo-owned bounded rule set. The entrypoint is the standalone jar, so the
+    # command is its two arguments.
+    command: ["5556", "/etc/jmx-exporter/config.yml"]
+    volumes:
+      # Read-only: the container must never rewrite its own configuration.
+      - ../kafka/monitoring/jmx-exporter-kafka.yaml:/etc/jmx-exporter/config.yml:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+    # Not host-published (internal only); scraped by the dedicated Prometheus.
+    # The image ships bash but no wget/curl — the healthcheck probes the
+    # exporter's own HTTP port over /dev/tcp (the keycloak healthcheck pattern).
+    # Observed behaviour (the S13-24 broker-stop test): JMX unreachable at
+    # STARTUP exits the standalone server and restart: unless-stopped re-tries
+    # it (the gate); a broker that drops AFTER the connection is established
+    # keeps the HTTP endpoint alive with an empty kafka_* body — the
+    # broker-down signal is then the disappearing series / kafka_brokers going
+    # to 0, not the exporter's health or `up` (S15-47 keys its alerts there).
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/localhost/5556'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+    logging: *shared-logging
+    networks: [observability, agentflow]
     profiles: ["messaging", "full"]
 
   # ---------------------------------------------------------------------------

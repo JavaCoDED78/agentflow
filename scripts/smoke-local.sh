@@ -49,6 +49,8 @@ declare -A SERVICE_DISPLAY=(
   [agentflow-loki]="Loki|3100"
   [agentflow-tempo]="Tempo|3200"
   [agentflow-postgres-exporter]="PostgreSQL server metrics exporter|9187"
+  [agentflow-kafka-exporter]="Kafka metrics exporter (lag)|9308"
+  [agentflow-kafka-jmx-exporter]="Kafka JMX exporter|5556"
 )
 
 usage() {
@@ -60,11 +62,11 @@ usage() {
 expected_services() {
   case "$PROFILE" in
     core)          echo "agentflow-postgres agentflow-redis agentflow-garage" ;;
-    messaging)     echo "agentflow-kafka" ;;
+    messaging)     echo "agentflow-kafka agentflow-kafka-exporter agentflow-kafka-jmx-exporter" ;;
     identity)      echo "agentflow-keycloak" ;;
     ai-local)      echo "agentflow-ollama" ;;
     observability) echo "agentflow-otel-collector agentflow-observability agentflow-prometheus agentflow-loki agentflow-tempo agentflow-postgres-exporter" ;;
-    full)          echo "agentflow-postgres agentflow-redis agentflow-garage agentflow-kafka agentflow-keycloak agentflow-ollama agentflow-otel-collector agentflow-observability agentflow-prometheus agentflow-loki agentflow-tempo agentflow-postgres-exporter" ;;
+    full)          echo "agentflow-postgres agentflow-redis agentflow-garage agentflow-kafka agentflow-kafka-exporter agentflow-kafka-jmx-exporter agentflow-keycloak agentflow-ollama agentflow-otel-collector agentflow-observability agentflow-prometheus agentflow-loki agentflow-tempo agentflow-postgres-exporter" ;;
     *)
       echo "error: unknown profile '$PROFILE' (choose core, messaging, identity, ai-local, observability or full)" >&2
       exit 2

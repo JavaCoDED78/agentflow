@@ -237,6 +237,17 @@ Every event out of the outbox now carries the W3C trace-context header end to en
 
 ---
 
+## Monitoring (S13-24)
+
+The topics above are observed through two repo-owned local exporters — configuration as code under [`infra/kafka/monitoring/`](../../infra/kafka/monitoring/), wired in the `messaging`/`full` compose profiles (never host-published, gated on a healthy broker):
+
+- **`kafka-exporter`** (client-side view, `danielqsj/kafka-exporter`) — consumer-group lag, topic offsets and per-partition replication shape for the `agentflow.*` namespace. Bounded by the exporter's own filters (`--topic.filter=^agentflow\.`, `--group.filter=^agentflow\.`): the `topic`/`partition`/`consumergroup` label space is exactly the catalogue above — a new topic enters monitoring the same way it enters the catalogue (a PR that updates this document).
+- **`kafka-jmx-exporter`** (broker-side view — the broker's JMX endpoint `:9997`, internal-only) — controller/KRaft quorum health, replication (under-replicated partitions, ISR churn), Produce/Fetch latency percentiles and broker-wide throughput, via the closed rule set in `infra/kafka/monitoring/jmx-exporter-kafka.yaml` (verified against the live `apache/kafka:4.3.1` MBean surface).
+
+What is **never** monitored through these: no `tenantId`, `runId`, `documentId` or payload in any metric label or JMX attribute — the exporter surface is bounded exactly like the app's own telemetry (invariant 9). Application-level messaging signals (the outbox backlog, the ingester's lag gauge, processing failures) live in the `agentflow.messaging.*` family and are deliberately distinct from the broker/cluster surface — see [`docs/observability/metrics.md`](../observability/metrics.md) §Kafka broker/cluster metrics.
+
+---
+
 ## Event and contract versioning
 
 - **Topics and partition keys are versioned** (`topic.vN`). Changing/removing a field,
@@ -284,3 +295,6 @@ Every event out of the outbox now carries the W3C trace-context header end to en
   [`ADR-003`](../adr/ADR-003-at-least-once-idempotency.md),
   [`ADR-004`](../adr/ADR-004-transactional-outbox.md) — PostgreSQL is the source of
   truth, at-least-once + idempotency, transactional outbox.
+- [`../observability/metrics.md`](../observability/metrics.md) §Kafka broker/cluster metrics
+  and [`../../infra/kafka/monitoring/README.md`](../../infra/kafka/monitoring/README.md) — the
+  exporter surface for these topics (S13-24): lag, KRaft/quorum, replication, latency.

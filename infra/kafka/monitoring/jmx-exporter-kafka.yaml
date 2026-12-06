@@ -1,0 +1,200 @@
+---
+# AgentFlow — bounded JMX rule set for the local KRaft broker (S13-24).
+#
+# Consumed by the `kafka-jmx-exporter` sidecar (infra/compose/docker-compose.yml,
+# `messaging`/`full` profiles, bitnami/jmx-exporter 1.7.0 standalone jar), which
+# connects to the broker's JMX endpoint (kafka:9997 — internal only, enabled by
+# KAFKA_JMX_PORT/KAFKA_JMX_HOSTNAME on the kafka service) and serves the mapped
+# series on :5556 for the dedicated Prometheus (job `kafka-jmx-exporter`).
+#
+# The rule set was verified against a live apache/kafka:4.3.1 (KRaft, single
+# combined node) broker: every pattern below was matched against the broker's
+# real MBean surface (a throwaway standalone probe with `pattern: ".*"` and
+# object-name capture), so no rule is speculative. Attribute names are the
+# broker's own (dash-separated on the KRaft `raft-metrics` MBean, camelCase on
+# the classic MBeans).
+#
+# Design rules (S13-24 label discipline; docs/observability/standards.md):
+#   - The rule set is a CLOSED enumeration: every rule maps one bounded MBean
+#     attribute to one series. No catch-all patterns — an MBean that is not
+#     listed here is not exported, by design.
+#   - Labels are limited to the plan's bounded set: `request` (the closed
+#     Produce/Fetch pair of the RequestMetrics MBean) and `quantile` (the
+#     closed percentile set of the latency histogram). Everything else is
+#     name-embedded, label-free. No tenantId/runId/userId/eventId/topic-key/
+#     payload/dynamic-exception labels ever (invariant 9).
+#   - Deliberate exclusions (verified absent or unfit on 4.3.1, not oversights):
+#       * RequestsPerSec — carries a `version` property (one series per API
+#         version); exporting it would need an unbounded-version label or would
+#         collapse into duplicate series. Request throughput is not in the
+#         plan's signal list; latency + queue-size + byte/message throughput
+#         cover the broker-health picture.
+#       * KafkaRequestHandlerPool / Acceptor idle ratios — on 4.x these MBeans
+#         expose only Meter-style attributes (Count + EWMA rates) with no plain
+#         Value gauge; the ratio semantics cannot be trusted, so they are not
+#         exported. Network-path idle is covered by NetworkProcessorAvgIdlePercent
+#         (a clean 0..1 Value gauge) and the raft poll-idle ratio instead.
+#       * Per-topic BrokerTopicMetrics/RequestChannelMetrics — the topic label
+#         is out of the bounded set; throughput is exported broker-wide
+#         (aggregate MBeans, label-free). Per-topic volume stays a
+#         kafka-exporter/log-based concern, not a broker JMX one.
+#   - Per-second MBeans are exported as cumulative Counters (`*_total`); rates
+#     are derived in PromQL (rate/increase), never pre-baked. The raft
+#     `*-rate` attributes are already per-second gauges and stay gauges.
+#   - The local cluster is a single combined node (broker + controller,
+#     KAFKA_NODE_ID=1), so there is no `broker`/`instance` label — one series
+#     set per stack. A multi-broker cluster adds the bounded broker identity at
+#     the scrape layer (S15-46), not here.
+#   - Thresholds/alerts are NOT this file's concern: S15-47 owns the Kafka
+#     dashboards and alert rules; thresholds follow the measured baseline,
+#     never copied universal numbers (S13-24).
+#   - Known honest gap: `election-latency-avg/max` are NaN until the first
+#     leader election occurs (a fresh single-node cluster never elects). NaN is
+#     exported as-is; comparison-based alerts simply never fire on NaN, which
+#     is the safe direction. Disk/PVC utilization is NOT a broker JMX metric —
+#     it stays a host/node-level concern (S15-46/S15-47), documented here so
+#     the gap is deliberate, not an omission.
+lowercaseOutputName: true
+
+# The broker's JMX endpoint, enabled by KAFKA_JMX_PORT=9997 / KAFKA_JMX_HOSTNAME=
+# kafka on the kafka service (apache/kafka launch: jmxremote, plaintext, no auth —
+# container-network-only). Standalone mode requires hostPort or jmxUrl.
+hostPort: kafka:9997
+
+rules:
+  # --- Controller / quorum health ---------------------------------------------
+  # ActiveControllerCount: 1 while this broker owns the controller role, 0
+  # otherwise — the controller-health signal.
+  - pattern: 'kafka.controller<type=KafkaController, name=ActiveControllerCount><>Value'
+    name: kafka_controller_activecontrollercount
+    type: GAUGE
+  # ActiveBrokerCount: brokers in the live set — cluster-liveness signal
+  # (1 on the local single-node cluster).
+  - pattern: 'kafka.controller<type=KafkaController, name=ActiveBrokerCount><>Value'
+    name: kafka_controller_activebrokercount
+    type: GAUGE
+  # OfflinePartitionsCount: partitions without an online leader — a dead
+  # partition is the headline replication-health failure.
+  - pattern: 'kafka.controller<type=KafkaController, name=OfflinePartitionsCount><>Value'
+    name: kafka_controller_offlinepartitionscount
+    type: GAUGE
+  # UncleanLeaderElectionsPerSec: cumulative unclean leader elections — any
+  # increase is a data-safety event (rate() in PromQL).
+  - pattern: 'kafka.controller<type=ControllerStats, name=UncleanLeaderElectionsPerSec><>Count'
+    name: kafka_controller_uncleanleaderelectionspersec_total
+    type: COUNTER
+
+  # --- KRaft quorum health (kafka.server:type=raft-metrics) --------------------
+  # The broker's own Raft layer: role, epoch, voter set, log position, commit/
+  # election latency, poller idle. Dash-separated attribute names, all gauges.
+  - pattern: 'kafka.server<type=raft-metrics><>current-leader'
+    name: kafka_server_raft_current_leader
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>current-vote'
+    name: kafka_server_raft_current_vote
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>current-epoch'
+    name: kafka_server_raft_current_epoch
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>number-of-voters'
+    name: kafka_server_raft_number_of_voters
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>number-of-observers'
+    name: kafka_server_raft_number_of_observers
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>uncommitted-voter-change'
+    name: kafka_server_raft_uncommitted_voter_change
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>number-unknown-voter-connections'
+    name: kafka_server_raft_number_unknown_voter_connections
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>high-watermark'
+    name: kafka_server_raft_high_watermark
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>log-end-offset'
+    name: kafka_server_raft_log_end_offset
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>log-end-epoch'
+    name: kafka_server_raft_log_end_epoch
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>commit-latency-avg'
+    name: kafka_server_raft_commit_latency_avg
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>commit-latency-max'
+    name: kafka_server_raft_commit_latency_max
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>election-latency-avg'
+    name: kafka_server_raft_election_latency_avg
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>election-latency-max'
+    name: kafka_server_raft_election_latency_max
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>append-records-rate'
+    name: kafka_server_raft_append_records_rate
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>fetch-records-rate'
+    name: kafka_server_raft_fetch_records_rate
+    type: GAUGE
+  - pattern: 'kafka.server<type=raft-metrics><>poll-idle-ratio-avg'
+    name: kafka_server_raft_poll_idle_ratio_avg
+    type: GAUGE
+
+  # --- Replication health (broker-wide aggregate MBeans — no topic label) ------
+  # UnderReplicatedPartitions: partitions whose ISR is smaller than the
+  # configured replica count.
+  - pattern: 'kafka.server<type=ReplicaManager, name=UnderReplicatedPartitions><>Value'
+    name: kafka_server_replicamanager_underreplicatedpartitions
+    type: GAUGE
+  # ISR shrink/expand events (cumulative Counters — rate() in PromQL).
+  - pattern: 'kafka.server<type=ReplicaManager, name=IsrShrinksPerSec><>Count'
+    name: kafka_server_replicamanager_isrshrinkspersec_total
+    type: COUNTER
+  - pattern: 'kafka.server<type=ReplicaManager, name=IsrExpandsPerSec><>Count'
+    name: kafka_server_replicamanager_isrexpandspersec_total
+    type: COUNTER
+  # LeaderCount: partitions this broker leads — bounded, label-free.
+  - pattern: 'kafka.server<type=ReplicaManager, name=LeaderCount><>Value'
+    name: kafka_server_replicamanager_leadercount
+    type: GAUGE
+
+  # --- Throughput (broker-wide aggregate MBeans — no topic label) -------------
+  - pattern: 'kafka.server<type=BrokerTopicMetrics, name=BytesInPerSec><>Count'
+    name: kafka_server_brokertopicmetrics_bytesinpersec_total
+    type: COUNTER
+  - pattern: 'kafka.server<type=BrokerTopicMetrics, name=BytesOutPerSec><>Count'
+    name: kafka_server_brokertopicmetrics_bytesoutpersec_total
+    type: COUNTER
+  - pattern: 'kafka.server<type=BrokerTopicMetrics, name=MessagesInPerSec><>Count'
+    name: kafka_server_brokertopicmetrics_messagesinpersec_total
+    type: COUNTER
+
+  # --- Request / produce / fetch latency --------------------------------------
+  # TotalTimeMs histograms for the two client request types the app drives.
+  # `request` is the closed Produce/Fetch pair; `quantile` the closed
+  # percentile set (0.50/0.75/0.95/0.98/0.99/0.999) — 12 series, bounded.
+  - pattern: 'kafka.network<type=RequestMetrics, name=TotalTimeMs, request=(Produce|Fetch)><>(\d+)thPercentile'
+    name: kafka_network_requestmetrics_totaltimems
+    type: GAUGE
+    labels:
+      request: '$1'
+      quantile: '0.$2'
+
+  # --- Request-queue saturation (kafka.server queue-size gauges, label-free) ----
+  # Current depth of the request path queues — the saturation signal next to
+  # the latency percentiles above.
+  - pattern: 'kafka.server<type=Request><>queue-size'
+    name: kafka_server_request_queue_size
+    type: GAUGE
+  - pattern: 'kafka.server<type=Produce><>queue-size'
+    name: kafka_server_produce_queue_size
+    type: GAUGE
+  - pattern: 'kafka.server<type=Fetch><>queue-size'
+    name: kafka_server_fetch_queue_size
+    type: GAUGE
+
+  # --- Network idle capacity (0..1 gauge) ----------------------------------------
+  # How much of the network_processor capacity is idle — the broker's request
+  # path has headroom while this stays near 1.
+  - pattern: 'kafka.network<type=SocketServer, name=NetworkProcessorAvgIdlePercent><>Value'
+    name: kafka_network_socketserver_networkprocessoravgidlepercent
+    type: GAUGE

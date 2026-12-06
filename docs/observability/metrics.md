@@ -7,9 +7,10 @@
 - **Scope:** the `workflowexecution` family (`S13-11`), the `messaging` family (`S13-12`), the
   `ai` / `usage` / `knowledgebase` / `toolexecution` / `ingestion` families (`S13-13`), the `redis`
   family (`S12-19`, `S13-22`), the `storage` family (`S07-06I`), the Boot-native HTTP/JVM/DB-pool
-  meters (`S13-14` — the dashboard's data source) and the PostgreSQL server metrics (`S13-23` —
+  meters (`S13-14` — the dashboard's data source), the PostgreSQL server metrics (`S13-23` —
   the exporter's own bounded set, the local-stack sibling of the CloudNativePG built-in metrics
-  endpoint).
+  endpoint) and the Kafka broker/cluster exporter family (`S13-24` — the exporters' own bounded
+  series: consumer lag, controller/KRaft quorum health, replication, latency, throughput).
 
 ## Machine-checked catalogue (`S13-19`)
 
@@ -256,6 +257,52 @@ The primary metrics consumed by the dashboard (`agentflow-postgresql.json`, S13-
 - The `agentflow` filter is applied in the query, not after the fact; the system databases (`postgres`, `template0`, `template1`) are deliberately excluded.
 - The **five S13-23 server-side alert rules** (`infra/observability/grafana/provisioning/alerting/agentflow-alerts.yaml`, all `runbook_url` → [`docs/runbooks/postgresql-monitoring.md`](../runbooks/postgresql-monitoring.md)): `agentflow-db-primary-unreachable` (`critical`, `pg_up < 1`, `for: 1m`, `noDataState: Alerting` — a dead series is as alertable as a dead server), `agentflow-db-connection-saturation` (`warning`, `sum(pg_stat_activity_count{datname="agentflow"}) / sum(pg_settings_max_connections) > 0.8`, `for: 5m`), `agentflow-db-database-size` (`warning`, `pg_database_size_bytes{datname="agentflow"} > 1 GiB`, `for: 10m`), `agentflow-db-backup-archive-failure` (`warning`, `increase(pg_stat_archiver_failed_count[5m]) > 0`, `for: 5m`), `agentflow-db-replication-lag` (`warning`, `pg_replication_lag_seconds > 60`, `for: 5m`). The app-side `db-saturation` rule (`agentflow-db-saturation`) stays on the HikariCP pool — the request-path signal; both surfaces coexist deliberately (server side vs request path). A disk/PVC capacity signal is **not** in the local stack by design — the exporter does not carry storage capacity series; the CNPG path (Kubernetes deployment sprint) owns that signal via the built-in metrics endpoint and the backup plugin (see [`docs/architecture/postgresql-kubernetes.md`](../architecture/postgresql-kubernetes.md) §8).
 - The exporter is a **separate service**, not part of the app: it is not in the API's metrics catalogue (`TelemetryCatalogue`) and is not in the machine-checked S13-19 check. Same posture as the Boot-native meters.
+
+## Kafka broker/cluster metrics (`S13-24`)
+
+- **Owner:** infra (the `kafka-exporter` and `kafka-jmx-exporter` services in the local `messaging`/`full` compose profile — configuration as code under [`infra/kafka/monitoring/`](../../infra/kafka/monitoring/)). These are NOT `agentflow.*` custom metrics — they are the exporters' own bounded series, documented without a catalogue entry (same posture as the Boot-native meters and the PostgreSQL exporter).
+- **The split rule (S13-24):** application-level messaging signals live in the `messaging` family above (`agentflow.messaging.*` — the outbox backlog *before* Kafka, the ingester's consumer-lag gauge, the processing failures); broker/cluster signals live here. The acceptance shape: **broker health, KRaft health, replication health and consumer lag are distinguishable from the outbox backlog and the app processing errors** — three different surfaces, never conflated.
+
+### kafka-exporter — the client-side view (`danielqsj/kafka-exporter` v1.12.0)
+
+Speaks the Kafka protocol like a client; the only practical source of consumer-group lag (the broker's JMX surface carries no lag data). Bounded to the `agentflow.*` topic/group namespace by the exporter's own filters (`--topic.filter=^agentflow\.`, `--group.filter=^agentflow\.`) — the `topic`/`partition`/`consumergroup` label space stays enumerable from Git.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `kafka_consumergroup_lag` | Gauge | `consumergroup`, `topic`, `partition` | Records behind the committed offset — the deliverable lag signal. Verified end-to-end (2026-12-06): 7 against a throwaway group, matching `kafka-consumer-groups.sh --describe` and the Prometheus query API. |
+| `kafka_consumergroup_lag_sum` | Gauge | `consumergroup`, `topic` | Per-topic total lag — the dashboard's single number per group/topic. |
+| `kafka_consumergroup_current_offset` | Gauge | `consumergroup`, `topic`, `partition` | The group's committed offset. |
+| `kafka_consumergroup_members` | Gauge | `consumergroup` | Active members (0 = an empty group with committed offsets — lag is still reported). |
+| `kafka_topic_partition_current_offset` / `_oldest_offset` | Gauge | `topic`, `partition` | Log-end / log-begin offsets — the lag denominator. |
+| `kafka_topic_partition_under_replicated_partition` / `_in_sync_replica` / `_leader` / `_replicas` | Gauge | `topic`, `partition` | Per-partition replication shape. |
+| `kafka_brokers` / `kafka_broker_info` | Gauge | — / `address`, `id` | Live broker count and identity. |
+
+### kafka-jmx-exporter — the broker-side view (bitnami/jmx-exporter 1.7.0, standalone jar)
+
+Scrapes the broker's JMX endpoint (`:9997`, internal-only — enabled by `KAFKA_JMX_PORT`/`KAFKA_JMX_HOSTNAME` on the broker) with the closed rule set in [`infra/kafka/monitoring/jmx-exporter-kafka.yaml`](../../infra/kafka/monitoring/jmx-exporter-kafka.yaml) — every pattern verified against the live `apache/kafka:4.3.1` MBean surface. 44 bounded series; the only labels are `request` (the closed Produce/Fetch pair) and `quantile` (the closed percentile set).
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `kafka_controller_activecontrollercount` | Gauge | none | 1 = this broker owns the controller role — the controller-health signal. |
+| `kafka_controller_activebrokercount` | Gauge | none | Brokers in the live set (1 on the local single-node cluster). |
+| `kafka_controller_offlinepartitionscount` | Gauge | none | Partitions without an online leader. |
+| `kafka_controller_uncleanleaderelectionspersec_total` | Counter | none | Cumulative unclean leader elections — any increase is a data-safety event. |
+| `kafka_server_raft_*` (17 series) | Gauge | none | The broker's Raft layer: role/epoch (`current_leader`, `current_vote`, `current_epoch`), voter set (`number_of_voters`, `number_of_observers`, `uncommitted_voter_change`, `number_unknown_voter_connections`), log position (`high_watermark`, `log_end_offset`, `log_end_epoch`), latency (`commit_latency_avg/max`, `election_latency_avg/max`), traffic (`append_records_rate`, `fetch_records_rate`) and poller idle (`poll_idle_ratio_avg`). |
+| `kafka_server_replicamanager_underreplicatedpartitions` | Gauge | none | Partitions whose ISR is below the replica count. |
+| `kafka_server_replicamanager_isrshrinkspersec_total` / `_isrexpandspersec_total` | Counter | none | ISR churn events. |
+| `kafka_server_replicamanager_leadercount` | Gauge | none | Partitions this broker leads. |
+| `kafka_server_brokertopicmetrics_bytesinpersec_total` / `_bytesoutpersec_total` / `_messagesinpersec_total` | Counter | none | Broker-wide byte/message throughput — aggregate MBeans, label-free (per-topic volume is not a bounded JMX surface). |
+| `kafka_network_requestmetrics_totaltimems` | Gauge | `request` (Produce/Fetch), `quantile` (0.50/0.75/0.95/0.98/0.99/0.999) | Produce/fetch request latency percentiles — 12 series. |
+| `kafka_server_request_queue_size` / `_produce_queue_size` / `_fetch_queue_size` | Gauge | none | Request-path queue depth — the saturation signal next to the latency percentiles. |
+| `kafka_network_socketserver_networkprocessoravgidlepercent` | Gauge | none | Network-processor idle capacity (0..1). |
+
+### Conventions
+
+- Bounded labels only: `request`, `quantile` (JMX side) and `consumergroup`/`topic`/`partition`/`address`/`id` (kafka-exporter, enumerable from Git via the `agentflow.*` filters). No tenant/run/user/document/topic-key/payload identifiers, ever (invariant 9).
+- Deliberate exclusions, verified on 4.3.1 and documented in the rule-set header — not oversights: `RequestsPerSec` (unbounded `version` property), `KafkaRequestHandlerPool`/`Acceptor` idle ratios (4.x exposes only ambiguous Meter-style attributes, no plain Value gauge), per-topic aggregate MBeans (the `topic` label is out of the bounded set).
+- Known honest gaps: `election-latency-*` are NaN until the first leader election (a fresh single-node cluster never elects); disk/PVC utilization is not a broker JMX metric — it stays a host/node-level concern (S15-46/S15-47).
+- No dashboard or alert rules yet: **S15-47** owns the Kafka dashboards and alert rules as code; thresholds follow the measured baseline, never copied universal numbers. The Workflow/Kafka dashboard (S13-15) keeps consuming the app-side `agentflow.messaging.*` family — the broker/cluster family joins a dashboard only via S15-47.
+- The exporters are **separate services**, not part of the app: not in `TelemetryCatalogue`, not in the machine-checked S13-19 check. Same posture as the PostgreSQL exporter. They live in the `messaging`/`full` profiles (the broker's profiles); with the `observability` profile alone the two Prometheus targets are honestly unreachable (DOWN) — the same posture as `agentflow-api` while the app is not running.
 
 ## Dashboard / alert hooks
 

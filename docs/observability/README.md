@@ -3,7 +3,7 @@
 - **Owner:** `observability` (`com.example.agentflow.observability`) — meters, trace attributes, correlation, structured JSON logging.
 - **Task:** `S13-21` (P0) — the unified operational guide to the local observability stack.
 - **Status:** the local (`observability` compose profile) stack is in place and verified — traces, logs, metrics and Grafana are repo-owned configuration under `infra/observability/`; the kubernetes profile (S15) is the only place volume/sampling changes.
-- **Related:** [`standards.md`](standards.md) (telemetry rules), [`metrics.md`](metrics.md) (the machine-checked metric catalogue), [`../architecture/kafka-topics.md`](../architecture/kafka-topics.md) (the trace-context propagation contract), [`../runbooks/`](../runbooks/README.md) (operator runbooks), [`../../infra/observability/README.md`](../../infra/observability/README.md) (the stack's layout, endpoints and acceptance recipes).
+- **Related:** [`standards.md`](standards.md) (telemetry rules), [`metrics.md`](metrics.md) (the machine-checked metric catalogue), [`../architecture/kafka-topics.md`](../architecture/kafka-topics.md) (the trace-context propagation contract), [`../runbooks/`](../runbooks/README.md) (operator runbooks), [`../../infra/observability/README.md`](../../infra/observability/README.md) (the stack's layout, endpoints and acceptance recipes), [`../../infra/kafka/monitoring/README.md`](../../infra/kafka/monitoring/README.md) (the Kafka broker/cluster monitoring configuration — S13-24).
 - **Machine-checked:** the metric catalogue and the forbidden-signal rules are enforced by `TelemetryPrivacyTest` (S13-19, run by `./gradlew :apps:agentflow-app:check`); the dashboard/datasource/alert surfaces are proven to re-provision from Git by `scripts/observability-clean-start-test.sh` (S13-20).
 
 This is the **single entry point for operating the observability stack**. It is a navigation and operating guide: the source of truth for the *rules* is [`standards.md`](standards.md), the source of truth for the *metric catalogue* is [`metrics.md`](metrics.md), and the source of truth for the *stack's wiring* is [`infra/observability/README.md`](../../infra/observability/README.md). Do not copy those documents here — link to them.
@@ -27,7 +27,8 @@ One Spring Boot artifact boots on the host (`bootRun`); the observability stack 
    metrics ─────▶  dedicated Prometheus (S13-05) ──▶ Grafana
    (scrape                                          (OTLP push: off)
    /actuator/prometheus, bearer token,
-   postgres-exporter:9187)
+   postgres-exporter:9187,
+   kafka-exporter:9308, kafka-jmx-exporter:5556)
 
    lgtm all-in-one (Grafana + its bundled backends) — retired as a log/trace
    store; still serves the Git-provisioned Grafana and the OTLP-pushed
@@ -60,8 +61,9 @@ The three signals each have **one home** (the `observability` module) and **one 
 ### Metrics (`S13-02`, `S13-05`)
 
 - The app exposes `/actuator/prometheus` behind the default-deny secured chain (S13-02): a scrape must carry a bearer token (issued by the local Keycloak `agentflow-service` m2m client — see the scrape-token section).
-- The dedicated Prometheus (`infra/observability/prometheus/prometheus.yml`, 15 s scrape/evaluation, `environment: local` external label) scrapes the app (`host.docker.internal:8080`, since the app runs on the host), the collector's own `:8888` metrics and the PostgreSQL server metrics exporter (`postgres-exporter:9187`). The TSDB persists on the `agentflow-prometheus` volume.
+- The dedicated Prometheus (`infra/observability/prometheus/prometheus.yml`, 15 s scrape/evaluation, `environment: local` external label) scrapes the app (`host.docker.internal:8080`, since the app runs on the host), the collector's own `:8888` metrics, the PostgreSQL server metrics exporter (`postgres-exporter:9187`) and the Kafka broker/cluster exporters (`kafka-exporter:9308`, `kafka-jmx-exporter:5556` — `messaging`/`full` profiles only). The TSDB persists on the `agentflow-prometheus` volume.
 - The PostgreSQL server exporter (`postgres-exporter`, `S13-23`, `postgres_exporter:v0.21.1` on `:9187`) is the repo-owned local-stack sibling of the CloudNativePG built-in metrics endpoint (the Kubernetes path — see [`../architecture/postgresql-kubernetes.md`](../architecture/postgresql-kubernetes.md)): same port, same bounded set, same "Prometheus scrapes an internal target" shape. It is internal-only and never host-published; the disabled collectors (high-cardinality/per-table/per-role series) are enumerated in the compose file and in [`metrics.md`](metrics.md).
+- The Kafka broker/cluster exporters (`S13-24`) are the same shape for the broker: `kafka-exporter` (client-side view — consumer-group lag, topic offsets, broker count; bounded to the `agentflow.*` namespace by the exporter's own filters) and `kafka-jmx-exporter` (broker-side view — controller/KRaft quorum, replication, latency, throughput; closed rule set in [`infra/kafka/monitoring/jmx-exporter-kafka.yaml`](../../infra/kafka/monitoring/jmx-exporter-kafka.yaml)). Both live in the broker's `messaging`/`full` profiles, are internal-only (never host-published) and gate on a healthy broker; with the `observability` profile alone their two Prometheus targets are honestly unreachable. Catalogue: [`metrics.md` §Kafka broker/cluster metrics](metrics.md#kafka-brokercluster-metrics-s13-24); configuration as code: [`infra/kafka/monitoring/README.md`](../../infra/kafka/monitoring/README.md).
 - The collector's own metrics are also scraped (job `otel-collector`, internal network only, no auth): `otelcol_process_uptime`, `otelcol_process_memory_rss`, `otelcol_exporter_queue_size` and friends — bounded component-id labels.
 - Canonical metrics path is the scrape, never OTLP push: `management.otlp.metrics.export.enabled: false` keeps Boot's OTLP-push exporter off (the starter drags it in); the lgtm-bundled metrics pipeline exists but carries no application metrics by default.
 
@@ -110,6 +112,7 @@ The catalogue covers (details in [`metrics.md`](metrics.md)):
 | Redis | `common` (`rate_limit`) | `agentflow.redis.command.latency.seconds{operation, result}`, `agentflow.redis.command.errors.total{operation}`, `agentflow.redis.rate_limit.decision.total{group, result}`, `agentflow.redis.rate_limit.fallback_open` |
 | Boot-native HTTP/JVM/DB-pool | `config` | `http_server_requests_seconds` (histogram opt-in), `jvm_*`, `process_cpu_usage`, `hikaricp_connections*` |
 | PostgreSQL server | infra (`postgres-exporter`) | `pg_up`, `pg_stat_activity_count{state,datname}`, `pg_stat_database_xact_*`, `pg_database_size_bytes`, `pg_locks_count`, `pg_wal_segments`, `pg_replication_lag_seconds` — **not** in the machine-checked catalogue (same posture as Boot-native meters) |
+| Kafka broker/cluster | infra (`kafka-exporter`, `kafka-jmx-exporter`) | `kafka_consumergroup_lag{consumergroup,topic,partition}`, `kafka_topic_partition_*`, `kafka_controller_activecontrollercount`, `kafka_server_raft_*`, `kafka_network_requestmetrics_totaltimems{request,quantile}` — **not** in the machine-checked catalogue (same posture; bounded rule set in `infra/kafka/monitoring/`) |
 
 The scrape-token section below is the one operational command for this family (a placeholder token cannot scrape).
 
@@ -171,7 +174,7 @@ Every rule carries:
 
 **SLO status — honestly.** There are no SLO definitions yet: the alert thresholds in the table above are baseline values (S13-17), not SLOs. The SLO check is recorded (`S14-16` — [`docs/load-tests/s14-16-slo-assessment.md`](../load-tests/s14-16-slo-assessment.md) walks the section 12.3 targets against the measured results: the HTTP acceptance and read-path targets PASS, the worker-kill 60 s target is test-backed, the 20-events/sec commit→publish target and the 100-duplicate target are PASS (test-backed, via the S14-16 follow-up — 20.0 events/sec, p95 = 241–280 ms vs the 2 s budget; 100 copies through the production inbox, one transition + one record)). Formal SLO definitions land with the final benchmark/SLO report (`S16-14`); the runbooks reference the `for` guard as the recovery-criterion anchor until then. The local API boot honestly produces no workflow/messaging/AI series — the operational rules stay `inactive`/`Normal (NoData)` for those, the Redis-unavailable rule stays `inactive`/`Normal (NoData)` while Redis is reachable (the error counter is never registered until a command fails), the archive-failure rule stays `inactive` (archiving is disabled locally — the series exists, both counters read 0), the replication-lag rule stays `inactive` (single-node — lag is 0) and the database-size rule stays `inactive` (the local database is < 1 GiB); the primary-unreachable rule is the one that honestly fires when the server is unreachable, and the scrape rule honestly fires (the local API boot is not scraped). This is documented, not a defect.
 
-The `agentflow-scrape-target-down` rule is the one P0-style operational rule wired to the stack's own health: it fires when `up{job=~"agentflow-api|otel-collector"}` is below 1 for more than 1 m. The two `critical` operational rules (API 5xx, DB saturation) are the user-facing health signals.
+The `agentflow-scrape-target-down` rule is the one P0-style operational rule wired to the stack's own health: it fires when `up{job=~"agentflow-api|otel-collector"}` is below 1 for more than 1 m. The two `critical` operational rules (API 5xx, DB saturation) are the user-facing health signals. The `agentflow-kafka-lag` rule reads the **app-side** ingester lag gauge (`agentflow_messaging_consumer_lag_count`, the `messaging` family); the broker-side consumer-group lag series (S13-24) get their alert rules and dashboards in **S15-47** — thresholds follow the measured baseline, never copied universal numbers.
 
 ## 9. Data retention and volumes
 
@@ -187,7 +190,7 @@ All retention is versioned in the repo and enforced by the backends — nothing 
 
 The local stack keeps **100% head sampling** (`management.tracing.sampling.probability: 1.0`); Tempo stores everything it receives. The kubernetes profile is the only place the sampling rate is lowered.
 
-**Ports** (host-published, see [`infra/observability/README.md` §Endpoints](../../infra/observability/README.md)): `3000` Grafana, `9090` Prometheus, `3100` Loki, `3200` Tempo, `4317`/`4318` OTLP ingress (gRPC/HTTP), `13133` collector health check. The collector's `:8888` self-metrics, the PostgreSQL exporter's `:9187` and the backends' internal ports are never host-published.
+**Ports** (host-published, see [`infra/observability/README.md` §Endpoints](../../infra/observability/README.md)): `3000` Grafana, `9090` Prometheus, `3100` Loki, `3200` Tempo, `4317`/`4318` OTLP ingress (gRPC/HTTP), `13133` collector health check. The collector's `:8888` self-metrics, the PostgreSQL exporter's `:9187`, the Kafka exporters' `:9308`/`:5556` and the broker's JMX endpoint `:9997`, and the backends' internal ports are never host-published.
 
 ## 10. Stack recovery and operations
 
@@ -223,7 +226,7 @@ When the stack is broken, the order of checks is:
 
 1. **Health** — `docker compose --file infra/compose/docker-compose.yml --profile observability ps` (the six services report healthy; a distroless service fails the check via its config-verify binary, so a broken config edit fails loudly).
 2. **Collector** — `GET localhost:13133/ready` (`health_check` extension) and the collector's own metrics (`http://localhost:9090/api/v1/query?query=otelcol_process_uptime`).
-3. **Scrape** — `http://localhost:9090/api/v1/targets` (the three jobs `UP`; `agentflow-api` DOWN while the app is not running is the honest local state), and `http://localhost:9090/api/v1/query?query=up{job="otel-collector"}` and `http://localhost:9090/api/v1/query?query=up{job="postgres-exporter"}`.
+3. **Scrape** — `http://localhost:9090/api/v1/targets` (five jobs; `otel-collector` and `postgres-exporter` UP, `agentflow-api` DOWN while the app is not running is the honest local state, and the two `kafka-*` jobs DOWN while the `messaging` profile is not up — the same honest posture; with `--profile messaging` they join as UP), and `http://localhost:9090/api/v1/query?query=up{job="otel-collector"}` and `http://localhost:9090/api/v1/query?query=up{job="postgres-exporter"}`.
 4. **Grafana** — `GET /api/datasources` (all five, `readOnly: true`), `GET /api/v1/provisioning/alert-rules` (all fourteen rules present), `GET /api/dashboards/uid/<uid>` (provisioned).
 5. **Backends** — Tempo search `GET localhost:3200/api/search?tags=service.name=agentflow-smoke`; Loki `GET localhost:3100/loki/api/v1/labels` (only `service_name` / `deployment_environment`); Prometheus UI `http://localhost:9090/targets`.
 6. **Clean re-provision** — `bash scripts/observability-clean-start-test.sh` drops the state volumes, brings the stack up and verifies the surfaces from Git (28 checks).
@@ -237,6 +240,7 @@ When the stack is broken, the order of checks is:
 - `./gradlew :apps:agentflow-app:check` — unit + architecture + formatting + the S13-19 `TelemetryPrivacyTest` (catalogue well-formedness, full metric scan, span scan, log whitelist).
 - `bash scripts/observability-clean-start-test.sh` — the S13-20 clean-start proof: wipe the four state volumes, bring the stack up, verify over the Grafana API that all surfaces re-provision from Git (datasources `readOnly: true`, dashboards `meta.provisioned: true`, alert rules in the provisioning API **and** evaluating live, UI-edit refusal).
 - `bash scripts/smoke-local.sh --profile observability` — all six services healthy, then torn down.
+- `bash scripts/smoke-local.sh --profile messaging` — the broker **and both Kafka monitoring exporters** (`kafka-exporter`, `kafka-jmx-exporter`) healthy, then torn down (S13-24 acceptance).
 - `docker compose --file infra/compose/docker-compose.yml --profile observability config --quiet` — compose validation.
 - The live acceptance recipes for each task are recorded in [`infra/observability/README.md`](../../infra/observability/README.md); the per-task detail is in [`../devlog/sprint-13-observability.md`](../devlog/sprint-13-observability.md).
 
