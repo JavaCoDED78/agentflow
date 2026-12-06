@@ -5,7 +5,17 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
 ## Contents
 
 - `compose/` — local environment (Compose profiles: `core`, `messaging`, `identity`, `ai-local`, `observability`, `full`).
-- `kafka/` — Kafka broker monitoring configuration (S13-24): `monitoring/` holds the broker-side JMX rule set (`jmx-exporter-kafka.yaml`, closed bounded-label set) and the README describing both local exporters (client-side `kafka-exporter` for consumer-group lag, broker-side `kafka-jmx-exporter` for controller/KRaft/replication). The exporter services themselves live in `compose/docker-compose.yml` (`messaging`/`full` profiles).
+- `kafka/` — Kafka in Kubernetes (ADR-030): the Strimzi operator install surface
+  (`operator/` — pinned values for `strimzi/strimzi-kafka-operator` 1.3.1 + README:
+  dedicated `strimzi-system` namespace, scoped watch namespace `agentflow-kafka`,
+  least-privilege RBAC, 10 v1-only CRDs; the GitOps AppProject/Application pair
+  lives in the same directory). The Kafka `Kafka` CR (cluster stage) lands in
+  `kafka/cluster/` with S15-52 — never in the app namespace. `monitoring/` (S13-24)
+  holds the broker-side JMX rule set (`jmx-exporter-kafka.yaml`, closed
+  bounded-label set) and the README describing both local exporters (client-side
+  `kafka-exporter` for consumer-group lag, broker-side `kafka-jmx-exporter` for
+  controller/KRaft/replication). The exporter services themselves live in
+  `compose/docker-compose.yml` (`messaging`/`full` profiles).
 - `docker/` — the application Dockerfile and auxiliary images.
 - `helm/` — chart and values (`local`, `staging`/`demo`).
 - `kind/` — local kind cluster manifests (`kind-config.yaml`: single control-plane node, digest-pinned node image). The cluster is created and deleted by `scripts/kind-cluster.sh` (`up` / `down`, S15-04) — never by hand.
@@ -21,6 +31,15 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
 - **Compose:** a healthcheck on every service; `core` starts without the other profiles; `docker compose config` passes; the PostgreSQL image with pgvector is the same one Testcontainers uses. The Keycloak realm is a declarative import from Git.
 - **Docker image:** multi-stage, non-root, correct SIGTERM handling (graceful shutdown); image security scan and SBOM in CI; the artifact is built from the same commit that passed the tests.
 - **PostgreSQL (CloudNativePG):** the operator is installed from the pinned chart in `postgresql/operator/` with the dedicated `cnpg-system` namespace, and the database `Cluster` CR lives in `postgresql/cluster/` (`agentflow-data` namespace) — never in the app namespace, never a floating tag, CRDs before any Cluster resource. PVC/StorageClass/resources are fixed in the manifest (S15-28); bootstrap roles/credentials are declared in `postgresql/bootstrap/` (S15-29 — database + 2 roles, out-of-band grants, Secret-referenced credentials — ADR-029); TLS/NetworkPolicy landed in `postgresql/networkpolicy/` (S15-33 — ingress contract: only the chart's workload identities + monitoring scraper reach the CNPG pods on 5432/9187; verify-full TLS; runbook in `docs/runbooks/postgresql-security.md`; the Garage-side sidecar admission is still open — see `infra/postgresql/backup/README.md`).
+- **Kafka (Strimzi, S15-36):** the operator is installed from the pinned chart
+  (`strimzi/strimzi-kafka-operator` 1.3.1, app 1.3.1) in `kafka/operator/` with the
+  dedicated `strimzi-system` namespace and the scoped watch namespace
+  `agentflow-kafka`; its RBAC is least-privilege (no admin aggregation, no
+  `cluster-admin`), external exposure is off by construction, and the Argo CD
+  sync is never allowed to prune (CRDs are cluster-scoped and out of the
+  AppProject's namespace scope). The Kafka `Kafka` CR (cluster stage, `kafka/cluster/`,
+  `agentflow-kafka` namespace) is S15-52 — never in the app namespace, never a
+  floating tag, CRDs before any Kafka resource.
 - **Helm / Kubernetes:** separate Deployments for API, workflow-worker and ingestion-worker from one image; the API does not start consumers, workers are not exposed through ingress; only the API is reachable from outside. Startup/readiness/liveness probes, requests/limits, least-privilege ServiceAccount. Migrations run as one controlled Job, not from every replica. HPA only after measurements; NetworkPolicy is P1.
 - **Actuator and ops endpoints** (metrics, DLQ) are not published externally without authorization and network restrictions.
 - **Observability configs:** Collector with a memory limit, batching and attribute filtering (prompts, documents and secrets are not exported); alerts with `for`, severity and a runbook link in `docs/runbooks/`; metric and Loki labels are bounded (`service`, `environment`), no IDs. Keep metric names consistent with the `observability` module.

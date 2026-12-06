@@ -1,0 +1,81 @@
+# Strimzi Kafka Operator — AgentFlow Kubernetes profile (S15-36).
+#
+# Pinned chart: strimzi/strimzi-kafka-operator 1.3.1 (appVersion 1.3.1, released
+# 2026-11-04), installed from the official chart repository (https://strimzi.io/charts/)
+# — never a `latest` tag. The pin lives in the install command and the README, never in a
+# floating version. The operator is installed in the dedicated `strimzi-system` namespace,
+# never in the app namespace (ADR-030 §1, see README.md).
+#
+# Deliberately minimal: the chart defaults carry the Restricted-PSS container security
+# context, the projected service-account token (automount off) and the log4j2 config
+# ConfigMap. This file pins the watch scope, the image pin, the resource budget and the
+# least-privilege switches. No credential material belongs here or anywhere in this
+# directory (the operator reads no Secret of its own; KafkaUser credentials are managed
+# by the operator from the KafkaUser CRs, S15-42).
+
+# One operator instance. Leader election (below) is the chart's supported coordination
+# mechanism; HA replicas are not needed for the local profile and the plan asks for
+# replicas only where supported and needed.
+replicas: 1
+
+# Watch scope (ADR-030 §1): the operator watches ONLY the Kafka infrastructure namespace
+# — never the app namespace (agentflow-local), never all namespaces. The chart always
+# appends the release namespace (strimzi-system) to the watch list and to the per-namespace
+# RoleBindings, so the effective STRIMZI_NAMESPACE is "agentflow-kafka,strimzi-system"
+# (the operator's own namespace holds its Lease and config).
+watchNamespaces:
+  - agentflow-kafka
+# Explicit false: watchAnyNamespace would set STRIMZI_NAMESPACE="*" and bind cluster-wide
+# — the ADR-030 rejection is "never watches all cluster namespaces".
+watchAnyNamespace: false
+
+# Image pin (ADR-030 §2): the chart's pin surface for the operator image is
+# registry/repository/tag — the chart has no digest field for it. Tag 1.3.1 tracks the
+# chart's appVersion; the immutable digest record from the official 1.3.1 release notes
+# lives in ADR-030 §2. (Measured 2026-12-06: the current `1.3.1` tag resolves to a
+# different index digest than the release-notes record — see the digest note in README.md;
+# relevant to the broker image pin of S15-38.)
+defaultImageRegistry: quay.io
+defaultImageRepository: strimzi
+defaultImageTag: "1.3.1"
+
+# Bounded resource budget — the chart's tested envelope, pinned explicitly so a future
+# chart default change cannot silently alter it (same convention as the app chart:
+# defaults are starting envelopes, never SLOs).
+resources:
+  requests:
+    cpu: 200m
+    memory: 384Mi
+  limits:
+    cpu: 1000m
+    memory: 384Mi
+
+# Leader election is supported by 1.3.1 (chart default true) and kept on: the operator
+# coordinates through the strimzi-cluster-operator Lease in its own namespace (the
+# strimzi-cluster-operator-leader-election RoleBinding grants it).
+leaderElection:
+  enable: true
+
+# RBAC: chart-managed, least privilege. createGlobalResources keeps the global/watched/
+# leader-election ClusterRoles; createAggregateRoles stays false — the strimzi-admin /
+# strimzi-view aggregation roles (which would extend the Kubernetes default admin/edit/
+# view roles) are NOT rendered (least privilege, ADR-030 §3).
+rbac:
+  create: true
+serviceAccountCreate: true
+createGlobalResources: true
+createAggregateRoles: false
+
+# The operator's own PodDisruptionBudget and NetworkPolicy stay off (chart defaults,
+# pinned): a single-replica local operator has no eviction budget to protect, and the
+# chart's generic operator egress policy is unrestricted by design — the real Kafka
+# network surface is owned by S15-45 (infra/kafka/security/), not by this chart.
+podDisruptionBudget:
+  enabled: false
+operatorNetworkPolicy:
+  enabled: false
+
+# Grafana dashboard sidecar ConfigMaps stay off — dashboards are owned by S15-47
+# (infra/observability/grafana/), never by the operator chart.
+dashboards:
+  enabled: false

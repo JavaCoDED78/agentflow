@@ -1,0 +1,76 @@
+# Argo CD Application — the Strimzi Kafka Operator stage (S15-36).
+#
+# GitOps representation of the operator install: the chart comes from the official
+# Strimzi chart repository at a pinned version, the values come from this repository
+# at a pinned commit SHA (multi-source pattern — chart from the helm repo, values
+# from git via `ref: values`). Mirrors the S15-14 conventions (pinned source,
+# prune: false, least-privilege project) in infra/kafka/operator/argocd-project.yaml.
+#
+# HONEST SCOPE (S15-36 → S15-52 handoff):
+#   * Argo CD is NOT live in the local kind cluster (infra/argocd/README.md — the
+#     manifests are statically gated). This Application is the stage-1 DESIGN
+#     artifact; its shape, pins, sync-safety contract and project scoping are
+#     verified statically by scripts/check-strimzi-operator.sh. The live sync
+#     (ordering, health checks, prune protection for the Kafka stages, exact
+#     multi-source valueFiles resolution) is wired and verified by S15-52
+#     (infra/argocd/kafka-operator-app.yaml + kafka-cluster-app.yaml).
+#   * BOOTSTRAP CONDITION: the git source pins the full SHA of `main` at authoring
+#     time (b16ee33...). values.yaml lands WITH the S15-36 merge — the release PR
+#     that merges S15-36 must bump targetRevision to the merge commit so the
+#     Application references the values file it ships (same deliberate-release
+#     convention as infra/argocd/agentflow-local.yaml). Until then the operator is
+#     installed via the explicit pinned `helm upgrade --install` command (README).
+#   * PREREQUISITE: the chart renders watch-scope RoleBindings into the watched
+#     namespace `agentflow-kafka` (ADR-030 watch scope), so the stage-1 sync
+#     requires that namespace to exist. Its declarative manifest lands with S15-37;
+#     the live wiring (S15-52) must order it before this stage (or create it as a
+#     wave-0 resource). `CreateNamespace=true` below creates the DESTINATION
+#     namespace (strimzi-system) only.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: agentflow-kafka-operator
+  namespace: argocd
+spec:
+  project: agentflow-kafka-operator
+  sources:
+    # Source 1 — the operator chart from the official Strimzi repository.
+    # The pin is the chart version (targetRevision "1.3.1"); never `latest`, never a
+    # floating revision. releaseName "strimzi" keeps the rendered resource names
+    # identical to the render gates (the chart renders fixed names such as
+    # strimzi-cluster-operator). valueFiles reference the git source below.
+    - chart: strimzi-kafka-operator
+      repoURL: https://strimzi.io/charts/
+      targetRevision: "1.3.1"
+      helm:
+        releaseName: strimzi
+        valueFiles:
+          - $values/values.yaml
+    # Source 2 — this repository, pinned to a full commit SHA (never a branch, a tag
+    # or HEAD), referenced as `$values` by the helm source above. path is the
+    # directory holding values.yaml. BOOTSTRAP: bump to the S15-36 merge commit in
+    # the merge PR (see the header comment).
+    - repoURL: https://github.com/JavaCoDED78/agentflow.git
+      targetRevision: "b16ee33b5c5bda7874a6e85ec33d5e3e9e60aa4c"
+      path: infra/kafka/operator
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: strimzi-system
+  syncPolicy:
+    automated:
+      enabled: true
+      # Revert manual cluster drift back to the Git-defined state.
+      selfHeal: true
+      # EXPLICIT DECISION (S15-14 convention, carried over): never delete resources
+      # automatically. The operator stage renders CRDs and RBAC — an auto-sync must
+      # never prune them; enabling prune is a deliberate, recorded decision (PR +
+      # devlog), never a silent toggle. The Kafka cluster stage (S15-52) extends
+      # the same protection to Kafka CRs, PVCs and Secrets.
+      prune: false
+      # Never allow an auto-sync to delete every resource.
+      allowEmpty: false
+    syncOptions:
+      # Create the strimzi-system namespace on the first sync (a fresh cluster has
+      # none). The Namespace resource is in the project's clusterResourceWhitelist.
+      - CreateNamespace=true

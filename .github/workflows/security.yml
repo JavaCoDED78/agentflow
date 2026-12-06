@@ -35,6 +35,11 @@
 # cnpg-system namespace, cluster-wide RBAC, fail-closed webhooks, 11 CRDs, no external
 # exposure, no credential material, no admin aggregation) is gated by the
 # `cnpg-operator-gate` job.
+# S15-36: the Strimzi Kafka operator surface (pinned chart 1.3.1 / app 1.3.1, the
+# strimzi-system namespace, scoped watch namespace, least-privilege RBAC without admin
+# aggregation, 10 v1-only CRDs, GitOps manifest pins + sync safety + project scoping,
+# no external exposure, no credential material) is gated by the
+# `strimzi-operator-gate` job.
 name: security
 
 on:
@@ -314,6 +319,37 @@ jobs:
         # anything to the cluster — the manifest is applied via kubectl apply -f, not
         # by the gate.
         run: bash scripts/check-cnpg-network-policy.sh
+
+  strimzi-operator-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. Helm is pinned (HELM_VERSION) and the gate script
+    # is read-only over the checkout and pulls the pinned chart from the official
+    # chart repository at a fixed version. The checkout carries full history so
+    # the pinned values-source targetRevision resolves (git cat-file).
+    name: strimzi operator gate (S15-36)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install helm
+        run: |
+          set -euo pipefail
+          curl -sSfL -o helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tar.gz linux-amd64/helm
+          chmod +x linux-amd64/helm
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+      - name: Strimzi Kafka Operator gate
+        # The pinned operator chart (strimzi/strimzi-kafka-operator 1.3.1, app
+        # 1.3.1): lint, pin consistency, render shape (one Deployment pinned
+        # image non-root bounded, scoped watch namespace, leader election, one
+        # SA, one ConfigMap, 7 ClusterRoles + 3 ClusterRoleBindings + 7
+        # RoleBindings without admin aggregation or default-admin references,
+        # 10 v1-only CRDs incl. kafkas/kafkanodepools/kafkatopics/kafkausers),
+        # GitOps manifest pins + sync safety + project scoping, no secrets /
+        # external exposure, and self-tests. The gate is the local S15-36
+        # acceptance check; see scripts/check-strimzi-operator.sh.
+        run: bash scripts/check-strimzi-operator.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

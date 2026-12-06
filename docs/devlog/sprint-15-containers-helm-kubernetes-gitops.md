@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-36 — Strimzi Kafka Operator installed in Kubernetes (P0)](#s15-36--strimzi-kafka-operator-installed-in-kubernetes-p0)
 - [S15-35 — PostgreSQL operations and upgrade runbooks (P1)](#s15-35--postgresql-operations-and-upgrade-runbooks-p1)
 - [S15-34 — Verify PostgreSQL restart, failover and restore recovery (P0)](#s15-34--verify-postgresql-restart-failover-and-restore-recovery-p0)
 - [S15-33 — Secure PostgreSQL network access and TLS (P0)](#s15-33--secure-postgresql-network-access-and-tls-p0)
@@ -1963,3 +1964,54 @@ ADR-028 decided *where* PostgreSQL runs; S15-27/S15-28 landed the Cluster and th
 - **Reclaim is retain.** Deleting a role resource leaves the role in the database; the operator never drops it. This is the deliberate fail-safe choice — the roles are never torn down by ordinary apply/rollback.
 - **No TLS / NetworkPolicy / TLS verification here.** ADR-029's role/Secret contract is orthogonal to connection security (S15-30/S15-33) — it establishes *who may exist*, not *how they connect*. TLS verification and the readiness/liveness split landed with S15-30 (see the S15-30 section); the NetworkPolicy/TLS gate landed in S15-33 (2026-12-04 — see the S15-33 section).
 - **No ADR change to ADR-028.** ADR-028's topology decision is unchanged; ADR-029 records the bootstrap/roles decision alongside it.
+
+## S15-36 — Strimzi Kafka Operator installed in Kubernetes (P0)
+
+### What changed
+
+**infra/kafka/operator/values.yaml** (new) — the version-controlled Helm values for the pinned chart: `replicas: 1`, the watch scope `watchNamespaces: [agentflow-kafka]` + `watchAnyNamespace: false` (ADR-030 §1 — the operator never watches the app namespace or all namespaces; the chart always appends the release namespace, so the effective `STRIMZI_NAMESPACE` is `agentflow-kafka,strimzi-system`), the image pin `quay.io/strimzi/operator:1.3.1` (`defaultImageRegistry/Repository/Tag` — the chart's pin surface is tag-only, it has no digest field), the bounded resource envelope (200m/384Mi requests, 1000m/384Mi limits — pinned explicitly so a future chart-default change cannot silently alter it), `leaderElection.enable: true` (supported by 1.3.1), the RBAC switches `rbac.create: true` + `serviceAccountCreate: true` + `createGlobalResources: true` + **`createAggregateRoles: false`** (the `strimzi-admin`/`strimzi-view` aggregation roles are NOT rendered — least privilege, ADR-030 §3), and `podDisruptionBudget.enabled: false` + `operatorNetworkPolicy.enabled: false` + `dashboards.enabled: false` (chart defaults pinned — the Kafka network surface is owned by S15-45, the dashboards by S15-47). No credential material of any kind.
+
+**infra/kafka/operator/README.md** (new) — the install/verify contract: the pinned chart/image/CRD table (chart `strimzi/strimzi-kafka-operator` 1.3.1, appVersion 1.3.1, released 2026-11-04; 10 v1-only CRDs — 1.3.1 ships **no** `v1beta*` versions), the image-digest note (measured 2026-12-06: the current tag resolution differs from the ADR-030 §2 release-notes record — the tags were re-pushed after the release; the operator install pins chart + tag, and the S15-38 broker-image digest pin must decide its source of truth), the exact `helm upgrade --install` command (`--version 1.3.1`, the dedicated `strimzi-system` namespace, the `agentflow-kafka` namespace prerequisite), the live verify commands, the render-shape contract, the CRD-first sequencing contract (operator → node pools → Kafka CR → topics → users → app), the CRD lifecycle (Helm `crds/` is install-only — never upgraded, never deleted on uninstall; the upgrade path applies the new CRDs manually), the GitOps stage table (stage 1 operator here; stages 2–3 land with S15-37/38/41/42/46/52), the upgrade path (the operator upgrade is independent of the Kafka brokers) and compatibility (Kubernetes ≥ 1.32, kind v1.37.0 verified, KRaft-only — no ZooKeeper, Kafka 4.2.0–4.3.2 broker images).
+
+**infra/kafka/operator/argocd-project.yaml + argocd-application.yaml** (new) — the stage-1 GitOps pair following the S15-14 conventions: a dedicated AppProject `agentflow-kafka-operator` (destinations `strimzi-system` + `agentflow-kafka` only — the app namespace is never a destination; exactly the kinds the chart renders; no `cluster-admin`) and the Application `agentflow-kafka-operator` (multi-source: the chart `strimzi-kafka-operator` 1.3.1 from `strimzi.io/charts` + the values `infra/kafka/operator/values.yaml` from the repo at a pinned full SHA, `prune: false` explicit — a sync must never delete the CRDs, `allowEmpty: false`, sync option `CreateNamespace=true`). Argo CD is not live in the local kind cluster (the manifests are statically gated per `infra/argocd/README.md`); the live sync wiring for the Kafka stages is S15-52.
+
+**scripts/check-strimzi-operator.sh** (new) — the acceptance gate (bash + python3 + helm, read-only over the repo except its own temp dir, exit 0 pass / 1 fail / 2 usage), five gates:
+1. **Install** — `helm repo update strimzi` + `helm pull` of the pinned chart (1.3.1) into a temp dir.
+2. **Pin consistency** — the pulled chart reports the pinned version (1.3.1) and appVersion (1.3.1).
+3. **Lint + render** — `helm lint` with the version-controlled values, then the render shape: exactly one Deployment (pinned image `quay.io/strimzi/operator:1.3.1`, 1 replica, pinned requests/limits, non-root, drop-ALL, read-only rootfs, no privilege escalation, `automountServiceAccountToken: false`, `STRIMZI_NAMESPACE` = `agentflow-kafka,strimzi-system` — never `*`, leader election enabled), one ServiceAccount, one ConfigMap (log4j2 only), 7 ClusterRoles + 3 ClusterRoleBindings + 7 RoleBindings (no admin aggregation, no `cluster-admin` reference), 10 v1-only CRDs (9 `kafka.strimzi.io` + 1 `core.strimzi.io`, incl. `kafkas` / `kafkanodepools` / `kafkatopics` / `kafkausers`); no forbidden material (no Service / Ingress / LoadBalancer / NodePort / hostNetwork / StatefulSet / PVC / Secret / Job / DaemonSet / PDB / NetworkPolicy, no credential material).
+4. **GitOps manifests** — the Application/AppProject parse, the chart pinned 1.3.1, the values source pinned to an existing repo SHA (`git cat-file -t`), `prune: false` explicit, `allowEmpty: false`, the project scoped to `strimzi-system` + `agentflow-kafka` only.
+5. **Self-tests** — planted tampering must FAIL: a `LoadBalancer` Service (external exposure), a `Secret` + private-key material, a `cluster-admin` ClusterRoleBinding, `prune: true` in the Application, the app namespace as a project destination. A gate that cannot fail is not a gate.
+
+**.github/workflows/security.yml** — new `strimzi-operator-gate` job (S15-36, pinned Helm, full checkout history for the SHA check, no untrusted input), header comment updated.
+
+**infra/AGENTS.md** — the `kafka/` bullet now covers the operator surface (watch scope, RBAC, CRDs, GitOps pair) + a new **Kafka (Strimzi, S15-36)** rule mirroring the PostgreSQL rule.
+
+**scripts/README.md** — new `check-strimzi-operator.sh` section.
+
+**Docs** — this entry, `CHANGELOG.md`, `docs/runbooks/deployment.md` (the stale "S15-36+ pending" Kafka note — the operator has landed).
+
+### Why
+
+ADR-030 (S02-23) decided the Kubernetes messaging target: the Strimzi operator in its own namespace, the Kafka cluster in a separate `agentflow-kafka` namespace, KRaft-only. This task installs the first stage of that contract. Until S15-36, the operator existed only as an ADR decision — nothing was pinned, rendered, gated or verified. This task makes the ADR executable: the pin is in Git, the shape is gate-checked, the live install is verified, and the CRD-first sequencing contract for the Kafka stages (S15-37+) is documented.
+
+### Verification (all run live in this session, kind v1.37.0)
+
+**Gate** — `bash scripts/check-strimzi-operator.sh` — **PASSED** (Gate 1 install → Gate 2 pin consistency 1.3.1/1.3.1 → Gate 3 lint + render → Gate 4 GitOps manifests → Gate 5 self-tests reject all five plantings).
+
+**Live install** (clean cluster created by `bash scripts/kind-cluster.sh up`, kind v1.37.0, operator installed via the exact pinned command, `strimzi-system` namespace):
+
+- **Operator Deployment Ready** — `kubectl -n strimzi-system wait --for=condition=Available` → condition met; pod 1/1 Running, restarts 0, image `quay.io/strimzi/operator:1.3.1`; the leader-election Lease `strimzi-cluster-operator` is held by the pod (leader election live — `leaseDuration=PT15S` in the operator config log).
+- **CRDs Ready before any Kafka CR** — all 10 CRDs on the API server (`kubectl api-resources`: 9 `kafka.strimzi.io` + 1 `core.strimzi.io`); `kafkas` / `kafkanodepools` / `kafkatopics` / `kafkausers` all `Established=True`. No Kafka CR exists yet (S15-37/38) — the CRD-first sequencing contract holds by construction.
+- **Least privilege, live** — the operator's ClusterRoleBindings reference only `strimzi-cluster-operator-global` / `strimzi-kafka-broker` / `strimzi-kafka-client`; the only `cluster-admin` bindings on the cluster are the two Kubernetes defaults (`cluster-admin`, `kubeadm:cluster-admins`) — neither references strimzi; 7 ClusterRoles live; 4 RoleBindings in `strimzi-system` + 3 in `agentflow-kafka` (watch scope); the app namespace `agentflow-local` carries no strimzi RBAC and no cluster binding references it.
+- **Pod security, live** — container `runAsNonRoot: true`, `allowPrivilegeEscalation: false`, `readOnlyRootFilesystem: true`, drop ALL capabilities, `automountServiceAccountToken: false`; `STRIMZI_NAMESPACE=agentflow-kafka,strimzi-system` (never `*`), `STRIMZI_LEADER_ELECTION_ENABLED=true`.
+- **No external exposure** — `kubectl get ingress --all-namespaces` → none; `kubectl -n strimzi-system get svc` → no resources (the operator is internal-only by construction — no Service at all).
+- **Re-apply is idempotent** — the exact same install command re-run: revision 2 `Upgrade complete`, the same pod (no new ReplicaSet), 10 CRDs, 2 namespaces — no duplicates, no drift.
+- **Cluster cleaned** — `bash scripts/kind-cluster.sh down` after the drill; the host returns to its pre-task state (no kind clusters).
+
+### Honest limits (not done, deliberately)
+
+- **The Kafka cluster is not installed.** The `KafkaNodePool`/`Kafka` CRs (S15-37/S15-38), topics/users (S15-41/42), storage (S15-39), durability (S15-40), NetworkPolicy (S15-45) and monitoring (S15-46/47) are separate tasks; this task installs and verifies the operator only. The operator is Ready and the CRDs are Established — the precondition for the Kafka stages.
+- **Argo CD is not live.** The stage-1 Application/AppProject are statically gated design artifacts (same convention as `infra/argocd/` — no Argo CD instance locally); the live sync ordering/waves/prune protection for the Kafka stages land with S15-52. Until then the operator install is the explicit pinned `helm upgrade --install` command (drilled live, idempotent).
+- **k3d is not verified.** The install was proven on kind v1.37.0 (the plan-named local target); k3d is the documented alternative (same chart, same pins) and is not separately verified.
+- **The operator image is pinned by tag, not digest.** The chart's pin surface is tag-only (`defaultImageTag`); the ADR-030 §2 release-notes digests do not match the current tag resolution (measured 2026-12-06 — the tags were re-pushed after the release). The README records the discrepancy and its consequence for the S15-38 broker-image pin decision.
+- **No ADR change.** ADR-030 already covers the target state and is unchanged; this task pins, gates and verifies it.

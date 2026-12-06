@@ -637,6 +637,41 @@ It is the local S15-33 acceptance check, wired as the `cnpg-network-policy-gate`
 `.github/workflows/security.yml` — it never applies anything to the cluster (the manifest
 is applied via `kubectl apply -f`, not by the gate).
 
+## `check-strimzi-operator.sh` (S15-36)
+
+The Strimzi Kafka operator gate — the acceptance check for S15-36 (the operator
+installed in Kubernetes). It is read-only over the repository except for its own
+temp directory (deleted on exit).
+
+```bash
+bash scripts/check-strimzi-operator.sh
+```
+
+The gate verifies: `helm lint` + `helm template` of the pinned chart
+(`strimzi/strimzi-kafka-operator` 1.3.1, appVersion 1.3.1) with the
+version-controlled values; pin consistency (the pulled chart reports the pinned
+version and appVersion); the render shape (exactly one Deployment — pinned image
+`quay.io/strimzi/operator:1.3.1`, 1 replica, bounded resources 200m/384Mi
+requests + 1000m/384Mi limits, non-root, read-only rootfs, drop-ALL,
+`automountServiceAccountToken: false`, `STRIMZI_NAMESPACE` =
+`agentflow-kafka,strimzi-system` (watch scope + release namespace — never `*`),
+leader election enabled — one ServiceAccount, one ConfigMap (log4j2 only, no
+secrets), 7 ClusterRoles + 3 ClusterRoleBindings + 7 RoleBindings with no admin
+aggregation and no `cluster-admin` reference, 10 v1-only CRDs incl.
+`kafkas.kafka.strimzi.io` / `kafkanodepools` / `kafkatopics` / `kafkausers`);
+no forbidden material (no Service / Ingress / LoadBalancer / NodePort /
+hostNetwork / StatefulSet / PVC / Secret / Job / DaemonSet / PDB / NetworkPolicy
+in the render, no credential material); the GitOps manifest checks (chart pinned
+1.3.1, values pinned to an existing repo SHA, `prune: false` explicit,
+`allowEmpty: false`, the project scoped to `strimzi-system` + `agentflow-kafka`
+only — the app namespace is never a destination); and five self-tests proving the
+gate fails on a planted `LoadBalancer` Service (external exposure), planted
+credential material (a `Secret` + private key), a planted `cluster-admin`
+ClusterRoleBinding, a planted `prune: true` and a planted app-namespace project
+destination. It is the local S15-36 acceptance check; see
+`infra/kafka/operator/README.md` for the install/verify contract. The same gate
+runs in the CI `strimzi-operator-gate` job (`.github/workflows/security.yml`).
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

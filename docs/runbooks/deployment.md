@@ -244,10 +244,11 @@ the app in an incompatible state with an already-migrated schema.
   (operations and upgrades), [`postgresql-upgrade.md`](postgresql-upgrade.md) and
   [`postgresql-backup-restore.md`](postgresql-backup-restore.md): the data plane this
   chart never owns — escalate there, never delete data to "fix" a release.
-- Kafka — [`kafka-lag.md`](kafka-lag.md) (consumer lag today). The Strimzi/Kafka
+- Kafka — [`kafka-lag.md`](kafka-lag.md) (consumer lag today). The Strimzi operator
+  landed with S15-36 — its install/verify contract lives in
+  [`infra/kafka/operator/README.md`](../../infra/kafka/operator/README.md); the
   upgrade order, CR reconciliation, broker rolling restart and topic/user-change
   procedures are owned by the Kafka documentation tasks (`kafka-upgrade.md` /
   `kafka-operations.md` / `kafka-recovery.md` — S15-51 / S15-53) and are deliberately
-  not described here before the Strimzi deployment lands (S15-36+ pending) — an
-  operator procedure for an operator that does not exist yet is speculation, not a
-  runbook.
+  not described here until the Kafka cluster lands (S15-37/S15-38) — an operator
+  procedure for a cluster that does not exist yet is speculation, not a runbook.
