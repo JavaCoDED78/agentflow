@@ -240,3 +240,14 @@ the app in an incompatible state with an already-migrated schema.
   the sync evidence remains un-landed — do not describe a live Argo CD rollout as
   done.
 - `docs/runbooks/README.md` — the runbook index.
+- Database runbooks — [`postgresql-operations.md`](postgresql-operations.md)
+  (operations and upgrades), [`postgresql-upgrade.md`](postgresql-upgrade.md) and
+  [`postgresql-backup-restore.md`](postgresql-backup-restore.md): the data plane this
+  chart never owns — escalate there, never delete data to "fix" a release.
+- Kafka — [`kafka-lag.md`](kafka-lag.md) (consumer lag today). The Strimzi/Kafka
+  upgrade order, CR reconciliation, broker rolling restart and topic/user-change
+  procedures are owned by the Kafka documentation tasks (`kafka-upgrade.md` /
+  `kafka-operations.md` / `kafka-recovery.md` — S15-51 / S15-53) and are deliberately
+  not described here before the Strimzi deployment lands (S15-36+ pending) — an
+  operator procedure for an operator that does not exist yet is speculation, not a
+  runbook.

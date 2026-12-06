@@ -874,6 +874,14 @@ S15-18 (P1): "написать deployment/upgrade runbook — описать ima
 
 - `docs/runbooks/deployment.md` (new), `docs/runbooks/README.md` (index + footer), `docs/README.md` (tree + table rows), `README.md` §4 (runbook pointer), `infra/helm/README.md` (the stale "actual install/sync evidence lands with S15-18" line — corrected: the runbook landed, Argo CD sync remains un-landed), `infra/argocd/README.md` (the same stale citation — corrected; the runbook path named), `CHANGELOG.md` (this entry), this devlog section.
 
+#### follow-up — direct links to the database/Kafka runbooks (re-verification pass)
+
+A re-verification pass against the plan's action list found one literal gap in the archived runbook: it linked the runbook index but not the database/Kafka runbooks themselves (the plan's «добавить ссылки на database и Kafka runbooks» clause).
+
+- **References section** — now links [`postgresql-operations.md`](../runbooks/postgresql-operations.md), [`postgresql-upgrade.md`](../runbooks/postgresql-upgrade.md), [`postgresql-backup-restore.md`](../runbooks/postgresql-backup-restore.md) and [`kafka-lag.md`](../runbooks/kafka-lag.md) directly, so the never-do escalation path ("data looks corrupt → escalate, never delete") resolves to a real runbook instead of the index alone.
+- **Strimzi/Kafka clauses** — the plan's upgrade-order / CR-reconciliation / broker-rolling-restart / topic-user-change clauses are recorded in the runbook as owned by S15-51 / S15-53 (`kafka-upgrade.md` / `kafka-operations.md` / `kafka-recovery.md`): the plan's own task split places them after the Strimzi deployment (S15-36+ pending), so they are stated as pending ownership rather than silently dropped or speculated about.
+- **Scope** — docs-only: no chart, script, test or CI change; the runbook's live-verification evidence (revisions 11→12→13 above) is unchanged and untouched.
+
 ---
 
 ## S15-17 — Kubernetes release smoke job (P0)
