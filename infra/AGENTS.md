@@ -5,6 +5,7 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
 ## Contents
 
 - `compose/` — local environment (Compose profiles: `core`, `messaging`, `identity`, `ai-local`, `observability`, `full`).
+- `kafka/` — Kafka broker monitoring configuration (S13-24): `monitoring/` holds the broker-side JMX rule set (`jmx-exporter-kafka.yaml`, closed bounded-label set) and the README describing both local exporters (client-side `kafka-exporter` for consumer-group lag, broker-side `kafka-jmx-exporter` for controller/KRaft/replication). The exporter services themselves live in `compose/docker-compose.yml` (`messaging`/`full` profiles).
 - `docker/` — the application Dockerfile and auxiliary images.
 - `helm/` — chart and values (`local`, `staging`/`demo`).
 - `kind/` — local kind cluster manifests (`kind-config.yaml`: single control-plane node, digest-pinned node image). The cluster is created and deleted by `scripts/kind-cluster.sh` (`up` / `down`, S15-04) — never by hand.
