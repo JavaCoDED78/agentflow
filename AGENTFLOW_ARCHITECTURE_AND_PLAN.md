@@ -1,9 +1,9 @@
 # AgentFlow — архитектура и план разработки
 
-**Версия документа:** 1.4  
+**Версия документа:** 1.5  
 **Актуальность стека:** 15 октября 2026 года  
 **Горизонт:** 16 недель (2–4 месяца)  
-**Формат:** pet-проект backend/system design, один основной разработчик с AI-ассистентом; backlog из 337 атомарных задач с acceptance criteria  
+**Формат:** pet-проект backend/system design, один основной разработчик с AI-ассистентом; backlog из 357 атомарных задач с acceptance criteria  
 
 ## 1. Цель проекта
 
@@ -587,7 +587,18 @@ agentflow/
       bootstrap/
       backup/
       monitoring/
+    kafka/
+      operator/
+      cluster/
+        node-pools/
+        storage/
+      topics/
+      users/
+      monitoring/
+      security/
     argocd/
+      kafka-operator-app.yaml
+      kafka-cluster-app.yaml
     observability/
       otel-collector/
       prometheus/
@@ -639,6 +650,8 @@ agentflow/
 - Alembic-like migration ordering не требуется; миграции выполняются контролируемым Job/init phase, исключить одновременный старт migration с нескольких replica.
 - Argo CD применяет состояние из Git; rollback/forward-fix process документирован.
 - CloudNativePG Operator/CRD устанавливается раньше PostgreSQL `Cluster` CR; PostgreSQL Cluster и его PVC принадлежат отдельному infrastructure release/namespace, а не app chart. Для GitOps задать sync ordering/waves и не удалять stateful resources при обычном rollback приложения.
+- Strimzi Operator/CRD устанавливается раньше Kafka `KafkaNodePool`/`Kafka` CR; Kafka cluster, PVC, KafkaUser и KafkaTopic принадлежат отдельному infrastructure release и не должны удаляться при rollback AgentFlow application chart.
+- Порядок Kafka GitOps: Strimzi Operator/CRD Ready → KafkaNodePool/Kafka CR Ready → KafkaUser/KafkaTopic provisioned → monitoring → API/Worker producer/consumer rollout.
 - База должна пройти Ready и bootstrap до Flyway Job; Flyway Job должен завершиться успешно до rollout API/Worker, требующих новой схемы.
 - Backup plugin, WAL archive destination и Secret references version-controlled без самих credentials; restore drill выполняется в отдельный Cluster.
 - Для PostgreSQL использовать internal read-write/read-only Services; не публиковать DB через Ingress/NodePort.
@@ -669,7 +682,7 @@ agentflow/
 | Спринт | Документация, которую создаём или обновляем | Проверка готовности |
 |---|---|---|
 | 1 | README skeleton и quickstart, `docs/README.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, шаблоны PR/issue | Новый разработчик запускает проект по README с чистого checkout |
-| 2 | Domain glossary, context/module map, архитектурные диаграммы, ADR index и шаблон, ADR-021 (Redis), ADR-024 (Object Storage), ADR-028 (PostgreSQL Kubernetes), `docs/architecture/object-storage.md`, `docs/architecture/postgresql-kubernetes.md` | Module/storage/database boundaries и ADR согласованы с архитектурой и backlog |
+| 2 | Domain glossary, context/module map, архитектурные диаграммы, ADR index и шаблон, ADR-021 (Redis), ADR-024 (Object Storage), ADR-028 (PostgreSQL Kubernetes), ADR-030 (Kafka Kubernetes), `docs/architecture/object-storage.md`, `docs/architecture/postgresql-kubernetes.md`, `docs/architecture/kafka-kubernetes.md` | Module/storage/database boundaries и ADR согласованы с архитектурой и backlog |
 | 3 | Database/migration guide, database configuration reference, schema conventions, persistence/repository guide, API conventions, OpenAPI и примеры ошибок | Пустая БД мигрируется с нуля; repositories/transactions проверяются на PostgreSQL Testcontainers |
 | 4 | Authentication/authorization guide, tenant claims, local login runbook, политика rate limit API, tenant membership и тестовые identities realm | Инструкция проверяется OIDC и cross-tenant тестами |
 | 5 | Workflow DSL reference, schema examples, state-machine diagram | Все примеры графов проходят validator |
@@ -680,9 +693,9 @@ agentflow/
 | 10 | RAG pipeline, ingestion lifecycle, retrieval filters, citations и eval corpus, Garage document storage lifecycle, delete/reconciliation runbook | Описанный сценарий upload → index → retrieve → delete повторяется локально; orphan cleanup и outage recovery проверяются тестами |
 | 11 | Agent security/threat model, MCP setup, human approval lifecycle | Документированы threat boundaries, allowlist и проверка approval |
 | 12 | Usage/cost model, quotas, audit events, DLQ/redrive runbooks, `docs/architecture/redis-usage.md` и `docs/runbooks/redis-outage.md` | Операции бюджета и DLQ имеют проверяемые инструкции и ограничения доступа |
-| 13 | Observability handbook, metric catalogue, dashboards/alerts-as-code и runbooks, метрики Redis/rate limiter и PostgreSQL/CloudNativePG | PostgreSQL server и application pool метрики собираются; dashboard/alerts восстанавливаются из Git |
+| 13 | Observability handbook, metric catalogue, dashboards/alerts-as-code и runbooks, метрики Redis/rate limiter, PostgreSQL/CloudNativePG и Kafka broker/consumer lag | PostgreSQL server/application pool и Kafka broker/consumer lag метрики собираются; dashboards/alerts восстанавливаются из Git |
 | 14 | Test strategy, failure matrix, benchmark methodology и отчёт измерений | Все утверждения о надёжности/производительности имеют evidence |
-| 15 | Deployment guide, configuration reference, secrets/rollback/upgrade runbooks, параметры Redis/Keycloak/Garage/PostgreSQL, CloudNativePG manifests, PostgreSQL backup/PITR и restore runbooks | Чистый k8s deploy создаёт PostgreSQL Cluster/PVC; migration Job, backup и восстановление проверены |
+| 15 | Deployment guide, configuration reference, secrets/rollback/upgrade runbooks, параметры Redis/Keycloak/Garage/PostgreSQL/Kafka, CloudNativePG manifests, Strimzi/Kafka KRaft/NodePool/Topic/User manifests, PostgreSQL backup/PITR и Kafka recovery/upgrade runbooks | Чистый k8s deploy создаёт PostgreSQL Cluster и Kafka KRaft/PVC; migration Job, topics/users, TLS, broker monitoring и recovery drills проверены |
 | 16 | README/release notes/CHANGELOG finalization, broken-link и docs build checks, release readiness | Quickstart и критические инструкции проверены на clean-room окружении |
 
 **Ритм обновления:** по ходу спринта автор меняет профильный документ и `CHANGELOG.md` вместе с кодом; в конце спринта ответственный за задачу проверяет README, ссылки и примеры, а review подтверждает совпадение документа с реализацией. Финальная документационная работа в Sprint 16 — это верификация и выпуск, а не написание документации с нуля.
@@ -882,7 +895,7 @@ agentflow/
 Приёмка: применимые архитектурные риски рассматриваются в review.
 
 ### S02-15 — опубликовать архитектурный индекс (P0)
-Действия: собрать `docs/architecture/README.md`; связать context diagram, module map, glossary, error taxonomy и ADR; указать текущие архитектурные ограничения и список отложенных решений; сверить названия модулей и внешних систем с build/repository; добавить ссылки на Object Storage contract/ADR-024 и PostgreSQL Kubernetes architecture/ADR-028.
+Действия: собрать `docs/architecture/README.md`; связать context diagram, module map, glossary, error taxonomy и ADR; указать текущие архитектурные ограничения и список отложенных решений; сверить названия модулей и внешних систем с build/repository; добавить ссылки на Object Storage contract/ADR-024, PostgreSQL Kubernetes architecture/ADR-028 и Kafka Kubernetes architecture/ADR-030.
 Результат: единая навигационная страница по архитектуре.
 Приёмка: от README до каждой актуальной архитектурной диаграммы/ADR можно дойти по ссылкам; нет противоречащих описаний владельцев модулей.
 
@@ -921,7 +934,12 @@ agentflow/
 Результат: `docs/adr/ADR-028-postgresql-kubernetes.md` и `docs/architecture/postgresql-kubernetes.md`.
 Приёмка: ADR содержит Context/Alternatives/Decision/Consequences; описан пошаговый порядок Operator → Cluster/PVC → bootstrap roles/database → migration Job → API/Workers; версии и совместимость PostgreSQL 18/pgvector/Operator/backup plugin имеют проверяемый источник; single-instance и HA-test profiles не смешиваются; ADR добавлен в `docs/adr/README.md` и архитектурный индекс.
 
-**Gate Sprint 2:** модули имеют владельцев, границы защищены тестами, первые ADR отражают фактическую архитектуру; Object Storage contract и PostgreSQL Kubernetes decision утверждены, включая module ownership, consistency/security policy и способ управления stateful database.
+### S02-23 — оформить ADR-030 «Kafka в Kubernetes: Strimzi и KRaft» (P0)
+Действия: сравнить Strimzi с самостоятельными StatefulSet/ручным сопровождением и другими актуальными Kafka Operators; выбрать Strimzi как целевой Kubernetes Operator при условии подтверждения совместимости его stable release с выбранными Kubernetes/kind/k3d и Apache Kafka 4.x; закрепить Helm chart/operator version, Kafka image version/digest и поддерживаемые API CRD, не использовать `latest`; описать KRaft без ZooKeeper, роли controller/broker и профили `local` (один combined node для разработки, не HA), `ha-test` (три узла с KRaft quorum и persistent storage) и `prod-like` (отдельный controller pool из трёх узлов и broker pool минимум из трёх узлов, topology spread/anti-affinity); зафиксировать PVC/StorageClass, внутренние listeners/bootstrap service, advertised broker endpoints, TLS, SCRAM-SHA-512 и ACL как базовый security path; определить KafkaTopic/KafkaUser CR lifecycle, replication factor/min ISR/retention, resource sizing, monitoring/exporter, NetworkPolicy, GitOps sync order и запрет автоматического удаления stateful resources; сравнить варианты DR: восстановление инфраструктуры из Git + replay только из гарантированно сохранённого источника событий, либо межкластерная репликация при отдельном требовании; не считать PVC snapshot или replication factor полноценным backup; явно отделить локальный single-node профиль от HA/production topology; не добавлять Kafka Connect, MirrorMaker2 или Schema Registry в MVP без отдельного use case.
+Результат: `docs/adr/ADR-030-kafka-kubernetes.md` и `docs/architecture/kafka-kubernetes.md`.
+Приёмка: ADR содержит Context/Alternatives/Decision/Consequences; указаны проверяемые версии и совместимость Operator/Kafka/Kubernetes; описаны профили и ограничения, listener/security/storage/topic policies, GitOps order, upgrade/recovery strategy; ADR добавлен в `docs/adr/README.md` и архитектурный индекс.
+
+**Gate Sprint 2:** модули имеют владельцев, границы защищены тестами, первые ADR отражают фактическую архитектуру; Object Storage contract, PostgreSQL Kubernetes decision и Kafka Kubernetes decision утверждены, включая module ownership, consistency/security policy, управление stateful database и Kafka event transport.
 
 ---
 
@@ -2118,6 +2136,12 @@ agentflow/
 Проверки: Prometheus успешно scrape metrics endpoint; test alert срабатывает на контролируемом threshold; cardinality/privacy check проходит.
 Приёмка: видны раздельно app connection pool и server metrics; основные database/backup/storage signals отображаются без высококардинальных labels; dashboard/alerts provisioned из Git; метрики не требуют внешнего доступа к PostgreSQL.
 
+### S13-24 — инструментировать Kafka brokers, KRaft и consumer lag (P0)
+Действия: разделить application-level Spring Kafka metrics (producer send latency/errors, consumer poll/processing, rebalance, commit failures) и broker/cluster metrics; включить поддерживаемые выбранной версией Strimzi/Kafka JMX metrics и Kafka Exporter для consumer-group lag; настроить Prometheus scrape через явно объявленные internal Service/Pod endpoints или scrape config, не предполагать наличие Prometheus Operator/ServiceMonitor CRD; собирать broker availability, request/produce/fetch latency, bytes in/out, messages in, under-replicated partitions, offline partitions, ISR shrink/expand, controller/quorum health, disk/PVC utilization, network/request queue и consumer lag; labels ограничить `cluster`, `namespace`, `broker`, `topic` только если cardinality bounded, `consumer_group` только для конечного перечня групп; не использовать tenantId, runId, userId, eventId, message key/payload и динамические исключения как labels; проверить стоимость scrape и retention; описать thresholds после baseline, не копировать случайные универсальные числа.
+Результат: `infra/kafka/monitoring/` с scrape config/exporter configuration и метриками Kafka; обновлённый metric catalogue.
+Проверки: Prometheus успешно scrape broker и exporter endpoints; искусственно созданный consumer lag и остановленный broker видны в метриках; cardinality/privacy test проходит.
+Приёмка: broker health, KRaft health, replication health и consumer lag различимы от outbox backlog и app processing errors; нет внешней публикации metrics endpoints; все настройки восстанавливаются из Git.
+
 **Gate Sprint 13:** end-to-end trace виден; metrics pipeline, dashboards, alerts и datasources versioned; telemetry stack восстанавливается из Git; PostgreSQL server, storage/backup и application pool metrics доступны с проверенными alerts.
 
 ---
@@ -2227,7 +2251,7 @@ agentflow/
 
 ## Sprint 15 — hardening контейнеров, Helm, Kubernetes и GitOps
 
-**Цель:** API и worker roles запускаются как независимые Deployments из одного артефакта; PostgreSQL управляется CloudNativePG; stateful deployment, migrations, backup/restore и сетевые границы воспроизводимы.
+**Цель:** API и worker roles запускаются как независимые Deployments из одного артефакта; PostgreSQL управляется CloudNativePG, Kafka — Strimzi Operator; stateful deployment, migrations, Kafka topics/security/storage, backup/recovery policies и сетевые границы воспроизводимы через GitOps.
 
 ### S15-01 — создать multi-stage OCI build (P0)
 Действия: разделить build/runtime stages; копировать только необходимые artifacts; закрепить base image; не передавать secrets через build args/layers.
@@ -2280,7 +2304,7 @@ agentflow/
 Приёмка: migrations выполняются один раз до приложения; параллельный rollout не запускает конкурентные миграции; failed Job блокирует promotion; credentials не попадают в Git, rendered manifests и logs.
 
 ### S15-11 — открыть наружу только API (P0)
-Действия: публиковать API через ingress; DB/Kafka/Redis/Garage и worker endpoints оставить internal; определить исключение для Keycloak: token endpoint доступен клиентам, получающим токен (отдельный ingress host либо документированный port-forward для demo), admin console остаётся internal; определить TLS handling для local/prod-like profiles.
+Действия: публиковать API через ingress; DB/Kafka/Redis/Garage и worker endpoints оставить internal; для Kafka разрешить только internal TLS listener/bootstrap и per-broker advertised endpoints внутри cluster network, не создавать внешний listener/Ingress/NodePort/LoadBalancer в MVP; определить исключение для Keycloak: token endpoint доступен клиентам, получающим токен (отдельный ingress host либо документированный port-forward для demo), admin console остаётся internal; определить TLS handling для local/prod-like profiles.
 Результат: service/ingress configuration.
 Приёмка: infrastructure services не доступны через внешний ingress; наружу открыты только API и явно разрешённый token endpoint Keycloak (если выбран ingress); admin console недоступна снаружи.
 
@@ -2290,12 +2314,12 @@ agentflow/
 Приёмка: приложение стартует с минимальными K8s permissions.
 
 ### S15-13 — ограничить сетевые маршруты (P1)
-Действия: добавить NetworkPolicy для ingress/API и egress к нужным зависимостям; отдельно ограничить outbound tools; проверить поддержку policy выбранным CNI.
+Действия: добавить NetworkPolicy для ingress/API и egress к нужным зависимостям; отдельно ограничить outbound tools; разрешить Kafka client traffic только от API/outbox publisher, workflow worker и ingestion worker к bootstrap и broker listener ports; разрешить Prometheus scrape только к metrics endpoints; ограничить operator-to-Kafka control traffic согласно Strimzi topology; запретить произвольный namespace/pod access; проверить поддержку policy выбранным CNI.
 Результат: NetworkPolicy manifests.
 Приёмка: разрешённый traffic работает; запрещённый traffic тестируется там, где cluster это поддерживает.
 
 ### S15-14 — настроить Argo CD GitOps (P1)
-Действия: проверить совместимость Argo CD/Helm stable versions; описать Application; вынести environment values; не разрешать опасное удаление stateful resources без явного решения.
+Действия: проверить совместимость Argo CD/Helm stable versions; описать отдельные Applications/Sync Waves для Strimzi Operator/CRD, KafkaNodePool+Kafka Cluster, KafkaUser/KafkaTopic и AgentFlow workloads; дождаться CRD Established и Operator Ready до применения Kafka custom resources; дождаться Kafka Ready и созданных topics/users до rollout producer/consumer deployments; вынести environment values; для Kafka/PG/Garage не разрешать автоматический prune/delete stateful CR/PVC без явного решения и проверенного recovery runbook.
 Результат: Argo CD manifests.
 Приёмка: desired state воспроизводится из Git, версии зафиксированы.
 
@@ -2305,17 +2329,17 @@ agentflow/
 Приёмка: failed deployment не считается успешным и процедура rollback проверена.
 
 ### S15-16 — протестировать scale-out worker replicas (P0)
-Действия: запустить минимум две worker replicas; нагрузить runs; рестартовать одну реплику во время consume/rebalance; проверить fencing, inbox и business result uniqueness.
+Действия: запустить минимум две worker replicas; нагрузить runs; рестартовать одну реплику во время consume/rebalance; проверить consumer group membership, partition reassignment, commit/retry behavior, fencing, inbox и business result uniqueness; сопоставить consumer lag до/во время/после rebalance; убедиться, что Kafka partition key сохраняет требуемый порядок событий одного run.
 Результат: scale-out test report.
 Приёмка: один шаг не сохраняется как два независимых успешных результата.
 
 ### S15-17 — добавить Kubernetes smoke job (P0)
-Действия: проверить API, readiness, DB access, worker startup и простое deterministic workflow; при failure собирать pod logs/events.
+Действия: проверить API, readiness, DB access, Kafka bootstrap/TLS/auth, metadata и publish/consume через тестовый topic, worker startup и простое deterministic workflow; проверить, что приложение подключается через internal bootstrap Service и получает достижимые advertised broker endpoints; при failure собирать pod logs/events и безопасную диагностику Kafka custom resources без вывода credentials.
 Результат: smoke script/CI stage.
 Приёмка: smoke test блокирует продвижение неисправного релиза.
 
 ### S15-18 — написать deployment/upgrade runbook (P1)
-Действия: описать image update, migration ordering, rollback limitations и forward fixes; не предлагать удаление stateful volumes как стандартный fix.
+Действия: описать image update, migration ordering, Strimzi/Kafka upgrade order, Kafka CR reconciliation, broker rolling restart, topic/user changes, rollback limitations и forward fixes; не предлагать удаление Kafka/PostgreSQL/Garage stateful volumes как стандартный fix; добавить ссылки на database и Kafka runbooks.
 Результат: `docs/runbooks/deployment.md`.
 Приёмка: runbook проверен на тестовом rollout.
 
@@ -2414,7 +2438,116 @@ agentflow/
 Проверки: clean install с пустого kind/k3d cluster; Helm lint/template; миграция; smoke query; backup/restore drill; проверка runbook другим разработчиком.
 Приёмка: PostgreSQL устанавливается из Git без ручной настройки; upgrade/rollback ограничения понятны; документация соответствует manifest/Secret/config keys; critical operational actions имеют воспроизводимую процедуру и evidence.
 
-**Gate Sprint 15:** clean Kubernetes deploy проходит; CloudNativePG Operator и PostgreSQL Cluster Ready; PVC сохраняет committed data; Flyway Job выполняется до rollout приложения; DB доступна только через internal Service/TLS; backup/WAL/PITR и restore проверены; PostgreSQL restart и HA-test failover имеют измеренные evidence; Garage работает с persistent storage, внутренним доступом и проверенным backup/restore.
+
+### S15-36 — установить Strimzi Kafka Operator в Kubernetes (P0)
+Действия: выбрать проверенный stable release Strimzi и официальный Helm chart; проверить матрицу совместимости с версией Kubernetes kind/k3d, Kafka 4.x и используемыми CRD API; закрепить chart version, image tags/digests и Helm values, не использовать `latest` или плавающий `main`; создать отдельный namespace `strimzi-system`; установить CRD, Cluster Operator, RBAC и ServiceAccount с минимально необходимыми permissions; определить, какие namespace Operator watch'ит (только `agentflow` для локального профиля, если этого достаточно); задать requests/limits, replicas/leader election только если поддерживается выбранной версией и нужно; описать upgrade path CRD/operator отдельно от Kafka brokers; проверить Helm chart CRD lifecycle и не полагаться на удаление CRD при uninstall.
+Результат: `infra/kafka/operator/` с pinned Helm values, установочной инструкцией и GitOps Application.
+Проверки: `helm lint`, `helm template`, проверка CRD `kafka.kafka.strimzi.io`, `KafkaNodePool`, `KafkaTopic`, `KafkaUser`; установка на чистый kind/k3d; Operator Deployment Ready и без cluster-admin у приложения.
+Приёмка: Operator/CRD Ready до применения Kafka CR; версии воспроизводимы; повторный sync идемпотентен; Operator не доступен через внешний Ingress.
+
+### S15-37 — определить KRaft topology и KafkaNodePool profiles (P0)
+Действия: создать `KafkaNodePool` manifests с явными `roles: [controller, broker]` для компактного local profile; определить `local` topology с одним combined node (явно не HA); подготовить `ha-test` topology с тремя KRaft quorum members и persistent storage, проверив поддерживаемую Strimzi/Kafka комбинацию ролей; отдельно описать `prod-like` topology с dedicated controller pool из трёх controllers и broker pool минимум из трёх brokers, anti-affinity/topology spread по worker nodes и зонам; задать стабильные node IDs/ролевая конфигурация по рекомендациям Operator; не разворачивать ZooKeeper; проверить, что количество controllers обеспечивает majority quorum при отказе одного узла; оценить CPU/RAM и возможность запуска профиля в kind/k3d.
+Результат: `infra/kafka/cluster/node-pools/` и profiles `local`, `ha-test`, `prod-like`.
+Проверки: CR проходит server-side validation; KRaft quorum healthy; topology документирована и проверена на выбранной версии Strimzi.
+Приёмка: single-node профиль явно помечен non-HA; HA profile сохраняет quorum при отказе одного controller; production-like separation не подменяется локальной демонстрацией.
+
+### S15-38 — создать Kafka Cluster CR и internal listeners (P0)
+Действия: создать декларативный `Kafka` custom resource; закрепить Kafka 4.x image version/digest, `metadata.name`, Kafka config и Strimzi API version; настроить только internal listener с TLS для client traffic; определить bootstrap Service DNS и per-broker advertised endpoints, доступные из API/worker pods; исключить Pod IP и host networking из client config; не создавать external listener, Ingress, NodePort или LoadBalancer в MVP; задать listener certificates/trust chain, metadata propagation и broker endpoint reachability; включить entity/topic/user operators в поддерживаемой выбранной версии конфигурации; проверить, что API/worker pods могут открыть соединение к каждому advertised broker endpoint.
+Результат: `infra/kafka/cluster/kafka.yaml` и internal listener/service manifests, если они требуются отдельно.
+Проверки: `kubectl get kafka`, `kubectl describe kafka`, bootstrap DNS lookup и client metadata test из test pod.
+Приёмка: Kafka CR Ready; клиенты подключаются только через internal bootstrap Service; все broker endpoints из metadata доступны; внешних listeners/services нет.
+
+### S15-39 — настроить persistent storage для Kafka brokers (P0)
+Действия: выбрать StorageClass, поддерживаемый локальным Kubernetes tool; для каждого broker node pool использовать persistent-claim PVC с индивидуальным volume, подходящим access mode и storage request; не использовать общий RWX volume как broker log storage; задать storage capacity, retention headroom, requests/limits и filesystem assumptions; запретить автоматическое удаление PVC при удалении/rollback Kafka CR или Helm release; определить expansion procedure, если выбранный CSI/StorageClass поддерживает online resize; проверить scheduling при недоступном volume/node и поведение pod replacement.
+Результат: `infra/kafka/cluster/storage/` или storage section в KafkaNodePool CR с документированным StorageClass.
+Проверки: PVC Bound; broker пишет и читает test records; после pod restart и reschedule данные остаются; rendered manifests не содержат неподдерживаемых storage overrides.
+Приёмка: данные переживают рестарт Pod; PVC lifecycle не зависит от обычного application release; capacity/expansion ограничения задокументированы.
+
+### S15-40 — настроить broker durability, replication и resource limits (P0)
+Действия: разделить параметры `local` и `ha-test/prod-like`; для single broker использовать replication factor/min ISR 1 только в локальном профиле; для кластера из трёх brokers определить replication factor 3 и `min.insync.replicas=2` для критичных event topics; согласовать `offsets.topic.replication.factor`, transaction state log replication/min ISR и default replication factor с числом brokers; для critical producers требовать `acks=all`, idempotent producer и bounded retries; задать `unclean.leader.election.enable=false`, retention defaults, message size limit, request/network/thread limits и JVM heap с учётом pod memory; не обещать durability, если профиль не имеет достаточного числа brokers/replicas; проверить поведение при потере broker и ISR shrink.
+Результат: версионированная Kafka broker configuration в `Kafka` CR и профильных overlays.
+Проверки: effective broker configs; produce/consume с `acks=all`; отказ одного broker в HA profile не приводит к подтверждению записи ниже заданного durability policy.
+Приёмка: параметры RF/min ISR соответствуют фактическому числу brokers; local limitations явны; критичные producer guarantees подтверждены integration test.
+
+### S15-41 — объявить Kafka topics через KafkaTopic CR (P0)
+Действия: для каждого topic из раздела 7 создать декларативный `KafkaTopic` resource; добавить topics для workflow commands/events, document ingestion/indexed, run finished и DLQ согласно реальному Sprint 6 contract; определить topic name, partitions, replication factor, min ISR, retention.ms/bytes, cleanup.policy, max.message.bytes и ownership; использовать одинаковые key conventions из event catalog (`tenantId:runId` или `tenantId:documentId`); не создавать topic автоматически из runtime producer; исключить случайную смену partition count без оценки изменения key ordering; настроить отдельные DLQ topics с ограниченным доступом и retention; проверить внутренние Kafka topics и их replication factor отдельно.
+Результат: `infra/kafka/topics/` с `KafkaTopic` CR и topic catalogue mapping.
+Проверки: Topic Operator создаёт все CR; `kafka-topics --describe` соответствует manifests; тесты producer/consumer проходят; повторное применение не меняет topic policy неожиданно.
+Приёмка: все используемые приложением topics provisioned до rollout приложения; topic config соответствует разделу 7 и contract tests; DLQ не публична и не используется как бесконечный retry queue.
+
+### S15-42 — создать KafkaUser identities и ACL (P0)
+Действия: определить отдельные identities для API/outbox publisher, workflow worker, ingestion worker и smoke/operations; использовать `KafkaUser` CR с SCRAM-SHA-512 и TLS certificates согласно выбранной модели; выдавать минимальные ACL по topic/group: API/outbox publisher — write только в нужные command/event topics; workflow worker — read только своих command topics и write только тех step/result topics, которые он производит; ingestion worker — read ingestion requests и write indexed/failure events согласно event catalog; каждой consumer role разрешить доступ только к собственным consumer groups; smoke identity — только тестовый topic; operations identity — ограниченный admin scope; запретить wildcard `*` ACL для runtime identities; получать generated Secrets только через Secret references; описать rotation без ручного копирования credentials в values.
+Результат: `infra/kafka/users/` с KafkaUser CR и access matrix `docs/architecture/kafka-kubernetes.md`.
+Проверки: positive/negative auth tests из каждого workload; чтение чужого topic/group и создание topic runtime identity запрещены.
+Приёмка: каждый application role имеет отдельную identity и минимальные ACL; Secret material не попадает в Git, rendered output, logs или traces.
+
+### S15-43 — включить TLS и SASL authentication для Kafka clients (P0)
+Действия: закрепить TLS для internal client listener и encryption между Kafka components согласно Strimzi/Kafka support; настроить truststore/CA distribution через Secret references; выбрать SCRAM-SHA-512 как MVP client authentication, если ADR-030 не обоснует другой механизм; проверить certificate validity/rotation и SCRAM credential rotation; включить authorization/ACL и отказ по умолчанию для неизвестных principals; не публиковать plaintext listener; не передавать Kafka credentials через command line args или ConfigMap; документировать, что Keycloak OIDC используется для пользовательской API-аутентификации и не означает автоматически, что Kafka broker использует OAuth.
+Результат: secure Kafka listener и client auth configuration.
+Проверки: TLS hostname/CA validation; invalid certificate/password отвергаются; unauthenticated connection не может produce/consume; secret scan и manifest inspection.
+Приёмка: все app clients используют TLS + authentication; plain listener отсутствует; rotation test выполнен без потери доступа и без credential leakage.
+
+### S15-44 — подключить Spring Kafka clients к Kubernetes Kafka Service (P0)
+Действия: добавить deployment properties для bootstrap servers, security protocol, SASL mechanism, username/password Secret refs и trust material; передавать конфигурацию через Helm values только как non-secret settings и Secret references; разделить producer/consumer client IDs и consumer groups по runtime role; проверить `acks=all`, idempotence, delivery timeout, request timeout, max in-flight compatibility и bounded retries; согласовать consumer max.poll.interval, session/heartbeat settings и graceful shutdown; не задавать `auto.offset.reset=earliest` без решения для конкретной группы; проверить metadata broker addresses; обеспечить producer/consumer startup retry при временной недоступности Kafka, но не маскировать постоянную auth/config ошибку; readiness semantics определить так, чтобы временный broker outage не запускал liveness restart loop.
+Результат: Kubernetes Kafka client configuration для API/outbox publisher, workflow worker и ingestion worker.
+Проверки: publish/consume integration test внутри cluster; restart/reconnect test; неверный Secret даёт диагностируемую ошибку без раскрытия значения.
+Приёмка: все клиенты используют internal bootstrap Service и TLS/SASL; client configuration совпадает с ADR/event contracts; приложение не содержит hardcoded broker address/credentials.
+
+### S15-45 — ограничить Kafka traffic через NetworkPolicy (P0)
+Действия: разрешить ingress к Kafka client listener только от namespace/pods API, workflow worker, ingestion worker и разрешённого smoke/monitoring workload; разрешить controller/broker internal ports только между Kafka pods и operator-компонентами, согласно фактической Strimzi topology; разрешить Prometheus scrape только на metrics endpoints; ограничить egress app pods до bootstrap/broker DNS/ports и необходимых зависимостей; проверить DNS egress и CNI enforcement; не открывать Kafka через Ingress/NodePort/LoadBalancer; создать negative test с произвольным pod.
+Результат: `infra/kafka/security/network-policy.yaml` и схема потоков.
+Проверки: разрешённый client traffic проходит; произвольный pod не подключается; broker quorum/internal communication не блокируется.
+Приёмка: доступ ограничен по namespace/labels/ports; внешняя сеть не достигает Kafka; policy проверена на используемом CNI.
+
+### S15-46 — подключить Kafka broker и consumer lag metrics к Prometheus (P0)
+Действия: реализовать инфраструктурную часть S13-24: включить Strimzi/Kafka metrics configuration, Kafka Exporter для consumer groups и внутренние scrape endpoints; настроить scrape job/service discovery в существующем Prometheus stack без несуществующих ServiceMonitor CRD; закрепить exporter image/version; исключить доступ exporter/metrics наружу; задать scrape interval и metric relabeling; проверить, что Kafka JMX metrics и Kafka Exporter не дублируют друг друга бессмысленно; связать `cluster`, `broker`, `topic`, `consumer_group` labels с cardinality policy.
+Результат: `infra/kafka/monitoring/` и Prometheus scrape configuration.
+Проверки: Prometheus target UP; broker, controller, replication и consumer lag metrics доступны; exporter недоступен извне.
+Приёмка: metrics pipeline восстанавливается из Git; scrape не требует Prometheus Operator CRDs, если они не установлены; labels соответствуют S13-24.
+
+### S15-47 — создать Kafka dashboards и alerts as code (P0)
+Действия: добавить Grafana dashboard для broker availability, KRaft quorum, offline/under-replicated partitions, ISR shrink, produce/fetch latency, throughput, disk/PVC utilization и consumer lag; отдельно показывать outbox pending count/age и consumer processing errors, чтобы отличать backlog до Kafka от backlog после Kafka; создать alerts на недоступность quorum, offline partitions, persistent under-replication, consumer lag above measured threshold, disk pressure, exporter down и certificate expiry; thresholds определить после baseline и указать severity/for duration; связать каждый alert с `docs/runbooks/kafka-operations.md`; не добавлять tenant/user/event IDs в labels.
+Результат: `infra/observability/grafana/dashboards/kafka*.json`, alert rules и Kafka runbook links.
+Проверки: dashboards provisioned с нуля; тестовые условия вызывают соответствующие alerts; privacy/cardinality check проходит.
+Приёмка: Kafka health/lag можно диагностировать без ручного UI config; каждый P0 alert имеет runbook и безопасное действие.
+
+### S15-48 — добавить Kubernetes Kafka provisioning и end-to-end smoke tests (P0)
+Действия: добавить проверку CRD/Operator readiness, Kafka CR Ready, broker count, KRaft quorum, bootstrap service, TLS/SASL auth, ACL, topic existence/partition config и PVC Bound; создать smoke Job с отдельным ограниченным KafkaUser, который публикует и читает correlation test event из выделенного smoke topic; затем выполнить application-level workflow launch через API и подтвердить outbox publish, worker consume и terminal result; smoke Job должен удалять/маркировать тестовые сообщения безопасно и не читать production topics без необходимости; при failure собирать Kafka CR status, pod events и redacted logs.
+Результат: `scripts/k8s/kafka-smoke.sh` или Job manifest и CI gate.
+Проверки: clean kind/k3d deployment выполняет smoke; неверный listener/secret/topic/network policy блокирует gate.
+Приёмка: нельзя promote AgentFlow release, если Kafka CR не Ready, topics/users не созданы или publish/consume path не работает.
+
+### S15-49 — проверить broker restart, node loss и KRaft failover (P0)
+Действия: в `ha-test` profile поочерёдно перезапустить broker pod, потерять один broker node и один controller/combined node в допустимых сценариях; проверить KRaft quorum, leader election, ISR changes, partition availability, producer retries/acks, consumer rebalance и восстановление PVC; измерить recovery time и временную деградацию throughput/lag; проверить, что потеря quorum приводит к контролируемой недоступности, а не к подтверждению небезопасных записей; отдельно проверить single-node local profile и документировать, что он не демонстрирует HA.
+Результат: `docs/testing/kafka-kubernetes-failure-tests.md` с raw evidence и RTO observations.
+Проверки: автоматизированные сценарии или воспроизводимый chaos script; producer/consumer E2E assertions.
+Приёмка: HA profile сохраняет доступность в пределах ожидаемой модели при отказе одного узла; нет потери подтверждённых critical events; recovery и lag drain измерены.
+
+### S15-50 — определить Kafka disaster recovery и replay policy (P1)
+Действия: определить Kafka как transport/event log с retention, а не source of truth workflow state; PostgreSQL остаётся источником состояния, outbox/inbox и idempotency — механизмом восстановления доставки; определить, какие события можно replay из Kafka retention, какие могут быть восстановлены только из сохранённых outbox/archive данных и как долго эти данные хранятся; не считать replication factor, PVC snapshot или обычный broker restart backup; определить критерии для отдельного DR cluster/MirrorMaker2 только при требовании RPO/RTO между кластерами; описать восстановление Operator/CR/Topics/Users из Git и persistent broker data; проверить сценарий потери одного broker PVC и полного пересоздания локального demo cluster; документировать границы replay и порядок redrive без двойных business transitions.
+Результат: `docs/runbooks/kafka-recovery.md` и принятое DR/replay policy в ADR-030.
+Проверки: restore/recreate drill на тестовом окружении; проверка replay/idempotency с inbox; сверка RPO/RTO целей с фактическими измерениями.
+Приёмка: нет ложного утверждения, что Kafka PVC или replication factor заменяет backup; восстановление и допустимый replay имеют проверенный runbook; непокрытые DR требования явно обозначены.
+
+### S15-51 — документировать и проверить Strimzi/Kafka upgrades (P1)
+Действия: определить поддерживаемый upgrade order: CRD/operator, Kafka version, node pools/brokers; закрепить совместимые промежуточные версии и минимальную версию клиента; проверить release notes/deprecations и Kafka metadata version/feature levels; провести rehearsal rolling upgrade на `ha-test`; проверить consumer group stability, ISR, protocol compatibility, producer/consumer smoke и rollback limitations; не откатывать Kafka binary/metadata version без официально поддерживаемого downgrade path; задокументировать maintenance window и pre-upgrade checks.
+Результат: `docs/runbooks/kafka-upgrade.md` и version compatibility matrix.
+Проверки: upgrade rehearsal с evidence; smoke tests после каждого этапа; no unsupported downgrade attempt.
+Приёмка: upgrade можно повторить по инструкции; версии Operator/Kafka/client зафиксированы; rollback limitations явно указаны.
+
+### S15-52 — встроить Kafka resources в Argo CD GitOps lifecycle (P0)
+Действия: разложить Kafka resources по `infra/kafka/operator`, `cluster`, `topics`, `users`, `monitoring`; создать отдельные Argo CD Applications или sync waves: Operator/CRD → KafkaNodePool/Kafka CR → KafkaUser/KafkaTopic → monitoring → AgentFlow apps; использовать health checks/wait conditions, чтобы custom resources не применялись до готовности Operator; защитить Kafka CR, PVC и secrets от автоматического prune; определить ownerReferences/finalizers и порядок удаления для test teardown; не включать Kafka broker resources в application Helm chart; хранить environment overlays отдельно и проверять `helm template`/`kustomize build`/Argo diff в CI.
+Результат: `infra/argocd/kafka-operator-app.yaml`, `kafka-cluster-app.yaml` и связанные overlays.
+Проверки: sync на чистом кластере проходит в правильном порядке; повторный sync идемпотентен; application rollback не удаляет Kafka cluster/PVC.
+Приёмка: Kafka lifecycle независим от AgentFlow application release; clean cluster bootstrap воспроизводится только из Git; stateful deletion требует явного контролируемого действия.
+
+### S15-53 — подготовить Kafka operations guide и clean deployment runbook (P1)
+Действия: создать `docs/architecture/kafka-kubernetes.md`, `docs/runbooks/kafka-operations.md`, `docs/runbooks/kafka-recovery.md` и `docs/runbooks/kafka-upgrade.md`; описать топологию, namespaces, Strimzi resources, listeners, bootstrap DNS, users/ACL, topics/partitions/retention, PVC/StorageClass, resource sizing, metrics/alerts, безопасные команды `kubectl`/`kafka-*`, диагностику consumer lag, rebalance, broker/controller health, secret rotation, upgrade/recovery и local-vs-HA limitations; обновить `docs/deployment/README.md` и `configuration.md`; не включать секреты, generated passwords, private keys и реальные endpoints.
+Результат: Kafka deployment/operations documentation и repository tree `infra/kafka/{operator,cluster,topics,users,monitoring}`.
+Проверки: clean-room deployment по docs; команды runbook проверены на disposable kind/k3d; broken-link/docs lint.
+Приёмка: новый разработчик может установить Strimzi, развернуть Kafka, создать topics/users, подключить приложение, проверить lag и выполнить recovery/upgrade drill по документации без устных подсказок.
+
+**Gate Sprint 15:** clean Kubernetes deploy проходит; CloudNativePG и Strimzi Operators/CRD Ready; PostgreSQL Cluster и Kafka KRaft cluster Ready; PVC сохраняют committed data; Flyway Job выполняется до rollout приложения; Kafka topics/users provisioned до producer/consumer rollout; PostgreSQL и Kafka доступны только через internal TLS listeners/services и least-privilege identities; PostgreSQL backup/WAL/PITR/restore и Kafka replay/recovery policy проверены; PostgreSQL HA-test failover и Kafka KRaft/broker failure tests имеют измеренные evidence; Garage работает с persistent storage, внутренним доступом и проверенным backup/restore.
 
 ---
 
@@ -2539,7 +2672,7 @@ agentflow/
 | G12 — Sprint 12 | budget races, audit, DLQ permissions | quota bypass или открытый DLQ |
 | G13 — Sprint 13 | trace continuity и telemetry restored from Git | ручной UI config или нет end-to-end trace |
 | G14 — Sprint 14 | fault suite, security scan, benchmark report | critical gaps или недоказанные claims |
-| G15 — Sprint 15 | clean K8s deployment, CloudNativePG/PG Cluster/PVC, migration ordering, DB backup/PITR/restore, rollback, scale-out | DB state не сохраняется, migration запускается до DB readiness, не проверен restore или secrets/ingress problems |
+| G15 — Sprint 15 | clean K8s deployment, CloudNativePG/PG Cluster/PVC, Strimzi/Kafka KRaft/NodePools/PVC, topic/user provisioning, TLS/ACL, migration ordering, DB backup/PITR/restore, Kafka replay/recovery, broker/controller failover, rollback, scale-out | DB/Kafka state не сохраняется, migration или app rollout запускается до infrastructure readiness, topics/users/security не готовы, не проверен restore/recovery или secrets/ingress problems |
 | G16 — release | clean-room E2E и evidence | основной сценарий невоспроизводим |
 
 ## 15.2. Правило оценки micro-tasks
@@ -2574,12 +2707,12 @@ agentflow/
 ### P0 — обязательный MVP
 
 - Java/Spring skeleton, Postgres migrations, Keycloak/OIDC (в том числе в Kubernetes, S15-21), tenant isolation.
-- Workflow state machine + outbox + Kafka + worker leasing/recovery.
+- Workflow state machine + outbox + Kafka + worker leasing/recovery; Kubernetes Kafka deployment через Strimzi/KRaft, topics/users, TLS/ACL и smoke/failure checks (S15-36…S15-49, S15-52).
 - Typed tool registry, один model provider, structured planner output.
 - Document ingestion + pgvector/FTS + citations.
 - Usage/cost budget и audit.
 - OTel/Prometheus/Grafana dashboards как code.
-- CI, Testcontainers, security tests, Docker Compose и Kubernetes smoke deploy с CloudNativePG-managed PostgreSQL, PVC, контролируемыми миграциями и проверенным backup/restore.
+- CI, Testcontainers, security tests, Docker Compose и Kubernetes smoke deploy с CloudNativePG-managed PostgreSQL и Strimzi-managed Kafka, PVC, контролируемыми миграциями, topic/user provisioning и проверенными DB/Kafka recovery scenarios.
 
 ### P1 — делать, если P0 стабилен
 
@@ -2664,6 +2797,7 @@ agentflow/
 | Event-driven | transactional outbox, inbox deduplication, versioned events, Kafka lag dashboard |
 | Data engineering | PostgreSQL migrations, repositories/transactions, indexes, pgvector/FTS, object storage, ingestion pipeline |
 | Database operations | CloudNativePG Operator, PostgreSQL Cluster, PVC/StorageClass, internal Services/TLS, migration Job, backup/WAL/PITR, recovery/upgrade runbooks |
+| Kafka Operations | Strimzi Operator, KRaft controller/broker topology, KafkaNodePool, persistent broker storage, internal TLS/SASL listeners, KafkaTopic/KafkaUser/ACL, Prometheus/exporter, GitOps, failover/recovery/upgrade runbooks |
 | AI | structured planning, tool allowlist, RAG citations, evaluation dataset, budget cap |
 | Security | OIDC, tenant isolation, authorization tests, prompt-injection tests, SSRF defense, secret scan |
 | Observability | traces across API/Kafka/worker/model calls; metrics, logs, dashboards, alert rules as code |
@@ -2677,7 +2811,7 @@ agentflow/
 
 ## 21. Официальные источники по версиям и возможностям
 
-Базовый стек документа датирован 15 октября 2026 года. CloudNativePG/backup approach дополнительно сверены с официальной документацией 3 декабря 2026 года; непосредственно перед реализацией повторно проверить stable patch versions и security advisories.
+Базовый стек документа датирован 15 октября 2026 года. CloudNativePG/backup approach дополнительно сверены с официальной документацией 3 декабря 2026 года; Strimzi/Kafka Kubernetes deployment approach сверяется с официальной документацией 6 декабря 2026 года. Непосредственно перед реализацией повторно проверить stable patch versions, Kubernetes compatibility matrix и security advisories.
 
 - Oracle Java SE Support Roadmap (Java 25 обозначена LTS): https://www.oracle.com/java/technologies/java-se-support-roadmap.html
 - CloudNativePG documentation — installation, Cluster resources, lifecycle and operations: https://cloudnative-pg.io/docs/current/
@@ -2691,6 +2825,9 @@ agentflow/
 - Spring AI getting started / compatibility with Spring Boot 4.0.x and 4.1.x: https://docs.spring.io/spring-ai/reference/getting-started.html
 - PostgreSQL 18.6 release notes: https://www.postgresql.org/docs/release/18.6/
 - Apache Kafka release announcements: https://kafka.apache.org/blog/releases/
+- Strimzi Operator documentation — deployment, Helm installation, KRaft, KafkaNodePool, KafkaTopic, KafkaUser, security and monitoring: https://strimzi.io/docs/operators/latest/full/deploying
+- Strimzi Helm chart repository and supported deployment model: https://strimzi.io/charts/
+- Strimzi release artifacts and compatibility details: https://github.com/strimzi/strimzi-kafka-operator/releases
 - Redis 8.10 announcement: https://redis.io/blog/announcing-redis-810-compact-hash-jsonpath-extensions-performance-improvements-and-more/
 - Testcontainers Java releases: https://github.com/testcontainers/testcontainers-java/releases
 - Spring Modulith reference: https://docs.spring.io/spring-modulith/reference/
