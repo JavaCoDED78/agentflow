@@ -18,9 +18,10 @@
 # Node IDs are operator-assigned (visible in the pool's status.nodeIds) and
 # stable across pod restarts — never set them by hand (Strimzi proposal #050).
 # Sizing: requests/limits + JVM heap are the kind-feasibility envelope for a
-# single node (see the README); S15-40 owns the final durability/resource
-# tuning. The storage contract (capacity envelope, PVC lifecycle, expansion
-# procedure) is S15-39 — see ../storage/README.md.
+# single node (see the README); S15-40 reviewed and finalized these values
+# (the JVM heap stays inside the pod memory limit — gate-enforced). The
+# storage contract (capacity envelope, PVC lifecycle, expansion procedure) is
+# S15-39 — see ../storage/README.md.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaNodePool
 metadata:
@@ -61,7 +62,8 @@ spec:
         kraftMetadata: shared
   # Kind-feasibility envelope: 500m/1Gi request, 1500m/2Gi limit, 1g heap —
   # sized so operator + node + kind system fit the local Docker VM (README).
-  # S15-40 owns the final values.
+  # S15-40 finalized: the 1g heap sits inside the 2Gi limit (the gate enforces
+  # heap <= memory limit for every pool).
   resources:
     requests:
       cpu: 500m

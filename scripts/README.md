@@ -790,6 +790,42 @@ Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
 runner's `python3` ships it, and a development host whose `python3` lacks it
 falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
 
+## `check-kafka-durability.sh` (S15-40)
+
+The Kafka broker durability/replication gate — the acceptance check for S15-40
+(the durability split: the `local` non-HA baseline vs the HA replication policy,
+the shared safety/limit keys, and the JVM heap vs the pod memory limit). It is
+read-only over the repository except for its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-kafka-durability.sh
+bash scripts/check-kafka-durability.sh --help
+```
+
+It asserts the durability configuration has landed. Over the `Kafka` CR
+(`infra/kafka/cluster/kafka.yaml`): the `local` baseline pins the five
+replication keys to 1 (RF/min-ISR `1/1/1/1/1` — on a single-node local profile an
+internal topic with RF > 1 cannot form) plus the shared safety/limit keys
+(`unclean.leader.election.enable=false`, a bounded `message.max.bytes`, pinned
+network/io thread counts). Over `infra/kafka/cluster/ha-durability-overlay.yaml`:
+a JSON Merge Patch (RFC 7386) carrying exactly the five replication keys
+(RF 3 / `min.insync.replicas` 2) and nothing else, so the shared keys survive the
+merge untouched. Over the HA profiles: RF/min-ISR consistent with the broker
+counts (min ISR < RF and >= 2, never above the broker count). Over every
+`node-pools/*.yaml` profile: the JVM heap (`-Xmx`) fits inside the pod memory
+limit. Five self-tests prove the gate fails on a planted
+`unclean.leader.election.enable: true`, a planted removal of the
+`message.max.bytes` limit, a planted overlay min-ISR drop to 1, a planted
+`ha-test` pool scaled below the replication factor, and a planted JVM heap
+raised above the pod memory limit. It is the local S15-40 acceptance check; the
+durability design lives in ADR-030 §9 and `docs/architecture/kafka-kubernetes.md`
+§6, the overlay contract in `infra/kafka/cluster/README.md`. The same gate runs
+in the CI `kafka-durability-gate` job (`.github/workflows/security.yml`).
+
+Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
+runner's `python3` ships it, and a development host whose `python3` lacks it
+falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

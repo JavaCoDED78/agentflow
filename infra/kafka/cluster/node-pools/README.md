@@ -97,8 +97,10 @@ Measured against the local Docker VM (12 CPUs, ~15.6 GiB) on this host:
   drill recorded in the Sprint 15 devlog).
 - `prod-like` is a target envelope for a real multi-node cluster; it is not
   kind-verified and is not expected to schedule on a single-node kind cluster.
-- S15-40 owns the final durability/resource tuning (RF/min ISR, JVM heap vs
-  pod memory); these values are the S15-37 base contract.
+- S15-40 reviewed and finalized this tuning: the JVM heap values above are the
+  landed contract (each pool's `-Xmx` fits its pod memory limit, gate-enforced),
+  and the durability split (RF/min ISR) lives in `../ha-durability-overlay.yaml`
+  applied by the HA profiles — the `local` baseline stays RF/min-ISR `1/1/1/1/1`.
 
 ## Verification
 
@@ -109,6 +111,11 @@ Measured against the local Docker VM (12 CPUs, ~15.6 GiB) on this host:
   `kafka-storage-gate`, S15-39) — the storage contract document sections,
   persistent-claim-only volumes with explicit `deleteClaim: false`, the
   reviewed size envelope, no template storage overrides, planted self-tests.
+- **Durability gate**: `scripts/check-kafka-durability.sh` (CI job
+  `kafka-durability-gate`, S15-40) — the local baseline + shared safety keys,
+  the HA overlay shape (exactly five replication keys), RF/min-ISR against the
+  HA broker counts, every pool's JVM heap inside its pod memory limit, planted
+  self-tests.
 - **Server-side validation + live drill** (S15-37, recorded in the devlog):
   every profile passes `kubectl apply --dry-run=server` against the pinned
   Strimzi 1.3.1 CRDs; the `ha-test` profile is deployed live on kind —

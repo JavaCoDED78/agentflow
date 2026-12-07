@@ -159,7 +159,12 @@ with the broker count; `unclean.leader.election.enable=false`; retention per the
 defaults (7 days for workflow/document topics, 30 days for DLQ — `kafka-topics.md`); producers
 use `acks=all` + idempotence + bounded retries (the outbox publisher already does — `S06-09`).
 JVM heap is sized inside the pod memory limit (`S15-40`). A profile never promises durability
-it does not have the brokers/replicas for.
+it does not have the brokers/replicas for. S15-40 landed this configuration as versioned
+manifests — the `local` baseline + shared safety/limit keys in the `Kafka` CR
+(`infra/kafka/cluster/kafka.yaml`), HA RF 3 / `min.insync.replicas` 2 in
+`infra/kafka/cluster/ha-durability-overlay.yaml` (JSON Merge Patch, RFC 7386) — enforced by
+`scripts/check-kafka-durability.sh` (CI `kafka-durability-gate`); the per-topic settings of the
+S15-41 catalogue build on this baseline.
 
 **10. GitOps order and stateful-resource protection.**
 

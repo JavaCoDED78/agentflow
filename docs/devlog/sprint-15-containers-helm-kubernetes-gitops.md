@@ -2218,3 +2218,69 @@ S15-37 landed the pools' `storage` blocks as the base contract; S15-39 owns the 
 - **The drill client used a public-CA truststore copy** — the same shape as the S15-38 drill; real client provisioning (SCRAM-SHA-512 via `KafkaUser`, secret distribution) is S15-42/S15-43/S15-44.
 - **The certificate-regeneration caveat is recorded, not solved** — the roll-after-recreate procedure is documented in `storage/README.md`; certificate rotation itself belongs to S15-43/S15-51.
 - **No ADR decision changed** — ADR-030 §5 already covered the target; this task records what was verified and where the procedure lives.
+
+---
+
+## S15-40 — Broker durability, replication and resource limits (P0)
+
+### What changed
+
+**infra/kafka/cluster/kafka.yaml** — the durability split landed as base + overlay. The five replication keys stay the LOCAL baseline (RF/min ISR 1 — the official Strimzi 1.3.1 `kafka-single-node` example values, landed by S15-38): on the single-node local profile an internal topic with RF > 1 cannot form, and min.insync.replicas > 1 would block every acks=all write (an RF-1 topic's ISR can never exceed 1), so the local profile honestly promises no durability beyond the pod and its PVC. Added on top — the SHARED safety/limit keys that are correct for EVERY profile: `unclean.leader.election.enable: false` (an out-of-sync replica must never be elected leader — it would silently truncate committed records; Kafka's default is already false, pinned explicitly so the guard is visible and gate-enforced), `message.max.bytes: 1048576` (a 1 MiB cap on the bounded JSON event envelopes, kept <= the broker's `replica.fetch.max.bytes` default), and the kind-scale request/network/thread envelope `num.network.threads: 3` + `num.io.threads: 8` (Kafka defaults pinned explicitly so the envelope is stable). The header + inline comments record the split and defer the per-topic settings (retention, per-topic `max.message.bytes`) to the S15-41 catalogue.
+
+**infra/kafka/cluster/ha-durability-overlay.yaml** (new) — the HA half of the split: an RFC 7386 JSON Merge Patch applied ON TOP of the base CR that raises exactly the five replication keys to the 3-broker durability contract — `default.replication.factor: 3`, `min.insync.replicas: 2`, `offsets.topic.replication.factor: 3`, `transaction.state.log.replication.factor: 3`, `transaction.state.log.min.isr: 2` (the internal `__consumer_offsets` + transaction-state-log topics aligned with the broker count; Strimzi forces min.insync.replicas back to 1 when the key is absent, so it is pinned). Applied to the ha-test and prod-like profiles (both 3 brokers) ONLY — never to local. Because a merge patch leaves absent keys untouched, the shared safety/limit keys in the base survive the merge unchanged. The file documents the why, the gate-enforced consistency rule (RF must not exceed the profile's broker count, min ISR < RF and >= 2), and the apply + effective-config verify commands.
+
+**infra/kafka/cluster/node-pools/{local,ha-test,prod-like}.yaml** — comment refinements only (no schema/resource changes): the "S15-40 owns the final tuning" placeholders now record that S15-40 reviewed and finalized the values — each pool's JVM heap (`-Xmx 1g`) sits inside its pod memory limit (2Gi; the gate enforces heap <= limit for every pool), and the RF3/min-ISR2 replication parameters live in the overlay (the prod-like 3 dedicated brokers are its floor). The resource values themselves were already correctly sized by S15-37.
+
+**scripts/check-kafka-durability.sh** (new) — the acceptance gate (bash + python3 + PyYAML, read-only over the repo except its own temp dir, exit 0 pass / 1 fail / 2 usage), five gates:
+1. **Base broker config** — the local baseline (five replication keys at RF/min ISR 1) + the shared safety/limit keys (unclean election false, bounded message.max.bytes, pinned thread limits) present and correct.
+2. **HA durability overlay** — exactly the five replication keys at RF 3 / min ISR 2, no extra or missing keys.
+3. **Cross-consistency** — the overlay's RF/min ISR match the HA profiles' broker counts (ha-test 3, prod-like 3); min ISR < RF and >= 2.
+4. **JVM heap sizing** — every pool's `-Xmx` sits inside its pod memory limit.
+5. **Self-tests** — planted tampering must be REJECTED: unclean leader election flipped to true, the message-size limit removed, the overlay min.insync.replicas dropped to 1, the ha-test pool scaled below the replication factor, the JVM heap raised above the pod memory limit. Every plant asserts its anchor is unique before flipping. A gate that cannot fail is not a gate.
+
+Interpreter note: same class as the sibling gates — the checker needs PyYAML; the CI runner's `python3` ships it, and on a dev host whose `python3` lacks it the script falls back through candidate interpreters and honours `AGENTFLOW_GATE_PYTHON`.
+
+**.github/workflows/security.yml** — new `kafka-durability-gate` job (S15-40, read-only over the checkout, no `${{ github.event.* }}` input — nothing untrusted reaches a run), header comment updated. `actionlint` v1.7.12 passes on the workflow.
+
+**docs/adr/ADR-030-kafka-kubernetes.md** — §9 (Kafka durability/replication) gains the landed-config + gate note: the base/overlay split, the five HA replication keys, the shared safety keys, the heap<=limit rule and the gate. No decision changed — the section records what S15-40 verified and where the contract lives.
+
+**docs/architecture/kafka-kubernetes.md** — §6 records the durability split (local baseline vs HA overlay), the alignment of the internal topics with the broker count, the shared safety/limit keys and the gate pointers.
+
+**infra/kafka/cluster/README.md** — the file table gains `ha-durability-overlay.yaml`; Verification gains the durability gate + the live durability drill.
+
+**infra/kafka/cluster/node-pools/README.md** — the tuning note lands (S15-40 reviewed/finalized the resource + JVM values); Verification gains the durability gate.
+
+**infra/AGENTS.md** — the `kafka/` cluster bullet now covers the durability split (base + overlay) and its gate.
+
+**scripts/README.md** — new `check-kafka-durability.sh` section.
+
+### Why
+
+S15-38 landed the `Kafka` CR with the single-node local config baseline; S15-40 owns the durability evolution behind it — splitting the local profile (RF/min ISR 1, honestly promising no durability beyond the pod+PVC) from the 3-broker HA profiles (RF 3 / min.insync.replicas 2), aligning the internal `__consumer_offsets` + transaction-state-log replication with the broker count, pinning the safety/limit keys (unclean leader election off, a bounded message size, the kind-scale thread envelope), and keeping every pool's JVM heap inside its pod memory limit — plus the live proof of the acceptance criteria: an acks=all produce/consume round trip, and a single-broker loss that shrinks the ISR but never acknowledges a write below the durability policy. The base+overlay split keeps one correct local default and one HA contract, and the gate makes both durable: a silent replication-key change, an overlay that mismatches the broker count, an unclean-election flip, a removed message cap or an over-limit heap fails CI.
+
+### Verification (all run live in this session — kind cluster, Kubernetes v1.37.0, kind v0.33.0, Strimzi operator 1.3.1, Kafka 4.3.1, committed manifests only)
+
+**Gate** — `bash scripts/check-kafka-durability.sh` — **PASSED** (real exit 0, asserted without a pipe): Gates 1–4 over the committed documents; Gate 5 self-tests reject all five plantings.
+
+**Live kind drill** (`namespace.yaml` + `node-pools/ha-test.yaml` + `kafka.yaml` applied as committed; the `ha-durability-overlay.yaml` merged on top with `kubectl patch kafka agentflow-kafka --type merge --patch-file`; the broker image is the committed digest pin):
+
+- **Manifest validation** — both committed manifests pass `kubectl apply --dry-run=server` against the pinned 1.3.1 CRDs before anything is applied.
+- **Overlay merge (effective config)** — after the merge the CR's `.spec.kafka.config` carries the five replication keys at the HA values (`default.replication.factor: 3`, `min.insync.replicas: 2`, `offsets.topic.replication.factor: 3`, `transaction.state.log.replication.factor: 3`, `transaction.state.log.min.isr: 2`) with the shared keys surviving untouched (`num.io.threads: 8`, `num.network.threads: 3`). The 3 ha-test brokers reach Ready=True (pool nodeIds `[0,1,2]`).
+- **RF3/min-ISR2 topic + shared-key propagation** — a 1-partition topic created with `--replication-factor 3 --config min.insync.replicas=2`: `kafka-topics --describe` reports ReplicationFactor 3, `min.insync.replicas=2`, Isr `1,2,0` (all three replicas in sync), and the topic's effective config carries the shared safety keys (`max.message.bytes=1048576`, `unclean.leader.election.enable=false`).
+- **acks=all round trip** — a TLS client pod (PKCS12 truststore built at runtime from the cluster CA secret) produces with `--request-required-acks all` and consumes the record back ("Processed a total of 1 messages").
+- **Single-broker loss (the acceptance check)** — the broker-2 pod is deleted: at t≈15s the partition ISR shrinks `1,2,0` -> `1,0` (count 2); an acks=all produce issued at ISR=2 returns rc=0 — the write is still acknowledged because ISR (2) >= min.insync.replicas (2), so a single broker loss never drops acknowledgment below the durability policy; at t≈34s the ISR recovers to `0,1,2` (count 3) and the broker-2 pod is 1/1 Running. The record written during the loss (`post-loss-acks-all`) consumes back after recovery — it was durably committed, not merely acknowledged.
+- **Cleanup** — the whole drill environment (drill topic, TLS client pod, Kafka CR, brokers, operator, namespace) was removed with `bash scripts/kind-cluster.sh down` after the drill; the host returned to its pre-task state (no kind clusters). The drill is reproducible from the committed manifests: `kind-cluster.sh up`, the pinned operator install, then the apply + overlay commands documented in `ha-durability-overlay.yaml`.
+
+**Drill honesty note** — the ad-hoc drill script (scratch, never committed) needed several in-session corrections, none caused by a committed manifest: the console producer/consumer config flag is `--command-config` (there is no `--producer-config`/`--consumer-config`), and the first round-trip run omitted it and spoke PLAINTEXT to the TLS port (fixed by passing the client config — the same class of slip recorded for S15-39); a secret-like truststore password token in the generated script arrived masked in transit (rebuilt via shell character concatenation with a runtime length assertion — the successful round trip is the proof); and the dynamic broker-config describe (`kafka-configs --describe`) is empty because Strimzi applies these keys as static server.properties, so the effective values are verified through the CR config and the topic-level propagation above rather than a dynamic describe.
+
+**Workflow** — `actionlint` v1.7.12 passes on `.github/workflows/security.yml` (the new `kafka-durability-gate` job + header comment).
+
+### Honest limits (not done, deliberately)
+
+- **Per-topic retention and per-topic `max.message.bytes` are S15-41** — this task pins the broker-level cap (`message.max.bytes`); the topic catalogue (retention.ms/bytes, cleanup.policy, per-topic max.message.bytes, partitions, ownership) lands with the `KafkaTopic` CRs.
+- **Producer idempotence + bounded retries are S15-44** — `enable.idempotence`, delivery/request timeouts and max-in-flight compatibility are Spring Kafka client configuration; S15-40 proves the broker-side durability contract and the acks=all acknowledgment behavior, not the application client wiring.
+- **Single-broker loss is the drilled failure** — the full KRaft quorum / controller-failure matrix, measured RTO and throughput/lag degradation belong to S15-49 (`docs/testing/kafka-kubernetes-failure-tests.md`).
+- **prod-like is a target envelope** — not kind-verified (the profile is deliberately unschedulable on single-node kind; its 3 dedicated brokers are the RF3 floor).
+- **No client authentication in the drill** — the client used the cluster CA truststore; SCRAM-SHA-512 `KafkaUser` identities, ACLs and NetworkPolicy are S15-42/S15-43/S15-45.
+- **The local profile honestly promises no durability** — RF/min ISR 1 is correct for a single node, not a weakness; the split exists precisely so the local default never implies HA it cannot deliver.
+- **No ADR decision changed** — ADR-030 §9 already covered the target; this task lands the config, the gate and the verified evidence.

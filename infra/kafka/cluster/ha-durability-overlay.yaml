@@ -1,0 +1,53 @@
+# AgentFlow Kafka HA durability overlay (S15-40, ADR-030 §9).
+#
+# A JSON Merge Patch (RFC 7386) applied ON TOP of the base Kafka CR
+# (kafka.yaml). It is the HA half of the durability split: the base CR carries
+# the LOCAL baseline (RF/min ISR 1 — the single-node local profile) plus the
+# shared safety/limit keys; this overlay raises the five replication keys to
+# the 3-broker HA values. Used by the ha-test and prod-like profiles (both
+# run 3 brokers); NEVER applied to the local profile.
+#
+# WHY these values — the 3-broker HA durability contract (ADR-030 §9):
+# - default.replication.factor: 3 — new topics default to RF 3 (one replica
+#   per broker), so a single broker loss keeps every partition available.
+# - min.insync.replicas: 2 — an acks=all write is acknowledged only when 2 of
+#   the 3 replicas hold it; losing one broker still satisfies the ISR minimum,
+#   so the durability policy never drops below 2 committed replicas.
+# - offsets.topic.replication.factor: 3, transaction.state.log.replication.factor: 3,
+#   transaction.state.log.min.isr: 2 — the internal topics (__consumer_offsets,
+#   the transaction state log) aligned with the 3-broker count. Strimzi forces
+#   min.insync.replicas back to its default of 1 when the key is absent, so it
+#   is pinned here explicitly.
+#
+# CONSISTENCY (gate-enforced by scripts/check-kafka-durability.sh): the RF (3)
+# must not exceed the profile's broker count (ha-test: 3 dual-role nodes,
+# prod-like: 3 dedicated brokers) and min.insync.replicas (2) must stay < RF.
+# Applying this overlay to a profile with fewer brokers would create
+# under-replicated topics — the gate rejects that combination.
+#
+# WHAT IT DOES NOT TOUCH: the shared safety/limit keys (unclean.leader.election,
+# message.max.bytes, num.network.threads, num.io.threads) live in the base CR
+# and are correct for every profile. A JSON Merge Patch keeps keys absent from
+# this file unchanged, so they survive the merge untouched.
+#
+# APPLY (HA profiles only — ha-test / prod-like):
+#   1. the profile's node pool   (node-pools/ha-test.yaml or prod-like.yaml)
+#   2. the base Kafka CR         infra/kafka/cluster/kafka.yaml
+#   3. this overlay, on top of the base CR:
+#        kubectl patch kafka agentflow-kafka -n agentflow-kafka \
+#          --type merge \
+#          --patch-file infra/kafka/cluster/ha-durability-overlay.yaml
+#   The operator rolls the brokers to reconcile. Verify the effective config on
+#   a broker (node ids come from the pool's status.nodeIds), e.g.:
+#        kubectl exec -n agentflow-kafka agentflow-kafka-0 -- \
+#          /opt/kafka/bin/kafka-configs.sh --bootstrap-server localhost:9092 \
+#          --entity-type brokers --entity-default --describe
+#   See docs/architecture/kafka-kubernetes.md §6 and the S15-40 devlog drill.
+spec:
+  kafka:
+    config:
+      offsets.topic.replication.factor: 3
+      transaction.state.log.replication.factor: 3
+      transaction.state.log.min.isr: 2
+      default.replication.factor: 3
+      min.insync.replicas: 2
