@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-39 — Persistent storage for Kafka brokers (P0)](#s15-39--persistent-storage-for-kafka-brokers-p0)
 - [S15-38 — Kafka Cluster CR and internal listeners (P0)](#s15-38--kafka-cluster-cr-and-internal-listeners-p0)
 - [S15-37 — KRaft topology and KafkaNodePool profiles (P0)](#s15-37--kraft-topology-and-kafkanodepool-profiles-p0)
 - [S15-36 — Strimzi Kafka Operator installed in Kubernetes (P0)](#s15-36--strimzi-kafka-operator-installed-in-kubernetes-p0)
@@ -2144,3 +2145,76 @@ ADR-030 fixed the Kubernetes messaging target; S15-36 installed the operator and
 - **Argo CD stage-2 wiring is S15-52** — the cluster manifests are statically gated design artifacts until then (same convention as the rest of `infra/`).
 - **k3d is not verified.** The drill was proven on kind v1.37.0 (the plan-named local target); k3d is the documented alternative and is not separately verified.
 - **No ADR change.** ADR-030 already covers the target state (listener surface, digest pins); this task pins, gates and verifies it.
+
+---
+
+## S15-39 — Persistent storage for Kafka brokers (P0)
+
+### What changed
+
+**infra/kafka/cluster/storage/README.md** (new) — the broker storage contract, the reviewed S15-39 decision record in five gate-checked sections:
+1. **StorageClass decision** — kind profiles pin `standard` (`rancher.io/local-path`, the class PostgreSQL uses on kind; observed: reclaim `Delete`, `allowVolumeExpansion: false`); an accounting envelope, not a quota — the real ceiling is the Docker VM's disk. `prod-like` pins no class (a real cluster supplies its own; requirements recorded: fast, RWO, expansion-capable). One JBOD volume per pool (`kraftMetadata: shared` — the official Strimzi 1.3.1 single-volume layout). No shared RWX volume is **structurally** possible: the pinned 1.3.1 jbod schema has no `existingClaim` field (verified against the CRD — volume keys are `class`, `deleteClaim`, `id`, `kraftMetadata`, `selector`, `size`, `type`), so every volume gets its own PVC.
+2. **Capacity, headroom and filesystem** — the reviewed size envelope (gate-enforced: a size change must land with the table): local 10Gi, ha-test 10Gi/node, prod-like controller 10Gi / broker 50Gi; 1Gi floor; the retention-headroom rule (S15-41's topic retention budgets must keep the per-broker volume below ~70% at full retention; the disk-pressure alert — S15-47 — must fire before the volume fills); filesystem assumptions (ext4 rw, verified in the drill; no special fs features); I/O notes (sequential logs; local-path has no isolation — demo only; prod-like requires real storage headroom).
+3. **PVC lifecycle (CR deletion / rollback)** — `deleteClaim: false` explicitly pinned on every volume (the 1.3.1 default is already `false`; pinning guards a future default change). The full event table is drill-verified: pod deletion → same PVC/PV re-attached, data intact; `Kafka` CR deletion → PVC survives, AND the StrimziPodSet + pods survive too (in Strimzi 1.x the PodSet is owned by the `KafkaNodePool`, not the CR — verified via `ownerReferences`); `KafkaNodePool` deletion → PodSet + pods GC'd, PVC survives (the PVC carries no `ownerReference`); recreation from the committed manifests → the same volume is reused and the same records consume back. An ordinary app release/rollback can therefore never delete broker claims — only an explicit PVC/namespace deletion can. Plus the drill's certificate caveat: CR delete + recreate regenerates the CA and broker-cert secrets; a never-rolled broker pod keeps the OLD certs in memory (operator reports NotReady — SSL handshake failed — until the pods are rolled and client CA copies refreshed).
+4. **Expansion procedure** — kind: `allowVolumeExpansion: false` (verified) → the API rejects a PVC resize; growing the envelope is a documented contract change. Real cluster: choose a class with `allowVolumeExpansion: true`; the documented 4-step online-resize procedure (sync the pool CR size → patch the PVC → CSI + filesystem grow online → verify with `df` + PVC conditions) is recorded as CSI semantics — honestly marked NOT drill-verified on kind (its class rejects expansion; the rejection itself is verified). Non-expandable class → claim recreation via the runbook, never ad-hoc.
+5. **Scheduling and pod replacement** — RWO (verified): one pod per claim; StrimziPodSet keeps pod identity, so a replacement re-attaches the same claim (verified across a pod deletion and the full CR-delete/recreate cycle). Same-node restart/reschedule verified (records written before the restart consume back unchanged). Node loss on kind local-path: claims are node-local — inherent to local-path, moot on a single-node kind cluster; network-attached RWO storage supports cross-node re-attachment on a real cluster. Volume unavailable → the pod stays Pending (documented Kubernetes behavior, not drilled). No template volumes/mounts over `/var/lib/kafka` (the operator owns the storage wiring; gate-enforced).
+
+**scripts/check-kafka-storage.sh** (new) — the acceptance gate (bash + python3 + PyYAML, read-only over the repo except its own temp dir, exit 0 pass / 1 fail / 2 usage), five gates:
+1. **Storage contract document** — `storage/README.md` exists, carries the five section headings and the actual decisions (`standard`, `rancher.io/local-path`, `allowVolumeExpansion`, `deleteClaim: false`).
+2. **Volume discipline** — every jbod volume across every profile is `persistent-claim` (ephemeral rejected — it loses broker data on pod restart; a shared claim is structurally impossible: no `existingClaim` in the v1 schema), `deleteClaim: false` EXPLICIT on every volume, integer `id`, exactly one `kraftMetadata: shared` volume per pool.
+3. **Size envelope** — every pool's volumes pinned to the reviewed envelope (local 10Gi / ha-test 10Gi / prod-like 10Gi + 50Gi), valid Kubernetes quantities, ≥ the 1Gi floor; a size change must land together with the envelope document.
+4. **No storage overrides** — the pod template never re-declares volumes or mounts over the broker data path `/var/lib/kafka`.
+5. **Self-tests** — planted tampering must be REJECTED: `deleteClaim` flipped to true, a size changed outside the envelope, a volume turned ephemeral, a template mount over the data path, the storage document deleted. Every plant script asserts its anchor is unique before flipping. A gate that cannot fail is not a gate.
+
+Interpreter note: same class as the sibling gates — the checker needs PyYAML; the CI runner's `python3` ships it, and on a dev host whose `python3` lacks it the script falls back through `python3` / `python` / `python3.11` / `python3.12` candidates and honours `AGENTFLOW_GATE_PYTHON` (this host's default `python3` lacks PyYAML — the same recorded environment gap as S15-37/38; the local run used the override).
+
+**.github/workflows/security.yml** — new `kafka-storage-gate` job (S15-39, read-only over the checkout, no `${{ github.event.* }}` input), header comment updated. `actionlint` v1.7.12 passes on the workflow.
+
+**infra/kafka/cluster/node-pools/{local,ha-test,prod-like}.yaml** — comment refinements only (no schema changes): the "S15-39 owns the expansion procedure" placeholders now point at `../storage/README.md`; the kind-class comment records the verified `allowVolumeExpansion: false`.
+
+**infra/kafka/cluster/node-pools/README.md** — the storage section retitled to the landed contract (S15-39) with the verified lifecycle facts (PVC survives CR + NodePool deletion; no ownerReference; no shared RWX possible), the envelope/gate pointers, and the Verification section gains the storage gate + the live storage drill.
+
+**infra/kafka/cluster/README.md** — the file table gains `storage/`; Verification gains the storage gate + drill bullets; the "Not in this directory" S15-39 entry removed (the contract now lives in the directory).
+
+**infra/AGENTS.md** — the `kafka/` bullet now covers the storage contract + its gate.
+
+**docs/architecture/kafka-kubernetes.md** — §7 rewritten around the landed contract (per-JBOD-volume PVCs, the verified lifecycle table facts, the verified `allowVolumeExpansion: false`, the `/var/lib/kafka/data-0` ext4 mount carrying `log.dirs` + `metadata.log.dir`, gate pointers). §10 corrected: the old claim "a pod loss takes the broker and its PVC with it" was wrong about the PVC — the drill proves the PVC survives pod loss and re-attaches; what is lost is the broker and (quorum 1) the cluster until replacement.
+
+**docs/adr/ADR-030-kafka-kubernetes.md** — §5 updated with the landed facts: per-JBOD-volume PVCs, the structurally-impossible shared RWX claim, the drill-verified lifecycle (pod restart / CR deletion / NodePool deletion), the verified `allowVolumeExpansion: false` on kind, the expansion-procedure + envelope pointers to `storage/README.md` and the gate. No decision changed — the section records what S15-39 verified and where the procedure lives.
+
+**scripts/README.md** — new `check-kafka-storage.sh` section.
+
+### Why
+
+S15-37 landed the pools' `storage` blocks as the base contract; S15-39 owns the reviewed decisions behind them — which StorageClass and why, the capacity envelope and retention headroom rule, the filesystem assumptions, the PVC lifecycle guarantee (claims must survive CR deletion/rollback and never depend on an ordinary application release), the expansion procedure per class capability, and the scheduling/pod-replacement behavior — plus the live proof of the acceptance criteria: data survives a pod restart, the PVC lifecycle is independent of the release, and the capacity/expansion limits are documented. The gate makes the contract durable: a silent size change, a `deleteClaim` flip, an ephemeral volume or a template override over the data path fails CI.
+
+### Verification (all run live in this session — kind cluster, Kubernetes v1.37.0, kind v0.33.0, Strimzi operator 1.3.1, Kafka 4.3.1, committed manifests only)
+
+**CRD schema verification** — the pinned 1.3.1 `kafkanodepools` CRD: jbod volume schema keys (`class`, `deleteClaim`, `id`, `kraftMetadata`, `selector`, `size`, `type`), `type` enum `{ephemeral, persistent-claim}`, NO `existingClaim` (a shared claim is structurally impossible), `deleteClaim` default `false`, `kraftMetadata` includes `shared`.
+
+**Gate** — `AGENTFLOW_GATE_PYTHON=<py3.11> bash scripts/check-kafka-storage.sh` — **PASSED** (real exit 0, asserted without a pipe; re-run as the final check after every edit): Gates 1–4 over the committed documents; Gate 5 self-tests reject all five plantings.
+
+**Live kind drill** (`namespace.yaml` + `node-pools/local.yaml` + `kafka.yaml` applied as committed; one combined `dual-role` node; the broker image is the committed digest pin):
+
+- **StorageClass** — `standard` → provisioner `rancher.io/local-path`, reclaim `Delete`, `ALLOWVOLUMEEXPANSION=false` (the expansion-rejection fact below is observed, not assumed).
+- **PVC shape** — `data-0-agentflow-kafka-dual-role-0`: Bound, 10Gi, **RWO**, class `standard`. Inside the broker pod the JBOD volume (id 0) mounts at `/var/lib/kafka/data-0` (ext4, rw); `log.dirs=/var/lib/kafka/data-0/kafka-log0` and `metadata.log.dir` on the same volume.
+- **TLS round trip from a separate namespace** — a client pod in `agentflow-storage-drill` (outside `agentflow-kafka`) with a PKCS12 truststore built from the public CA copy: produce 3 records with `--request-required-acks all` → consume returns the same 3 records in order → `GetOffsetShell` reports end offset 3.
+- **Pod restart persistence** — broker pod deleted → StrimziPodSet recreates it (~15s, image cached) → the SAME PVC/PV re-attaches → the topic's segment files are present on the volume (`s15-39-storage-drill-0/00000000000000000000.log`) → consume returns the same 3 records.
+- **Kafka CR deletion** — CR deleted → PVC survives (Bound, same PV). The StrimziPodSet and the broker pod ALSO survive — verified: the PodSet's `ownerReferences` point at the `KafkaNodePool`, not the Kafka CR; the bootstrap/brokers Services are deleted and recreated.
+- **Cluster recreation** — `kafka.yaml` re-applied → the SAME volume is reused. Drill finding (recorded, not hidden): the CA + broker-cert secrets were regenerated during the delete/recreate window while the never-rolled broker pod kept the OLD certificates in memory — the operator reported `NotReady (UnforceableProblem — SSL handshake failed)` until the pod was rolled and the client CA copy refreshed. After the roll: Ready=True, the same 3 records consume back. Operationally: after a full CR delete + recreate, roll the broker pods and refresh client trust material before declaring health.
+- **NodePool cascade** — `kafkanodepool/dual-role` deleted → PodSet + broker pod garbage-collected; the PVC survives (no `ownerReference`). NodePool re-applied → the cluster returns Ready on the SAME volume; the same 3 records consume back.
+- **Cleanup** — the drill topic deleted, the drill namespace deleted, the Kafka CR + namespace deleted, `bash scripts/kind-cluster.sh down` after the drill; the host returns to its pre-task state (no kind clusters).
+
+**Drill honesty note** — the ad-hoc drill script (scratch, never committed) needed several in-session corrections, none caused by a committed manifest: the client JVM was OOM-killed at a 512Mi pod limit while producing (recreated with a 1Gi limit + bounded heap — a client-tooling fact, not a broker contract); the first produce/consume runs forgot `--command-config` and spoke PLAINTEXT to the TLS port (the broker logged `SSL handshake failed` — fixed by passing the client config); a secret-like password token in the generated drill script arrived masked in transit (rebuilt via shell concatenation with a runtime length assertion — the round trip is the proof); and a trailing pipeline masked a producer failure's exit code (the rc came from `tail`). The certificate-regeneration finding above was discovered by the drill, not assumed.
+
+**Workflow** — `actionlint` v1.7.12 passes on `.github/workflows/security.yml` (the new `kafka-storage-gate` job + header comment).
+
+### Honest limits (not done, deliberately)
+
+- **The expansion procedure's steps 2–4 are documented CSI semantics, not drill-verified** — kind's class rejects expansion (the rejection is verified); a real cluster with `allowVolumeExpansion: true` is the upgrade path.
+- **Volume-unavailable / node-loss scheduling is documented, not drilled** — the single-node kind cluster cannot lose a node, and local-path claims are node-local; the pod-stays-Pending behavior is recorded as Kubernetes semantics.
+- **prod-like sizes are a target envelope** — not kind-verified (the profile is deliberately unschedulable on single-node kind).
+- **No broker data backup** — the recorded ADR-030 limitation stands; Kafka is the transport, PostgreSQL the source of truth.
+- **The drill client used a public-CA truststore copy** — the same shape as the S15-38 drill; real client provisioning (SCRAM-SHA-512 via `KafkaUser`, secret distribution) is S15-42/S15-43/S15-44.
+- **The certificate-regeneration caveat is recorded, not solved** — the roll-after-recreate procedure is documented in `storage/README.md`; certificate rotation itself belongs to S15-43/S15-51.
+- **No ADR decision changed** — ADR-030 §5 already covered the target; this task records what was verified and where the procedure lives.

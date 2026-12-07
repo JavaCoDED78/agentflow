@@ -19,8 +19,8 @@
 # stable across pod restarts — never set them by hand (Strimzi proposal #050).
 # Sizing: requests/limits + JVM heap are the kind-feasibility envelope for a
 # single node (see the README); S15-40 owns the final durability/resource
-# tuning. Storage sizing/expansion refinement is S15-39 — this manifest is
-# the base contract.
+# tuning. The storage contract (capacity envelope, PVC lifecycle, expansion
+# procedure) is S15-39 — see ../storage/README.md.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaNodePool
 metadata:
@@ -43,7 +43,8 @@ spec:
     # kind profiles use the `standard` StorageClass (rancher.io/local-path) —
     # the same one PostgreSQL uses on kind (ADR-030 §5). local-path is an
     # accounting envelope, not a quota, and does not support in-place
-    # expansion (S15-39 owns the expansion procedure).
+    # expansion (allowVolumeExpansion: false — the procedure lives in
+    # ../storage/README.md).
     class: standard
     type: jbod
     volumes:

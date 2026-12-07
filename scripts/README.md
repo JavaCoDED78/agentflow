@@ -751,6 +751,45 @@ Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
 runner's `python3` ships it, and a development host whose `python3` lacks it
 falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
 
+## `check-kafka-storage.sh` (S15-39)
+
+The Kafka broker storage gate — the acceptance check for S15-39 (the broker
+storage contract: StorageClass decision, capacity envelope, PVC lifecycle,
+expansion procedure, scheduling). It is read-only over the repository except
+for its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-kafka-storage.sh
+bash scripts/check-kafka-storage.sh --help
+```
+
+It asserts the storage contract document `infra/kafka/cluster/storage/README.md`
+exists and carries the five contract sections (StorageClass decision,
+capacity/headroom/filesystem, PVC lifecycle, expansion procedure, scheduling
+and pod replacement) plus the actual decisions (`standard`,
+`rancher.io/local-path`, `allowVolumeExpansion`, `deleteClaim: false`); and
+over every committed `node-pools/*.yaml` profile: every jbod volume is
+`persistent-claim` with an integer id and an explicit `deleteClaim: false`
+(the v1 jbod schema has no `existingClaim`, so a shared RWX claim is
+structurally impossible — ephemeral volumes are rejected because they lose
+broker data on pod restart), exactly one volume per pool carries
+`kraftMetadata: shared`, the sizes match the reviewed envelope (local 10Gi,
+ha-test 10Gi, prod-like controller 10Gi / broker 50Gi — a size change must
+land together with the envelope document), every size is a valid Kubernetes
+quantity at or above the 1Gi floor, and the pod template never re-declares
+volumes or mounts over the broker data path `/var/lib/kafka` (the operator
+owns the storage wiring). Five self-tests prove the gate fails on a planted
+`deleteClaim: true`, a planted size change outside the envelope, a planted
+ephemeral volume, a planted template mount over the data path and a deleted
+storage document. It is the local S15-39 acceptance check; the contract
+lives in `infra/kafka/cluster/storage/README.md`, the topology contract in
+`infra/kafka/cluster/node-pools/README.md`. The same gate runs in the CI
+`kafka-storage-gate` job (`.github/workflows/security.yml`).
+
+Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
+runner's `python3` ships it, and a development host whose `python3` lacks it
+falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

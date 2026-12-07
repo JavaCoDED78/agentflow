@@ -50,6 +50,10 @@
 # internal TLS listener with no plaintext and no external exposure, entity
 # operator pins, the local config baseline, pool association labels, no
 # ZooKeeper, no credential material) is gated by the `kafka-cluster-gate` job.
+# S15-39: the Kafka broker storage contract (storage/README.md sections,
+# persistent-claim-only jbod volumes with explicit deleteClaim: false, the
+# reviewed size envelope, no template storage overrides over the broker data
+# path) is gated by the `kafka-storage-gate` job.
 name: security
 
 on:
@@ -401,6 +405,29 @@ jobs:
         # exposure / credential material, and self-tests. The gate is the
         # local S15-38 acceptance check; see scripts/check-kafka-cluster.sh.
         run: bash scripts/check-kafka-cluster.sh
+
+  kafka-storage-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it).
+    name: kafka storage gate (S15-39)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kafka storage gate
+        # The committed storage contract (S15-39, ADR-030 §5):
+        # infra/kafka/cluster/storage/README.md carries the five contract
+        # sections (StorageClass decision, capacity/headroom/filesystem, PVC
+        # lifecycle, expansion procedure, scheduling/pod replacement) and the
+        # actual decisions; every jbod volume across the node-pool profiles is
+        # persistent-claim with an explicit deleteClaim: false and exactly one
+        # kraftMetadata: shared volume per pool; the sizes match the reviewed
+        # envelope (a size change must land together with the document); the
+        # pod template never mounts over the broker data path; and self-tests
+        # prove the gate fails on planted tampering. The gate is the local
+        # S15-39 acceptance check; see scripts/check-kafka-storage.sh.
+        run: bash scripts/check-kafka-storage.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-39 — Persistent storage for Kafka brokers** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-39--persistent-storage-for-kafka-brokers-p0)
 - **S15-38 — Kafka Cluster CR and internal listeners** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-38--kafka-cluster-cr-and-internal-listeners-p0)
 - **S15-37 — KRaft topology and KafkaNodePool profiles** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-37--kraft-topology-and-kafkanodepool-profiles-p0)
 - **S15-36 — Strimzi Kafka Operator installed in Kubernetes** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-36--strimzi-kafka-operator-installed-in-kubernetes-p0)
