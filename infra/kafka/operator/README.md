@@ -6,8 +6,9 @@ namespace** — from the official Helm chart, version-controlled together with t
 values in this directory.
 
 This is the **operator**, not the Kafka cluster: the `KafkaNodePool`/`Kafka` custom
-resources are separate steps in the `agentflow-kafka` namespace (land with S15-37/S15-38 —
-see `infra/kafka/cluster/`) and never precede the operator being Ready. The app chart
+resources are separate steps in the `agentflow-kafka` namespace (the node pools landed
+with S15-37, the `Kafka` CR lands with S15-38 — see `infra/kafka/cluster/`) and never
+precede the operator being Ready. The app chart
 (`infra/helm/agentflow`) never renders Kafka resources.
 
 ## Pinned versions (stable, never `latest`)
@@ -44,8 +45,8 @@ version pin. The pin lives in the command, not in the release name.
 
 **Prerequisite:** the `agentflow-kafka` namespace must exist before the install — the
 chart renders watch-scope RBAC (`RoleBinding`s for the watched namespace) into it
-(ADR-030 watch scope). Its declarative manifest lands with S15-37 (`infra/kafka/cluster/`);
-for the operator install, create it explicitly:
+(ADR-030 watch scope). Its declarative manifest is `infra/kafka/cluster/namespace.yaml`
+(S15-37); for the operator install, create it explicitly:
 
 ```bash
 kubectl create namespace agentflow-kafka
@@ -176,8 +177,8 @@ Design notes (honest scope):
   operator gets its own project (`agentflow-kafka-operator`) scoped to `strimzi-system` +
   `agentflow-kafka` and exactly the kinds the chart renders.
 - The chart renders watch-scope `RoleBinding`s into `agentflow-kafka`, so the
-  stage-1 sync requires that namespace to exist (its declarative manifest lands with
-  S15-37; the explicit install above creates it first).
+  stage-1 sync requires that namespace to exist (its declarative manifest is
+  `infra/kafka/cluster/namespace.yaml`, S15-37; the explicit install above creates it first).
 - The git source pins a full commit SHA; **bootstrap condition:** the pinned SHA is
   `main` at authoring time — the release PR that merges S15-36 bumps it to the merge
   commit so the Application references the values file it ships (same deliberate-release
@@ -233,8 +234,9 @@ never by this operator upgrade.
 
 ## Not in this directory
 
-- **The Kafka cluster itself** — `KafkaNodePool` (S15-37), the `Kafka` CR with internal
-  listeners (S15-38), broker storage (S15-39), durability/replication (S15-40) land in
+- **The Kafka cluster itself** — the `KafkaNodePool` profiles (S15-37 — landed in
+  `infra/kafka/cluster/node-pools/`), the `Kafka` CR with internal listeners (S15-38),
+  broker storage (S15-39), durability/replication (S15-40) live in
   `infra/kafka/cluster/`; topics in `infra/kafka/topics/` (S15-41); users/ACLs in
   `infra/kafka/users/` (S15-42). ADR-030 owns the Kafka design; this directory owns the
   operator.

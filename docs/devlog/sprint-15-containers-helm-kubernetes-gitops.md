@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-37 — KRaft topology and KafkaNodePool profiles (P0)](#s15-37--kraft-topology-and-kafkanodepool-profiles-p0)
 - [S15-36 — Strimzi Kafka Operator installed in Kubernetes (P0)](#s15-36--strimzi-kafka-operator-installed-in-kubernetes-p0)
 - [S15-35 — PostgreSQL operations and upgrade runbooks (P1)](#s15-35--postgresql-operations-and-upgrade-runbooks-p1)
 - [S15-34 — Verify PostgreSQL restart, failover and restore recovery (P0)](#s15-34--verify-postgresql-restart-failover-and-restore-recovery-p0)
@@ -1964,6 +1965,70 @@ ADR-028 decided *where* PostgreSQL runs; S15-27/S15-28 landed the Cluster and th
 - **Reclaim is retain.** Deleting a role resource leaves the role in the database; the operator never drops it. This is the deliberate fail-safe choice — the roles are never torn down by ordinary apply/rollback.
 - **No TLS / NetworkPolicy / TLS verification here.** ADR-029's role/Secret contract is orthogonal to connection security (S15-30/S15-33) — it establishes *who may exist*, not *how they connect*. TLS verification and the readiness/liveness split landed with S15-30 (see the S15-30 section); the NetworkPolicy/TLS gate landed in S15-33 (2026-12-04 — see the S15-33 section).
 - **No ADR change to ADR-028.** ADR-028's topology decision is unchanged; ADR-029 records the bootstrap/roles decision alongside it.
+
+## S15-37 — KRaft topology and KafkaNodePool profiles (P0)
+
+### What changed
+
+**infra/kafka/cluster/namespace.yaml** (new) — the declarative `agentflow-kafka` namespace manifest: the operator's watch-scope prerequisite (the chart renders watch-scope RoleBindings into it — the S15-36 operator README referenced it as "lands with S15-37"). Dedicated namespace, never the app namespace (ADR-030 §1).
+
+**infra/kafka/cluster/node-pools/local.yaml** (new) — the `local-non-ha` profile: one combined node (`roles: [controller, broker]`, `replicas: 1`), explicitly non-HA (single voter, zero failure margin, tolerates 0 failures), no anti-affinity (the single-node kind cluster must be able to schedule it), 10Gi jbod persistent-claim with `deleteClaim: false` pinned, bounded resources (500m/1Gi request, 1500m/2Gi limit) + 1g JVM heap. Mirrors the Compose single-node Kafka demo (S01-12).
+
+**infra/kafka/cluster/node-pools/ha-test.yaml** (new) — the `ha-test` profile: three combined nodes (`replicas: 3`) — a 3-member KRaft quorum (majority 2) that tolerates one controller failure. Same pool name (`dual-role`) and cluster label as `local.yaml` — the two are mutually exclusive (never apply both; the second apply would silently change `replicas` instead of failing). No anti-affinity on purpose: the pod-level quorum demo shares the single kind node (a node-level failure still takes everything down — ADR-030 limitations).
+
+**infra/kafka/cluster/node-pools/prod-like.yaml** (new) — the `prod-like` target profile: dedicated controller pool (3 voters) + dedicated broker pool (3 brokers), hard per-node pod anti-affinity (`kubernetes.io/hostname`) and soft zone topology spread (`topology.kubernetes.io/zone`, `ScheduleAnyway`) on every pool; 10Gi controller / 50Gi broker jbod volumes, `deleteClaim: false` pinned; no StorageClass pinned (a real cluster supplies its own default). Not deployable on the single-node kind cluster — the hard anti-affinity makes the pods unschedulable there, the honest signal that prod-like needs a real cluster; the local profiles never impersonate the separation.
+
+**infra/kafka/cluster/node-pools/README.md** (new) — the profile contract: the association mechanism (Strimzi 1.x — a pool belongs to its cluster through the `strimzi.io/cluster: agentflow-kafka` label; verified against the pinned 1.3.1 CRDs: the `kafkas.kafka.strimzi.io` spec carries no `nodePools` key, and KRaft/node pools are the only mode since Strimzi 1.0 — no `strimzi.io/kraft` annotation), operator-assigned node IDs (`status.nodeIds`, stable across restarts, never hand-set), the version/image pin lives on the `Kafka` CR (S15-38), the profile rules (mutual exclusion, explicit non-HA marking, pod-level demo honesty), the storage contract (jbod `persistent-claim`, `kraftMetadata: shared`, explicit `deleteClaim: false` pin on every volume — the 1.3.1 schema default is already false, pinning it keeps a future default change from silently altering the durability contract; kind profiles pin `class: standard` — the same StorageClass PostgreSQL uses on kind; local-path is an accounting envelope, not a quota, no in-place expansion), and the kind CPU/RAM feasibility assessment (measured against the local Docker VM, 12 CPUs / ~15.6 GiB).
+
+**scripts/check-kafka-node-pools.sh** (new) — the acceptance gate (bash + python3 + PyYAML, read-only over the repo except its own temp dir, exit 0 pass / 1 fail / 2 usage), five gates:
+1. **Namespace** — the `agentflow-kafka` namespace exists as a Git-managed manifest (dedicated namespace, never the app namespace).
+2. **Schema shape** — every document is a `kafka.strimzi.io/v1` `KafkaNodePool` in `agentflow-kafka` carrying the `strimzi.io/cluster: agentflow-kafka` association label and its profile label; roles are a non-empty duplicate-free subset of `{controller, broker}`; storage is jbod with persistent-claim volumes, `deleteClaim` EXPLICITLY false on every volume and exactly one `kraftMetadata: shared` volume; the kind profiles pin `class: standard`; every pool carries bounded resources and a JVM heap.
+3. **Profile contracts** — `local`: exactly one dual-role node, explicitly non-HA (quorum 1, majority 1, tolerates 0 failures), no anti-affinity; `ha-test`: three dual-role nodes (quorum 3, majority 2, tolerates one failure), no hard anti-affinity; `prod-like`: dedicated controller pool (3 voters) + broker pool (≥ 3 brokers), hard per-node anti-affinity and zone topology spread on every pool, selectors matching the pool's own pod label. The controller-voter count is odd in every profile, and every profile covers both roles across its pools (KRaft requirement).
+4. **Forbidden material** — no ZooKeeper anywhere (KRaft-only since Strimzi 1.0), no external exposure (Service/Ingress/LoadBalancer/NodePort/hostNetwork), no credential material, no `v1beta` API versions.
+5. **Self-tests** — planted tampering must be REJECTED: `deleteClaim` flipped to true, the `strimzi.io/cluster` label removed, an invalid role planted, the prod-like anti-affinity downgraded, the local profile scaled to 2 replicas. A gate that cannot fail is not a gate.
+
+Interpreter note: the checker needs PyYAML; the CI runner's `python3` ships it, and on a dev host whose `python3` lacks it the script falls back through `python3` / `python` / `python3.11` / `python3.12` candidates and honours `AGENTFLOW_GATE_PYTHON` (this host's default `python3` lacks PyYAML — a recorded environment gap, same class as the sibling gates').
+
+**.github/workflows/security.yml** — new `kafka-node-pools-gate` job (S15-37, read-only over the checkout, no `${{ github.event.* }}` input — nothing untrusted reaches a run), header comment updated. `actionlint` v1.7.12 passes on the workflow (release-zip checksum verified).
+
+**infra/kafka/operator/README.md + argocd-project.yaml + argocd-application.yaml** — the stale "manifest lands with S15-37" future-tense references swept to landed state (the namespace manifest is `infra/kafka/cluster/namespace.yaml`; the node-pool manifests exist; the GitOps stage-2 wiring remains S15-52).
+
+**infra/AGENTS.md** — the `kafka/` bullet now covers the cluster surface (`cluster/namespace.yaml` + `cluster/node-pools/` profiles + the gate).
+
+**docs/architecture/kafka-kubernetes.md** — §2 topology now points at the landed manifests + gate.
+
+**scripts/README.md** — new `check-kafka-node-pools.sh` section.
+
+### Why
+
+ADR-030 (S02-23) fixed the Kubernetes messaging target (Strimzi operator, dedicated `agentflow-kafka` namespace, KRaft-only); S15-36 installed and verified the operator. This task lands stage 2 of the CRD-first sequencing contract: the `KafkaNodePool` profiles that define who runs, how many, where the data lives and how big — with the topology decisions (combined vs dedicated pools, quorum sizing, anti-affinity, storage pinning) made explicit, gate-checked and live-verified on kind. The `Kafka` CR itself (cluster identity, version/image pin, internal listeners) is S15-38.
+
+### Verification (all run live in this session, kind v1.37.0, Strimzi 1.3.1)
+
+**Gate** — `bash scripts/check-kafka-node-pools.sh` — **PASSED** (Gates 1–4 over the committed manifests; Gate 5 self-tests reject all five plantings — each planting script asserts its anchor is unique before flipping, so a rejected planting proves the checker, not a broken plant; one planting was additionally spot-checked outside the gate: the checker's real rejection reason for `deleteClaim: true` is "pool 'dual-role': volume 0 must pin deleteClaim: false explicitly (ADR-030 §5)").
+
+**Server-side validation** — `kubectl apply --dry-run=server` against the pinned 1.3.1 CRDs on the live kind cluster: all three profile manifests accepted (`local` → 1 pool, `ha-test` → 1 pool, `prod-like` → 2 pools), including the top-level `class: standard` alongside `type: jbod`, the `jvmOptions` heap keys and the `template.pod` labels/affinity/spread.
+
+**Live ha-test drill** (the committed `namespace.yaml` + `ha-test.yaml` applied as committed; a throwaway `Kafka` CR — Kafka 4.3.2 / `metadataVersion: 4.3-IV0` per the official Strimzi 1.3.1 example, internal plaintext listener solely so the in-pod CLI tools can verify the quorum without client trust material, RF 3 / min ISR 2 config, entity operators; the committed CR with the internal TLS listener is S15-38):
+
+- **Quorum healthy** — 3 pods Running/Ready; `status.nodeIds` `[0, 1, 2]` (operator-assigned); `kafka-metadata-quorum.sh describe --status`: ClusterId matches the CR status, LeaderId elected, HighWatermark advancing, 3 CurrentVoters (odd count, majority 2), 0 observers.
+- **Storage live** — three PVCs Bound (10Gi, RWO, `standard` StorageClass); the 1500m/2Gi limits observed on the live pods.
+- **Topic round-trip** — `drill-quorum-check` (3 partitions, RF 3) created; every partition's ISR full; produce with `--request-required-acks all` + consume round-trips.
+- **One-node failure tolerated** — `kubectl delete pod agentflow-kafka-dual-role-1`: the quorum survived (controller leader failed over 1→0, epoch 6→7, HighWatermark kept advancing), topic operations kept working during the outage, ISR shrank to exactly `min.insync.replicas` (2) with leaders reassigned — the ADR-030 §5 majority claim demonstrated live.
+- **Recovery** — the StrimziPodSet recreated the pod; Ready again within ~10 s (image cached); quorum fully resynchronised (`MaxFollowerLag: 0`), all ISR back to 3 members, a second `acks=all` round-trip consumed in order.
+- **Cluster cleaned** — `bash scripts/kind-cluster.sh down` after the drill; the host returns to its pre-task state (no kind clusters).
+
+**Workflow** — `actionlint` v1.7.12 (checksum-verified release zip) passes on `.github/workflows/security.yml`.
+
+### Honest limits (not done, deliberately)
+
+- **The `Kafka` CR is not committed.** The cluster identity, version/image pin, internal TLS listeners and advertised endpoints are S15-38; the drill CR was a throwaway verification artifact (internal plaintext listener, never published, destroyed with the kind cluster).
+- **`prod-like` is not deployed.** It is the documented target the manifests describe; the hard anti-affinity makes it unschedulable on the single-node kind cluster, and the local profiles never impersonate the separation (acceptance: production-like separation is not substituted by a local demonstration).
+- **`ha-test` is a pod-level quorum demo.** All three pods share the single kind node — a node-level failure still takes everything down (ADR-030 limitations); the demonstrated tolerance is one POD failure.
+- **k3d is not verified.** The profiles were proven on kind v1.37.0 (the plan-named local target); k3d is the documented alternative and is not separately verified.
+- **Broker data has no backup** in the local profiles (recorded limitation, ADR-030); storage sizing/expansion is S15-39, durability/replication tuning is S15-40.
+- **Argo CD stage-2 wiring is S15-52** — the node-pool manifests are statically gated design artifacts until then (same convention as the rest of `infra/`).
+- **No ADR change.** ADR-030 already covers the target topology (§4) and is unchanged; this task pins, gates and verifies it.
 
 ## S15-36 — Strimzi Kafka Operator installed in Kubernetes (P0)
 
