@@ -17,8 +17,10 @@
 # are operator-assigned (status.nodeIds), never set by hand. Resource and
 # storage values are TARGET envelopes for a real cluster — not kind-verified;
 # the storage contract (capacity envelope, PVC lifecycle, expansion procedure,
-# target StorageClass requirements) is S15-39 — see ../storage/README.md;
-# S15-40 owns final tuning.
+# target StorageClass requirements) is S15-39 — see ../storage/README.md.
+# S15-40 reviewed and finalized the resource/JVM values (heap <= memory limit,
+# gate-enforced) and the RF3/min ISR2 replication parameters
+# (ha-durability-overlay.yaml — the 3-broker pools below are its floor).
 ---
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaNodePool
@@ -101,8 +103,8 @@ metadata:
     strimzi.io/cluster: agentflow-kafka
 spec:
   # Three dedicated brokers — the minimum for RF 3 / min.insync.replicas 2
-  # (S15-40 owns the replication parameters). Odd controller count above;
-  # broker count matches the replication factor.
+  # (the replication parameters live in ha-durability-overlay.yaml, S15-40).
+  # Odd controller count above; broker count matches the replication factor.
   replicas: 3
   roles:
     - broker

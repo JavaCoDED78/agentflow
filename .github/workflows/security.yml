@@ -54,6 +54,11 @@
 # persistent-claim-only jbod volumes with explicit deleteClaim: false, the
 # reviewed size envelope, no template storage overrides over the broker data
 # path) is gated by the `kafka-storage-gate` job.
+# S15-40: the Kafka broker durability and replication (local RF/min-ISR 1
+# baseline + the HA overlay RF 3 / min ISR 2, unclean leader election disabled,
+# bounded message size and thread limits, JVM heap inside the pod memory limit,
+# cross-consistency with the broker counts) is gated by the
+# `kafka-durability-gate` job.
 name: security
 
 on:
@@ -428,6 +433,29 @@ jobs:
         # prove the gate fails on planted tampering. The gate is the local
         # S15-39 acceptance check; see scripts/check-kafka-storage.sh.
         run: bash scripts/check-kafka-storage.sh
+
+  kafka-durability-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it).
+    name: kafka durability gate (S15-40)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kafka durability gate
+        # The committed broker durability configuration (S15-40, ADR-030 §9):
+        # the kafka.yaml local baseline (RF/min-ISR 1/1/1/1/1 — the single-node
+        # local profile promises no durability) plus the shared safety/limit
+        # keys (unclean.leader.election.enable=false, bounded message.max.bytes,
+        # pinned network/io thread counts); ha-durability-overlay.yaml is a JSON
+        # Merge Patch carrying exactly the five replication keys for the HA
+        # profiles (RF 3 / min.insync.replicas 2); the overlay RF/min-ISR match
+        # the HA profiles' broker counts (min ISR < RF and >= 2); every node
+        # pool's JVM heap (-Xmx) sits inside its pod memory limit; and
+        # self-tests prove the gate fails on planted tampering. The gate is the
+        # local S15-40 acceptance check; see scripts/check-kafka-durability.sh.
+        run: bash scripts/check-kafka-durability.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

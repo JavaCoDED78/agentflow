@@ -13,6 +13,7 @@ this directory owns the manifests.
 | `node-pools/` | The `KafkaNodePool` profiles — `local` (explicitly non-HA), `ha-test` (3-member quorum), `prod-like` (target topology, never deployed on single-node kind); contract in `node-pools/README.md` (S15-37) |
 | `storage/` | The broker storage contract — StorageClass decision, capacity envelope, PVC lifecycle, expansion procedure, scheduling (`README.md`, S15-39) |
 | `kafka.yaml` | The `Kafka` CR — cluster identity, version/image pins, the internal TLS listener surface, the entity operators, the broker config baseline (S15-38) |
+| `ha-durability-overlay.yaml` | JSON Merge Patch (RFC 7386) — the five HA replication keys (RF 3 / `min.insync.replicas` 2) that `ha-test`/`prod-like` apply on top of the CR baseline; the shared safety keys survive the merge untouched (S15-40) |
 
 ## The Kafka CR contract (S15-38)
 
@@ -44,10 +45,13 @@ this directory owns the manifests.
 - **Broker config baseline** — the five replication keys pinned to the local
   baseline (all 1), mirroring the official `kafka-single-node` example: on the
   single-node local profile an internal topic with RF > 1 cannot form, so
-  `__consumer_offsets` and the transaction state log must be RF 1. **S15-40
-  owns the evolution** — the durability split (`ha-test`/`prod-like`: RF 3 /
-  `min.insync.replicas` 2 overlays) and the per-topic settings of the S15-41
-  catalogue.
+  `__consumer_offsets` and the transaction state log must be RF 1. The shared
+  safety/limit keys (`unclean.leader.election.enable=false`, bounded
+  `message.max.bytes`, pinned network/io thread counts) sit alongside them and
+  are correct for every profile. **The durability split landed with S15-40**:
+  the HA profiles apply `ha-durability-overlay.yaml` (RF 3 /
+  `min.insync.replicas` 2); the per-topic settings of the S15-41 catalogue
+  build on this baseline.
 
 ## Image pin source of truth (the S15-38 decision)
 
@@ -107,11 +111,14 @@ the compatibility re-check together (ADR-030 §2, S15-51).
   separate namespace; data survives a broker pod restart, a Kafka CR deletion
   and a KafkaNodePool deletion; cluster recreation reuses the same volume and
   reads the same records back.
+- **Durability gate** — `scripts/check-kafka-durability.sh` (CI job
+  `kafka-durability-gate`, S15-40): the local baseline + shared safety/limit
+  keys, the overlay shape (exactly five replication keys, min ISR < RF and
+  >= 2), RF/min-ISR against the HA profiles' broker counts, every pool's JVM
+  heap inside its pod memory limit, and five planted self-test rejections.
 
 ## Not in this directory
 
-- **Durability/replication tuning + resource limits** — S15-40 (owns the
-  config evolution flagged above).
 - **Topics / users / ACLs** — S15-41 (`infra/kafka/topics/`), S15-42
   (`infra/kafka/users/`).
 - **TLS/SASL client hardening + rotation** — S15-43; **Spring Kafka client

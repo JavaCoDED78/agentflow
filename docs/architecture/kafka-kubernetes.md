@@ -190,6 +190,16 @@ Strimzi Operator/CRD Ready
   `S15-44`. JVM heap is sized inside the pod memory limit (`S15-40`).
 - A profile never promises durability it does not have the brokers/replicas for: `local` is a
   development profile, full stop.
+- The durability configuration has landed as versioned manifests and is gate-enforced: the
+  `local` baseline (RF/min-ISR `1/1/1/1/1`) plus the shared safety/limit keys
+  (`unclean.leader.election.enable=false`, bounded `message.max.bytes`, pinned network/io thread
+  counts) live in the `Kafka` CR (`infra/kafka/cluster/kafka.yaml`); the HA profiles apply
+  `infra/kafka/cluster/ha-durability-overlay.yaml` — a JSON Merge Patch (RFC 7386) carrying
+  exactly the five replication keys (RF 3 / `min.insync.replicas` 2) and leaving the shared keys
+  untouched. `scripts/check-kafka-durability.sh` (CI `kafka-durability-gate`) enforces the
+  baseline + shared keys, the overlay shape (exactly five keys, min ISR < RF and >= 2), RF/min-ISR
+  against the HA profiles' broker counts, every pool's JVM heap inside its pod memory limit, and
+  self-tests against planted tampering.
 
 ---
 

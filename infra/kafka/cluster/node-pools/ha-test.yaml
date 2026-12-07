@@ -16,9 +16,11 @@
 # label — in Strimzi 1.x the Kafka CR carries no node-pool reference. The
 # Kafka version/image is pinned on the Kafka CR (S15-38), not here. Node IDs
 # are operator-assigned (status.nodeIds), never set by hand. Sizing: see the
-# README kind-feasibility assessment; S15-40 owns final tuning, the storage
-# contract (capacity envelope, PVC lifecycle, expansion procedure) is S15-39 —
-# see ../storage/README.md.
+# README kind-feasibility assessment; S15-40 reviewed and finalized the
+# resource/JVM values (heap <= memory limit, gate-enforced) and the RF3/min
+# ISR2 replication parameters (ha-durability-overlay.yaml); the storage
+# contract (capacity envelope, PVC lifecycle, expansion) is S15-39 — see
+# ../storage/README.md.
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaNodePool
 metadata:
@@ -60,7 +62,8 @@ spec:
         kraftMetadata: shared
   # Kind-feasibility envelope per pod (README): 3 × (500m/1Gi request,
   # 1500m/2Gi limit, 1g heap) fits the local Docker VM together with the
-  # operator and kind system. S15-40 owns the final values.
+  # operator and kind system. S15-40 finalized: each 1g heap sits inside its
+  # 2Gi limit (the gate enforces heap <= memory limit for every pool).
   resources:
     requests:
       cpu: 500m

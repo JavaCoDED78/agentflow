@@ -50,14 +50,18 @@
 # depend on them. The watched namespace defaults to the cluster's namespace
 # (agentflow-kafka) — where those CRs live.
 #
-# Broker config baseline (S15-40 owns the evolution):
-# The five replication keys are pinned to the LOCAL baseline — mirroring the
-# official Strimzi 1.3.1 kafka-single-node example: on the single-node local
+# Broker config — the durability split (S15-40, ADR-030 §9):
+# The five replication keys below are the LOCAL baseline (mirroring the
+# official Strimzi 1.3.1 kafka-single-node example): on the single-node local
 # profile an internal topic with RF > 1 cannot form (one broker exists), so
 # the internal topics (__consumer_offsets, the transaction state log) must be
-# RF 1. S15-40 lands the durability split (ha-test/prod-like overlays:
-# RF 3 / min.insync.replicas 2) and the per-topic settings of the S15-41
-# catalogue; this baseline is what makes the default local profile correct.
+# RF 1, and min.insync.replicas > 1 would block every acks=all write. The HA
+# profiles (ha-test / prod-like, 3 brokers) apply the durability overlay
+# ha-durability-overlay.yaml on top of this base (RF 3 / min.insync.replicas
+# 2, internal topics aligned with the broker count). The shared safety/limit
+# keys (unclean leader election, message size, thread limits) are correct for
+# every profile and live here in the base; the per-topic settings of the
+# S15-41 catalogue (retention, max.message.bytes) land with that task.
 apiVersion: kafka.strimzi.io/v1
 kind: Kafka
 metadata:
@@ -86,13 +90,36 @@ spec:
         type: internal
         tls: true
     config:
-      # Local baseline (official kafka-single-node example values) — the
-      # header explains why; S15-40 owns the durability split + overlays.
+      # --- LOCAL durability baseline (S15-40, ADR-030 §9) ---
+      # RF/min ISR 1 — the official Strimzi kafka-single-node example values.
+      # On the single-node local profile an internal topic with RF > 1 cannot
+      # form (one broker exists), so __consumer_offsets and the transaction
+      # state log must be RF 1; min.insync.replicas > 1 would block every
+      # acks=all write (the ISR of an RF-1 topic can never exceed 1). The
+      # local profile promises NO durability beyond the pod and its PVC.
+      # The HA profiles (ha-test / prod-like, 3 brokers) apply the durability
+      # overlay ha-durability-overlay.yaml on top of this base (RF 3 /
+      # min.insync.replicas 2). See docs/architecture/kafka-kubernetes.md §6.
       offsets.topic.replication.factor: 1
       transaction.state.log.replication.factor: 1
       transaction.state.log.min.isr: 1
       default.replication.factor: 1
       min.insync.replicas: 1
+      # --- Shared safety/limit keys (S15-40) — correct for EVERY profile ---
+      # Never elect an out-of-sync replica as leader (it would silently
+      # truncate committed records). Kafka's default is already false; pinned
+      # explicitly so the durability guard is visible and gate-enforced.
+      unclean.leader.election.enable: false
+      # Bounded message size: the MVP events are bounded JSON envelopes; 1 MiB
+      # caps a pathological record. Keep it <= replica.fetch.max.bytes (the
+      # broker default, 1 MiB) — raising it above that requires raising
+      # replica.fetch.max.bytes too (a read-only broker config). Per-topic
+      # max.message.bytes tightens it further (S15-41).
+      message.max.bytes: 1048576
+      # Request/network/thread limits — the kind-scale envelope. The Kafka
+      # defaults, pinned explicitly so the envelope is visible and stable.
+      num.network.threads: 3
+      num.io.threads: 8
   # Entity topic/user operators — pinned enabled (official example shape; the
   # 1.3.1 schema has no enabled key). S15-41/S15-42 depend on them.
   entityOperator:
