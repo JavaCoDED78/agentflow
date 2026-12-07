@@ -33,9 +33,10 @@ this directory owns the manifests.
 - **Listener surface** — exactly ONE listener, `tls` on port 9093,
   `type: internal`, `tls: true`. No plaintext listener, no external listener,
   no Ingress/NodePort/LoadBalancer (the MVP excludes external exposure by
-  construction). Client authentication is NOT on the listener yet —
-  SCRAM-SHA-512 via `KafkaUser` CRs lands with S15-42/S15-43 (ADR-030 §7);
-  listener NetworkPolicy peers land with S15-45.
+  construction). Client authentication is NOT on the listener yet — the
+  `KafkaUser` identities + the ACL matrix landed with S15-42
+  (`infra/kafka/users/`); the listener SASL wiring lands with S15-43
+  (ADR-030 §7); listener NetworkPolicy peers land with S15-45.
 - **Entity operators** — `entityOperator.topicOperator: {}` +
   `entityOperator.userOperator: {}`, pinned explicitly: the 1.3.1 schema has
   no `enabled` switch (presence IS the enablement), and the official 1.3.1

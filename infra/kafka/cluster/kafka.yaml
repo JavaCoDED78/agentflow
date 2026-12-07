@@ -38,10 +38,13 @@
 #   (the headless brokers Service) — the default internal-listener DNS names.
 #   Pod IPs and host networking are excluded from client config; the
 #   advertised endpoint templates are deliberately NOT overridden.
-# - No authentication block yet: client authentication is SCRAM-SHA-512 via
-#   KafkaUser CRs — S15-42 (identities) / S15-43 (TLS+SASL hardening,
-#   truststore distribution, rotation) per ADR-030 §7. Listener
-#   NetworkPolicy peers are S15-45.
+# - No authentication block on the listener yet: the listener SASL wiring
+#   (SCRAM-SHA-512 on the tls listener), truststore distribution and rotation
+#   verification land with S15-43. The identity surface landed with S15-42:
+#   the KafkaUser CRs in ../users/ (SCRAM-SHA-512, the pinned ACL matrix) and
+#   the cluster-side `simple` authorizer enabler below — the User Operator
+#   refuses to reconcile ACL rules without a cluster authorizer (discovered
+#   by the S15-42 live drill). Listener NetworkPolicy peers are S15-45.
 #
 # Entity operators (the task's "entity/topic/user operators"): the 1.3.1
 # schema has no `enabled` switch — presence IS the enablement;
@@ -87,11 +90,25 @@ spec:
     listeners:
       # The ONE client surface: internal + TLS. Required keys per the 1.3.1
       # CRD: name (^[a-z0-9]{1,11}$), port (>= 9092, not 9404/9999), type,
-      # tls. Authentication (SCRAM-SHA-512) lands with S15-42/S15-43.
+      # tls. The listener SASL authentication (SCRAM-SHA-512) lands with
+      # S15-43; the identities + ACL matrix + the authorizer enabler below
+      # landed with S15-42.
       - name: tls
         port: 9093
         type: internal
         tls: true
+    # Authorization: the `simple` authorizer, deny by default (ADR-030 §7,
+    # S15-42). The KafkaUser ACL rules in ../users/ require a cluster-side
+    # authorizer — the User Operator refuses to reconcile ACL rules without
+    # one (discovered by the S15-42 live drill: "Simple authorization ACL
+    # rules are configured but not supported in the Kafka cluster
+    # configuration"). This is the minimal cluster-side enabler for the
+    # S15-42 identity surface; the listener SASL wiring, truststore
+    # distribution and rotation verification land with S15-43. An
+    # unknown/unauthenticated principal matches no ACL and is denied —
+    # deny by default is the authorizer's semantics, not a configuration.
+    authorization:
+      type: simple
     config:
       # --- LOCAL durability baseline (S15-40, ADR-030 §9) ---
       # RF/min ISR 1 — the official Strimzi kafka-single-node example values.

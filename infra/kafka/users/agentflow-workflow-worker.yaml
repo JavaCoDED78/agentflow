@@ -1,0 +1,85 @@
+# AgentFlow Kafka users — the workflow execution worker identity (S15-42).
+#
+# Serves the workflow-worker role (ADR-030 §7; matrix in
+# docs/architecture/kafka-kubernetes.md §5). The ACL set is derived from the
+# catalogue, never invented here (kafka-topics.md is the source of truth):
+#
+# - READ  = the catalogue's consumer-group table for `agentflow.workflow-worker`
+#           ("Consumer groups and owners"): run-requested, step-ready,
+#           run-cancelled, run-finished.
+# - WRITE = the topics the catalogue attributes production to the workflow
+#           engine / execution worker: step-ready, run-finished, run-resumed,
+#           run-rejected.
+#   step-ready and run-finished are both consumed and produced by this role,
+#   so those two topics carry one rule with [Read, Write]; the rest are
+#   single-operation rules.
+# - group READ for `agentflow.workflow-worker` — this role's own group only
+#   ("each consumer role is allowed access to its own consumer groups only").
+#
+# No DLQ access (bounded investigation scope of the operations identity), no
+# topic-creation surface (auto.create.topics.enable=false + no Create ACL), no
+# cluster ACL, no wildcard patterns. Generated SCRAM credentials, Secret
+# contract and rotation: this directory's README.md.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: agentflow-workflow-worker
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      # Consumed (group table) + produced (catalogue producers).
+      - resource:
+          type: topic
+          name: agentflow.workflow.run-requested.v1
+          patternType: literal
+        operations:
+          - Read
+      - resource:
+          type: topic
+          name: agentflow.workflow.step-ready.v1
+          patternType: literal
+        operations:
+          - Read
+          - Write
+      - resource:
+          type: topic
+          name: agentflow.workflow.run-cancelled.v1
+          patternType: literal
+        operations:
+          - Read
+      - resource:
+          type: topic
+          name: agentflow.workflow.run-finished.v1
+          patternType: literal
+        operations:
+          - Read
+          - Write
+      # Produced by the workflow engine (S06-06 / S06-07).
+      - resource:
+          type: topic
+          name: agentflow.workflow.run-resumed.v1
+          patternType: literal
+        operations:
+          - Write
+      - resource:
+          type: topic
+          name: agentflow.workflow.run-rejected.v1
+          patternType: literal
+        operations:
+          - Write
+      # This role's own consumer group only.
+      - resource:
+          type: group
+          name: agentflow.workflow-worker
+          patternType: literal
+        operations:
+          - Read

@@ -1,0 +1,56 @@
+# AgentFlow Kafka users — the ingestion worker identity (S15-42).
+#
+# Serves the ingestion-worker role (ADR-030 §7; matrix in
+# docs/architecture/kafka-kubernetes.md §5). Derived from the catalogue
+# (kafka-topics.md is the source of truth) and the code: the worker consumes
+# `agentflow.document.ingestion-requested.v1` under group
+# `agentflow.ingestion-worker` (DocumentIndexingWorker.CONSUMER_NAME / TOPIC)
+# and publishes `agentflow.document.indexed.v1` (the catalogue's "ingestion
+# worker -> document indexed event" row).
+#
+# Failure events: the catalogue has no failure topic. A failed ingestion
+# record goes to `dlq_messages` (the DB-backed dead letter path, S06-11 /
+# S12-10); the `.dlq` topics are declared but have no runtime writer (S15-41,
+# an honest constraint). So this identity has NO DLQ access — the `.dlq`
+# topics are the bounded investigation scope of the operations identity only.
+#
+# No topic-creation surface (auto.create.topics.enable=false + no Create ACL),
+# no cluster ACL, no wildcard patterns. Generated SCRAM credentials, Secret
+# contract and rotation: this directory's README.md.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: agentflow-ingestion-worker
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      # Catalogue producer "API/outbox" -> ingestion worker (S06-05).
+      - resource:
+          type: topic
+          name: agentflow.document.ingestion-requested.v1
+          patternType: literal
+        operations:
+          - Read
+      # Catalogue producer "ingestion worker" (S06-10).
+      - resource:
+          type: topic
+          name: agentflow.document.indexed.v1
+          patternType: literal
+        operations:
+          - Write
+      # This role's own consumer group only.
+      - resource:
+          type: group
+          name: agentflow.ingestion-worker
+          patternType: literal
+        operations:
+          - Read

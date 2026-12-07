@@ -142,26 +142,47 @@ Strimzi Operator/CRD Ready
   Pod IPs and host networking are excluded from client config.
 - **Client authentication: SCRAM-SHA-512** via `KafkaUser` CRs (`S15-42`, `S15-43`). Keycloak
   OIDC authenticates users at the API boundary — it does **not** imply OAuth at the broker.
-- **Authorization: *** ACLs, least privilege per runtime identity. The skeleton matrix
-  (the full access matrix lands here with `S15-42` — its stated result):
+- **Authorization:** the `simple` authorizer, deny by default (ADR-030 §7) — least privilege per
+  runtime identity. The access matrix (landed with `S15-42`; the CRs live in `infra/kafka/users/`,
+  one identity per file; pinned by `scripts/check-kafka-users.sh`; the Secret contract and the
+  rotation mechanics in `infra/kafka/users/README.md`):
 
-| Identity | Read | Write | Consumer groups |
-|---|---|---|---|
-| API / outbox publisher | — | the command/event topics it publishes | — |
-| workflow worker | its command topics | the step/result topics it produces | `agentflow.workflow-worker` (+ owned groups) |
-| ingestion worker | `agentflow.document.ingestion-requested.v1` | `agentflow.document.indexed.v1` (+ failure events) | `agentflow.ingestion-worker` (+ owned groups) |
-| smoke | — | the test topic only | — |
-| operations | — | bounded admin scope | — |
+| Identity | Role | Reads | Writes | Consumer group (read) |
+|---|---|---|---|---|
+| `agentflow-api` | API / outbox publisher | — | workflow `run-requested`, `run-cancelled`; document `ingestion-requested` | — (the API role never consumes) |
+| `agentflow-workflow-worker` | workflow execution worker | workflow `run-requested`, `run-cancelled`, `step-ready`, `run-finished` | workflow `step-ready`, `run-finished`, `run-resumed`, `run-rejected` | `agentflow.workflow-worker` |
+| `agentflow-ingestion-worker` | ingestion worker | document `ingestion-requested` | document `indexed` | `agentflow.ingestion-worker` |
+| `agentflow-smoke` | smoke role (reserved for S15-48) | the reserved `agentflow.smoke.correlation.v1` (+ `Describe`) | the reserved `agentflow.smoke.correlation.v1` | `agentflow.smoke` |
+| `agentflow-operations` | operators (not a runtime role) | everything under `agentflow.` (prefix: `Read`, `Describe`, `DescribeConfigs`) | — | everything under `agentflow.` (prefix) |
 
-  No wildcard `*` ACL for runtime identities; each consumer role is scoped to its own groups.
+  `DescribeConfigs` on the operations topic prefix is part of the investigation scope, not a
+  mutation surface: the Kafka 4.x `kafka-topics --describe` tool fetches topic configs internally
+  (the S15-42 live drill proved it — the broker denies `DescribeConfigs` without the rule, and the
+  standard shape-check tool fails). ACL listing itself needs a cluster-level `DESCRIBE`, which no
+  AgentFlow identity holds. Topic names above are abbreviated: workflow topics are
+  `agentflow.workflow.<name>.v1`, document
+  topics are `agentflow.document.<name>.v1`; the gate pins the full names. Boundaries the matrix
+  encodes (all gate-enforced): no wildcard `*` ACL for runtime identities — only
+  `agentflow-operations` holds a pattern, pinned to the namespace-bounded `agentflow.` prefix; each
+  consumer role is scoped to its own group; failure events go to the `dlq_messages` DB path (no
+  failure topic exists, so no runtime identity has DLQ access — the `.dlq` topics are the
+  operations identity's bounded investigation scope); the smoke topic is not declared yet —
+  fail-closed until S15-48 declares `agentflow.smoke.correlation.v1` under this exact name; no
+  runtime identity holds topic-creation or mutation operations, and broker-side
+  `auto.create.topics.enable: false` (S15-41) makes a write to an undeclared topic fail with
+  `UNKNOWN_TOPIC_OR_PARTITION` instead of creating one.
 - **NetworkPolicy** (`S15-45`, `S15-13`): client-listener ingress only from the API,
   workflow-worker and ingestion-worker pods (plus the bounded smoke/monitoring identities);
   controller/broker internal ports only between Kafka pods and the operator components;
   Prometheus scrape only to the metrics endpoints; DNS egress permitted; a negative test with an
   arbitrary pod proves the deny.
 - **Secrets**: SCRAM passwords and certificates live in Kubernetes Secret references only —
-  never in Git, values, logs or traces (invariant 8); rotation follows the runbook procedures
-  (`S15-42`/`S15-43`) without manual credential copying.
+  never in Git, values, logs or traces (invariant 8). The `KafkaUser` CRs carry no credentials:
+  the User Operator generates them into the Secret named after the user (landed with `S15-42`).
+  Rotation goes through deleting the generated Secret — the operator regenerates the password and
+  updates the broker-side SCRAM credentials, then the affected roles roll out; no manual
+  credential copying, and the full runbook lands with `S15-53` (`kafka-operations.md`). The
+  mechanics are documented in `infra/kafka/users/README.md`.
 
 ---
 
@@ -298,7 +319,7 @@ unsupported downgrade).
 - **Landing map (Sprint 15):** `S15-36` operator install · `S15-37` node pools + the three
   profiles · `S15-38` Cluster CR + internal listeners · `S15-39` persistent storage ·
   `S15-40` durability/replication/resources · `S15-41` `KafkaTopic` CRs · `S15-42`
-  `KafkaUser` identities + ACL — **the full access matrix lands in §5 of this document** ·
+  `KafkaUser` identities + ACL — **landed: the access matrix is §5 of this document** ·
   `S15-43` TLS/SASL + rotation · `S15-44` Spring Kafka client wiring · `S15-45` NetworkPolicy ·
   `S15-46` broker/consumer-lag metrics · `S15-47` dashboards + alerts as code · `S15-48`
   provisioning + end-to-end smoke · `S15-49` broker restart / node loss / KRaft failover tests
