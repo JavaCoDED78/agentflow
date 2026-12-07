@@ -45,6 +45,11 @@
 # quorum / prod-like separation contracts, odd controller-voter count, explicit
 # deleteClaim: false storage pinning, no ZooKeeper, no external exposure, no credential
 # material) is gated by the `kafka-node-pools-gate` job.
+# S15-38: the Kafka cluster CR surface (agentflow-kafka identity, pinned
+# 4.3.1 + metadataVersion + release-notes digest broker image, the single
+# internal TLS listener with no plaintext and no external exposure, entity
+# operator pins, the local config baseline, pool association labels, no
+# ZooKeeper, no credential material) is gated by the `kafka-cluster-gate` job.
 name: security
 
 on:
@@ -376,6 +381,26 @@ jobs:
         # exposure, no credential material, and self-tests. The gate is the
         # local S15-37 acceptance check; see scripts/check-kafka-node-pools.sh.
         run: bash scripts/check-kafka-node-pools.sh
+
+  kafka-cluster-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it).
+    name: kafka cluster gate (S15-38)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kafka cluster gate
+        # The committed Kafka CR manifest (S15-38, ADR-030 §2/§6/§7): CR
+        # identity + version/image pins (Kafka 4.3.1 + metadataVersion 4.3-IV0
+        # + the release-notes digest broker image, never a floating tag), the
+        # single internal TLS listener contract (no plaintext, no external
+        # type, no endpoint overrides), entity operator pins, the local config
+        # baseline, cross-file pool association labels, no ZooKeeper / external
+        # exposure / credential material, and self-tests. The gate is the
+        # local S15-38 acceptance check; see scripts/check-kafka-cluster.sh.
+        run: bash scripts/check-kafka-cluster.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

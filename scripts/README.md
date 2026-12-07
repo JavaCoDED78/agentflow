@@ -710,6 +710,47 @@ on a development host whose `python3` lacks it, the script falls back through
 `python3` / `python` / `python3.11` / `python3.12` candidates and honours
 `AGENTFLOW_GATE_PYTHON` for an explicit interpreter.
 
+## `check-kafka-cluster.sh` (S15-38)
+
+The Kafka cluster gate — the acceptance check for S15-38 (the `Kafka` CR:
+cluster identity, version/image pins, the internal TLS listener, the entity
+operators and the broker config baseline). It is read-only over the repository
+except for its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-kafka-cluster.sh
+```
+
+It asserts the committed `infra/kafka/cluster/kafka.yaml` (plus the
+`node-pools/` profiles for the cross-file association check): exactly one
+`kafka.strimzi.io/v1` `Kafka` document named `agentflow-kafka` in the
+`agentflow-kafka` namespace carrying the standard labels; `version: 4.3.1`
+(the Compose pin) + `metadataVersion: 4.3-IV0` + the broker image pinned to
+the official 1.3.1 release-notes digest — never a floating tag, never
+`latest` (the source-of-truth decision lives in
+`infra/kafka/cluster/README.md`); exactly one listener with all four required
+keys (`name` matching the CRD pattern, `port` >= 9092 and not 9404/9999,
+`type: internal`, `tls: true`), no plaintext listener, no authentication block
+yet (SCRAM-SHA-512 is S15-42/S15-43), no listener NetworkPolicy peers (S15-45),
+the bootstrap Service never disabled and the advertised endpoint templates never
+overridden (the default DNS names are the client contract — never Pod IPs);
+`entityOperator` pins `topicOperator` + `userOperator` (the official 1.3.1
+example shape — presence IS the enablement); the five replication keys pinned
+to the local baseline (1/1/1/1/1 — S15-40 owns the durability split); every
+`node-pools/*.yaml` pool carries the `strimzi.io/cluster` association label;
+and no ZooKeeper, no `v1beta`, no app-namespace reference, no external
+exposure, no credential material. Five self-tests prove the gate fails on a
+planted `tls: false`, a planted `loadbalancer` type, a floating-tag image
+swap, a removed `userOperator` pin and a planted RF-3 config baseline. It is
+the local S15-38 acceptance check; the CR contract lives in
+`infra/kafka/cluster/README.md`, the topology contract in
+`infra/kafka/cluster/node-pools/README.md`. The same gate runs in the CI
+`kafka-cluster-gate` job (`.github/workflows/security.yml`).
+
+Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
+runner's `python3` ships it, and a development host whose `python3` lacks it
+falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

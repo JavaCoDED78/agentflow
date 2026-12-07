@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-38 — Kafka Cluster CR and internal listeners (P0)](#s15-38--kafka-cluster-cr-and-internal-listeners-p0)
 - [S15-37 — KRaft topology and KafkaNodePool profiles (P0)](#s15-37--kraft-topology-and-kafkanodepool-profiles-p0)
 - [S15-36 — Strimzi Kafka Operator installed in Kubernetes (P0)](#s15-36--strimzi-kafka-operator-installed-in-kubernetes-p0)
 - [S15-35 — PostgreSQL operations and upgrade runbooks (P1)](#s15-35--postgresql-operations-and-upgrade-runbooks-p1)
@@ -2080,3 +2081,66 @@ ADR-030 (S02-23) decided the Kubernetes messaging target: the Strimzi operator i
 - **k3d is not verified.** The install was proven on kind v1.37.0 (the plan-named local target); k3d is the documented alternative (same chart, same pins) and is not separately verified.
 - **The operator image is pinned by tag, not digest.** The chart's pin surface is tag-only (`defaultImageTag`); the ADR-030 §2 release-notes digests do not match the current tag resolution (measured 2026-12-06 — the tags were re-pushed after the release). The README records the discrepancy and its consequence for the S15-38 broker-image pin decision.
 - **No ADR change.** ADR-030 already covers the target state and is unchanged; this task pins, gates and verifies it.
+
+## S15-38 — Kafka Cluster CR and internal listeners (P0)
+
+### What changed
+
+**infra/kafka/cluster/kafka.yaml** (new) — the `Kafka` CR: cluster identity (`agentflow-kafka` in the `agentflow-kafka` namespace, standard labels), the version pins (`version: 4.3.1` — the Compose pin; `metadataVersion: 4.3-IV0` — the official 1.3.1 example shape) and the digest-pinned broker image (`quay.io/strimzi/kafka@sha256:3d3bd432…` — the official 1.3.1 release-notes digest, ADR-030 §2). The listener surface: exactly ONE `tls` listener on port 9093, `type: internal` — no plaintext listener (the official examples' `plain` listener is deliberately not copied), no external type, no authentication block yet (SCRAM-SHA-512 via `KafkaUser` CRs is S15-42/S15-43, ADR-030 §7), no listener NetworkPolicy peers (S15-45), the bootstrap Service never disabled and the advertised endpoint templates never overridden (the default internal-listener DNS names are the client contract — bootstrap Service + per-broker headless endpoints, never Pod IPs, never host networking). `entityOperator` pins `topicOperator: {}` + `userOperator: {}` (the official 1.3.1 example shape — the 1.x schema has no `enabled` key, presence IS the enablement; S15-41/S15-42 depend on them). The broker config baseline: the five replication keys pinned to 1/1/1/1/1 (mirroring the official `kafka-single-node` example — an RF>1 internal topic cannot form on the single-node local profile; S15-40 owns the durability split + profile overlays). The CR carries no node-pool reference (Strimzi 1.x — pools associate through the `strimzi.io/cluster` label, verified against the pinned 1.3.1 CRD schema).
+
+**infra/kafka/cluster/README.md** (new) — the CR contract + the image source-of-truth decision (S15-38): the Kafka CR pins the broker image by the official 1.3.1 release-notes DIGEST — immutable and officially published, unlike the mutable re-pushed tag (`1.3.1-kafka-4.3.1` now resolves to index `sha256:a15f05b5…`, whose children match no release-notes child — measured 2026-12-06 in the operator README, re-verified 2026-12-07); ADR-030 §2 already records this digest, so the CR transcribes the accepted decision instead of re-litigating it. The operator chart's pin surface stays tag-only (chart limitation, S15-36) — the asymmetry is deliberate and recorded. Plus: the DNS surface contract, the entity-operator pins, the config-baseline boundary and the not-in-this-directory map (S15-39…S15-52).
+
+**scripts/check-kafka-cluster.sh** (new) — the acceptance gate (bash + python3 + PyYAML, read-only over the repo except its own temp dir, exit 0 pass / 1 fail / 2 usage), five gates:
+1. **Identity + pins** — exactly one `kafka.strimzi.io/v1` `Kafka` document named `agentflow-kafka` in the `agentflow-kafka` namespace with the standard labels; `version: 4.3.1` + `metadataVersion: 4.3-IV0`; the broker image exactly the release-notes digest (exact match + digest regex — never a floating tag, never `latest`).
+2. **Listener contract** — exactly one listener with all four required keys: `name` matching the CRD pattern `^[a-z0-9]{1,11}$`, `port` an integer ≥ 9092 and not 9404/9999, `type: internal`, `tls: true`; no authentication block (S15-42/S15-43 boundary), no `networkPolicyPeers` (S15-45), `createBootstrapService` never false, advertised endpoint templates never overridden, `useServiceDnsDomain` never false.
+3. **Entity operators + config baseline** — `entityOperator` pins `topicOperator` + `userOperator` (mappings); the five replication keys == 1 (the local baseline; S15-40 owns the evolution).
+4. **Cross-file consistency + forbidden material** — every `node-pools/*.yaml` pool carries `strimzi.io/cluster: agentflow-kafka` (≥ 1 pool required); no ZooKeeper, no `v1beta`, no app-namespace reference, no external exposure (Service/Ingress/LoadBalancer/NodePort/hostNetwork), no credential material, no `:latest` — code lines only (comments are documentation).
+5. **Self-tests** — planted tampering must be REJECTED: `tls` flipped to false, the listener type planted as `loadbalancer`, the digest image swapped for a floating tag, the `userOperator` pin removed, the config baseline scaled to RF 3. Each plant script asserts its anchor is unique before flipping, and a crashed plant fails the gate explicitly (`|| fail`) instead of masquerading as an accepted planting. A gate that cannot fail is not a gate.
+
+Interpreter note: same class as the sibling gates — the checker needs PyYAML; the CI runner's `python3` ships it, and on a dev host whose `python3` lacks it the script falls back through `python3` / `python` / `python3.11` / `python3.12` candidates and honours `AGENTFLOW_GATE_PYTHON` (this host's default `python3` lacks PyYAML — a recorded environment gap).
+
+**.github/workflows/security.yml** — new `kafka-cluster-gate` job (S15-38, read-only over the checkout, no `${{ github.event.* }}` input — nothing untrusted reaches a run), header comment updated. `actionlint` v1.7.12 passes on the workflow (release-zip checksum verified).
+
+**infra/kafka/operator/README.md** — the image-digest note's open consequence (2) resolved: the S15-38 broker pin decided its source of truth (the release-notes digest; decision record in `infra/kafka/cluster/README.md`).
+
+**infra/AGENTS.md** — the `kafka/` bullet and the Kafka rule now cover the landed CR (`kafka/cluster/kafka.yaml`, S15-38); the stale "the Kafka CR lands with S15-52" references corrected (the cluster-stage GitOps wiring remains S15-52).
+
+**docs/architecture/kafka-kubernetes.md** — §2's manifests line now includes the CR + its gate; §3 records that the CR transcribes the pins and the digest source-of-truth decision; §5's listener bullet is marked landed (port 9093, the gate, no endpoint overrides).
+
+**scripts/README.md** — new `check-kafka-cluster.sh` section.
+
+### Why
+
+ADR-030 fixed the Kubernetes messaging target; S15-36 installed the operator and S15-37 landed the node-pool profiles. This task lands stage 2 of the CRD-first sequencing contract: the `Kafka` CR itself — the cluster identity that fixes the generated DNS surface, the version/image pins (including the broker-image source-of-truth decision the operator README left open), the ONE internal TLS listener surface (no plaintext, no external exposure — the MVP contract), the entity operators S15-41/S15-42 depend on, and the local config baseline that makes the single-node profile correct. The advertised-endpoint contract (bootstrap Service + per-broker headless DNS, never Pod IPs) is pinned in the CR (no template overrides) and gate-checked; client authentication (SCRAM-SHA-512) and NetworkPolicy stay their own tasks (S15-42/43/45) — the boundary is recorded in the manifest and the gate.
+
+### Verification (all run live in this session, kind v1.37.0, Strimzi 1.3.1)
+
+**Gate** — `bash scripts/check-kafka-cluster.sh` — **PASSED** (exit 0, re-run as the final check after every manifest and script edit; the gate reads the manifests and scripts, not the devlog): Gates 1–4 over the committed manifests (identity + pins, listener contract, entity operators + config baseline, cross-file consistency + forbidden material); Gate 5 self-tests reject all five plantings (tls flip, external listener type, floating-tag image, operator removal, RF scaling). A gate that cannot fail is not a gate.
+
+**Server-side validation** — `kubectl apply --dry-run=server` against the pinned 1.3.1 CRDs on the live kind cluster: `kafka.yaml` and `node-pools/local.yaml` both accepted; the re-apply reports `unchanged` (idempotent).
+
+**Live kind drill** (the committed `namespace.yaml` + `kafka.yaml` + `node-pools/local.yaml` applied as committed — no throwaway edits; one combined `dual-role` node):
+
+- **Cluster identity** — `kubectl get kafka`: Ready=True, Kafka version 4.3.1, metadata version 4.3-IV0; `status.listeners` shows exactly one `tls` listener with the bootstrap `agentflow-kafka-kafka-bootstrap.agentflow-kafka.svc:9093` and the cluster CA certificate; the entity-operator pod is Running.
+- **DNS surface** — from a client pod in a SEPARATE namespace (`agentflow-local`): the bootstrap Service FQDN, the brokers headless FQDN and the per-broker endpoint `agentflow-kafka-dual-role-0.agentflow-kafka-kafka-brokers.agentflow-kafka.svc.cluster.local` all resolve.
+- **Client-namespace trust** — secrets are namespace-scoped: the pod mounts a minimal secret holding only the PUBLIC `ca.crt` extracted from `<cluster>-cluster-ca-cert` (the CA key pair and the p12/password distribution artifacts stay in the Kafka namespace) — exactly what a real client provisioner copies.
+- **TLS metadata round-trip** — `kafka-broker-api-versions.sh` through the bootstrap DNS name with a PKCS12 truststore built from the client-namespace CA copy: the full ApiVersions response (the Kafka 4.3 API set) and the advertised endpoint `agentflow-kafka-dual-role-0.agentflow-kafka-kafka-brokers.agentflow-kafka.svc:9093 (id: 0, isFenced: false)` — per-broker headless DNS, never Pod IPs; exit 0 (asserted).
+- **PLAINTEXT negative** — the same tool with no trust material (PLAINTEXT protocol) against the TLS port: connection-level failure (AdminClient `awaitBrokers` errors), non-zero exit asserted — the listener is TLS-only.
+- **Topics sanity** — `kafka-topics.sh --list` through TLS: exit 0 (empty list on the fresh cluster).
+- **No external exposure** — bootstrap = ClusterIP, brokers = headless (ClusterIP None), no LoadBalancer/NodePort Service and no Ingress in `agentflow-kafka`.
+- **Cleanup** — the client namespace deleted; `bash scripts/kind-cluster.sh down` after the drill; the host returns to its pre-task state (no kind clusters).
+
+**Drill honesty note** — the ad-hoc drill script (scratch, never committed) needed several in-session corrections: a corrupted secret-name token, a cross-namespace secret mount (secrets are namespace-scoped; fixed by extracting the public CA cert into the client namespace), a keytool/client-properties password mismatch, an invalid `--request-timeout` option that made the negative test fail at argument parsing instead of at the connection, `kubectl cp` rejecting a Windows drive-letter src path (replaced by streaming through `exec -i ... bash -s`), and checks whose failures were masked by a trailing pipeline (one run reported PASS while the TLS test had actually failed). No committed manifest was ever the cause of a failure; every correction made the drill stricter, and the final run asserts every client check.
+
+**Workflow** — `actionlint` v1.7.12 (checksum-verified release zip) passes on `.github/workflows/security.yml`.
+
+### Honest limits (not done, deliberately)
+
+- **No client authentication yet.** The `tls` listener is one-way TLS without authentication: any client that can reach the Service and trusts the cluster CA can connect. SCRAM-SHA-512 via `KafkaUser` is S15-42/S15-43 (ADR-030 §7).
+- **No NetworkPolicy.** Listener isolation is S15-45; the drill proves the listener surface, not pod-to-pod restriction.
+- **No committed topics/users.** The entity operators are pinned and running; `KafkaTopic`/`KafkaUser` manifests are S15-41/S15-42.
+- **Single-node config baseline.** The five replication keys = 1 (the official `kafka-single-node` example); the durability split, RF/min-ISR evolution and profile overlays are S15-40, storage sizing S15-39.
+- **The client test is one-shot.** In-pod CLI metadata/negative checks — not sustained load and not an application-level produce/consume round-trip (the S15-37 ha-test drill pattern; a TLS round-trip with a real `KafkaUser` lands with S15-42+).
+- **Argo CD stage-2 wiring is S15-52** — the cluster manifests are statically gated design artifacts until then (same convention as the rest of `infra/`).
+- **k3d is not verified.** The drill was proven on kind v1.37.0 (the plan-named local target); k3d is the documented alternative and is not separately verified.
+- **No ADR change.** ADR-030 already covers the target state (listener surface, digest pins); this task pins, gates and verifies it.

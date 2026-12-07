@@ -34,9 +34,10 @@ registry resolution of the pinned tags differs (`docker buildx imagetools inspec
 release-notes digests match no child manifest of the current indexes — the tags were
 re-pushed after the release. Consequences: (1) the chart's pin surface for the operator
 image is **tag-only** (the chart has no digest field), so the operator install pins
-chart `1.3.1` + tag `1.3.1`; (2) the broker image digest pin of S15-38 must decide its
-source of truth (tag vs release-notes digest vs current index digest) before pinning —
-a release-notes digest would pull a different image than the same tag today.
+chart `1.3.1` + tag `1.3.1`; (2) the broker image pin of S15-38 (landed) decided its
+source of truth: the Kafka CR pins the **release-notes digest** — immutable and
+officially published, unlike the mutable re-pushed tag — the decision record and the
+measured divergence live in `infra/kafka/cluster/README.md`.
 
 ## Install
 

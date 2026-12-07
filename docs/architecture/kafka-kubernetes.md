@@ -68,8 +68,11 @@ The decision, the pinned versions and the compatibility verification live in
 | `prod-like` | Dedicated controller pool (3 controllers) + broker pool (≥ 3 brokers), anti-affinity / topology spread | 3-member controller quorum, RF 3 / min ISR 2 | The documented target topology for a real cluster |
 
 Manifests: `infra/kafka/cluster/node-pools/` (`local.yaml`, `ha-test.yaml`,
-`prod-like.yaml` — S15-37); gate: `scripts/check-kafka-node-pools.sh` (CI
-`kafka-node-pools-gate`).
+`prod-like.yaml` — S15-37) + the cluster CR `infra/kafka/cluster/kafka.yaml`
+(S15-38 — identity, version/image pins, the internal TLS listener, the entity
+operators, the config baseline); gates: `scripts/check-kafka-node-pools.sh`
+(CI `kafka-node-pools-gate`) + `scripts/check-kafka-cluster.sh` (CI
+`kafka-cluster-gate`).
 
 Honest limits (`ADR-030` §4, §10):
 
@@ -97,6 +100,12 @@ A bump is a coordinated PR: the Compose pin, the pins above and the compatibilit
 change together — never `latest`, never one profile alone. Kafka 4.3.2 is supported by 1.3.1 but
 is not adopted now (one broker version across profiles wins — `ADR-030` §2, alternative 8).
 
+The Kafka CR transcribes these pins (`spec.kafka.version: 4.3.1`,
+`metadataVersion: 4.3-IV0`, the digest-pinned `image` — S15-38). The broker image's source of
+truth is the release-notes **digest**: the `1.3.1-kafka-4.3.1` tag was re-pushed after the
+release and resolves to a different index, so the CR pins the immutable digest instead (decision
+record: `infra/kafka/cluster/README.md`).
+
 ---
 
 ## 4. Installation and rollout order (GitOps)
@@ -122,11 +131,13 @@ Strimzi Operator/CRD Ready
 
 ## 5. Listeners, access, TLS, ACL and NetworkPolicy
 
-- **One internal listener with TLS** for client traffic; no plaintext listener is published.
-  Clients connect through the Strimzi-generated bootstrap Service
-  `agentflow-kafka-kafka-bootstrap` and reach the per-broker advertised endpoints
+- **One internal listener with TLS** for client traffic — the `tls` listener on port 9093
+  (`infra/kafka/cluster/kafka.yaml`, S15-38; pinned by `scripts/check-kafka-cluster.sh`); no
+  plaintext listener is published. Clients connect through the Strimzi-generated bootstrap
+  Service `agentflow-kafka-kafka-bootstrap` and reach the per-broker advertised endpoints
   (`agentflow-kafka-<id>.agentflow-kafka-kafka-brokers.<namespace>.svc`) from the API/worker
-  pods (`S15-38`).
+  pods (`S15-38`); the advertised endpoint templates are deliberately not overridden — the
+  default internal-listener DNS names are the client contract.
 - **No external exposure in the MVP**: no external listener, no Ingress/NodePort/LoadBalancer;
   Pod IPs and host networking are excluded from client config.
 - **Client authentication: SCRAM-SHA-512** via `KafkaUser` CRs (`S15-42`, `S15-43`). Keycloak
