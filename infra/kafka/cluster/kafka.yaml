@@ -59,9 +59,12 @@
 # profiles (ha-test / prod-like, 3 brokers) apply the durability overlay
 # ha-durability-overlay.yaml on top of this base (RF 3 / min.insync.replicas
 # 2, internal topics aligned with the broker count). The shared safety/limit
-# keys (unclean leader election, message size, thread limits) are correct for
-# every profile and live here in the base; the per-topic settings of the
-# S15-41 catalogue (retention, max.message.bytes) land with that task.
+# keys (unclean leader election, auto topic creation, message size, thread
+# limits) are correct for every profile and live here in the base. The
+# per-topic settings of the S15-41 catalogue (retention, max.message.bytes,
+# partitions) landed with that task in ../topics/ — the KafkaTopic CRs inherit
+# RF/min ISR from the profile values below (spec.replicas / min.insync.replicas
+# deliberately absent there; the pinned 1.3.1 CRD documents the inheritance).
 apiVersion: kafka.strimzi.io/v1
 kind: Kafka
 metadata:
@@ -113,9 +116,17 @@ spec:
       # Bounded message size: the MVP events are bounded JSON envelopes; 1 MiB
       # caps a pathological record. Keep it <= replica.fetch.max.bytes (the
       # broker default, 1 MiB) — raising it above that requires raising
-      # replica.fetch.max.bytes too (a read-only broker config). Per-topic
-      # max.message.bytes tightens it further (S15-41).
+      # replica.fetch.max.bytes too (a read-only broker config). The per-topic
+      # max.message.bytes tightens it further (S15-41: 256 KiB on every
+      # declared topic — ../topics/README.md).
       message.max.bytes: 1048576
+      # No automatic topic creation (S15-41): a runtime producer or consumer
+      # referencing an undeclared topic fails instead of silently materialising
+      # a new topic with a stranded consumer. The topic surface is declared
+      # only — the KafkaTopic CRs in ../topics/ (Topic Operator creates them
+      # through explicit admin calls, unaffected by this flag). Gate-enforced
+      # by scripts/check-kafka-topics.sh (cross-file consistency).
+      auto.create.topics.enable: false
       # Request/network/thread limits — the kind-scale envelope. The Kafka
       # defaults, pinned explicitly so the envelope is visible and stable.
       num.network.threads: 3
