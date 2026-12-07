@@ -56,7 +56,7 @@ profile. The pool defines **who runs** (roles), **how many** (replicas),
   (`agentflow.io/pool`) set via `template.pod.metadata.labels` — they never
   depend on Strimzi-internal pod labels.
 
-## Storage contract (base; S15-39 refines sizing/expansion)
+## Storage contract (S15-39 — the full decision lives in `../storage/README.md`)
 
 - One JBOD volume per pool, `persistent-claim`, hosting both the data log and
   the KRaft metadata log (`kraftMetadata: shared`) — the official Strimzi
@@ -64,13 +64,21 @@ profile. The pool defines **who runs** (roles), **how many** (replicas),
 - `deleteClaim: false` is **explicitly pinned on every volume** (ADR-030 §5):
   the 1.3.1 schema default is already `false`; pinning it keeps a future
   default change from silently altering the durability contract. PVCs must
-  survive CR deletion/rollback.
+  survive CR deletion/rollback — **verified live** (S15-39 drill: the PVC
+  survives a Kafka CR deletion and even a KafkaNodePool deletion; the PVC
+  carries no ownerReference).
+- No shared RWX volume is possible: the 1.3.1 jbod schema has no
+  `existingClaim` field (verified against the pinned CRDs), so every volume
+  gets its own PVC.
 - The kind profiles pin `class: standard` (rancher.io/local-path) — the same
   StorageClass PostgreSQL uses on kind. local-path is an **accounting
-  envelope, not a quota**, and does not support in-place expansion.
+  envelope, not a quota**, and does not support in-place expansion
+  (`allowVolumeExpansion: false` — verified live; the expansion procedure is
+  documented in `../storage/README.md`).
 - `prod-like.yaml` pins no class: a real cluster supplies its own StorageClass
   as default. Sizes there (10Gi controller / 50Gi broker) are target
-  envelopes, not kind-verified.
+  envelopes, not kind-verified. The reviewed size envelope (gate-enforced) is
+  recorded in `../storage/README.md`.
 - Broker data has **no backup** in the local profiles (recorded limitation,
   ADR-030).
 
@@ -97,7 +105,17 @@ Measured against the local Docker VM (12 CPUs, ~15.6 GiB) on this host:
 - **Static gate**: `scripts/check-kafka-node-pools.sh` (CI job
   `kafka-node-pools-gate`) — schema shape, labels, roles/replica contracts,
   storage pinning, no ZooKeeper, prod-like separation, planted self-tests.
+- **Storage gate**: `scripts/check-kafka-storage.sh` (CI job
+  `kafka-storage-gate`, S15-39) — the storage contract document sections,
+  persistent-claim-only volumes with explicit `deleteClaim: false`, the
+  reviewed size envelope, no template storage overrides, planted self-tests.
 - **Server-side validation + live drill** (S15-37, recorded in the devlog):
   every profile passes `kubectl apply --dry-run=server` against the pinned
   Strimzi 1.3.1 CRDs; the `ha-test` profile is deployed live on kind —
   quorum healthy, one-pod failure tolerated, cluster recovers.
+- **Live storage drill** (S15-39, recorded in the devlog): PVC Bound/RWO on
+  `standard`; JBOD volume mounted at `/var/lib/kafka/data-0` (ext4) carrying
+  `log.dirs` + `metadata.log.dir`; TLS produce/consume round trip (acks=all)
+  from a separate namespace; data survives a broker pod restart, a Kafka CR
+  deletion and a KafkaNodePool deletion; cluster recreation reuses the same
+  volume and reads the same records back.

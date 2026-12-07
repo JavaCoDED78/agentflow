@@ -12,7 +12,10 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
   lives in the same directory). The cluster stage lives in `kafka/cluster/`: the
   `agentflow-kafka` namespace manifest, the `KafkaNodePool` profiles
   (`node-pools/` — `local`, `ha-test`, `prod-like`, S15-37; gate
-  `scripts/check-kafka-node-pools.sh` + CI `kafka-node-pools-gate`) and the
+  `scripts/check-kafka-node-pools.sh` + CI `kafka-node-pools-gate`), the broker
+  storage contract (`storage/` — StorageClass decision, capacity envelope, PVC
+  lifecycle with `deleteClaim: false`, expansion procedure, scheduling, S15-39;
+  gate `scripts/check-kafka-storage.sh` + CI `kafka-storage-gate`) and the
   `Kafka` CR (cluster identity, version/image pins, the internal TLS listener,
   entity operators, config baseline — S15-38, `kafka.yaml`; gate
   `scripts/check-kafka-cluster.sh` + CI `kafka-cluster-gate`) — never in the

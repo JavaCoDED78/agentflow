@@ -237,7 +237,8 @@ never by this operator upgrade.
 
 - **The Kafka cluster itself** — the `KafkaNodePool` profiles (S15-37 — landed in
   `infra/kafka/cluster/node-pools/`), the `Kafka` CR with internal listeners (S15-38),
-  broker storage (S15-39), durability/replication (S15-40) live in
+  broker storage (S15-39 — landed in `infra/kafka/cluster/storage/`),
+  durability/replication (S15-40) live in
   `infra/kafka/cluster/`; topics in `infra/kafka/topics/` (S15-41); users/ACLs in
   `infra/kafka/users/` (S15-42). ADR-030 owns the Kafka design; this directory owns the
   operator.

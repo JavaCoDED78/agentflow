@@ -101,14 +101,21 @@ compact profiles (`S15-37`).
 
 **5. Storage contract (PVC / StorageClass).**
 
-Per-broker `persistent-claim` volumes — one individual PVC per broker, never a shared RWX
-volume (`S15-39`); the kind profiles use the same `standard` StorageClass (rancher.io/local-path)
+Per-broker `persistent-claim` volumes — one individual PVC per JBOD volume, never a shared RWX
+volume (structurally impossible: the pinned 1.3.1 jbod schema has no `existingClaim`)
+(`S15-39`); the kind profiles use the same `standard` StorageClass (rancher.io/local-path)
 that PostgreSQL uses on kind. `deleteClaim: false` is set explicitly on every volume — the
 1.3.1 schema default is already `false`, and pinning it explicitly means a future default
-change can never silently alter the durability contract. PVCs survive Kafka CR deletion and
-app rollback (the GitOps prune protection adds the second layer, §10). Capacity on kind
-local-path is an accounting envelope, not a quota — recorded as a limitation, not a promise.
-Expansion follows the CSI/StorageClass online-resize procedure where supported (`S15-39`).
+change can never silently alter the durability contract. **Verified live (S15-39 drill):**
+PVCs survive a broker pod restart, a Kafka CR deletion and a KafkaNodePool deletion (the PVC
+carries no `ownerReference`; the StrimziPodSet is owned by the node pool, not the CR) — an
+ordinary app rollback never touches them (the GitOps prune protection adds the second layer,
+§10). Capacity on kind local-path is an accounting envelope, not a quota — recorded as a
+limitation, not a promise; the kind class reports `allowVolumeExpansion: false` (verified),
+so in-place resize is rejected there. Expansion follows the CSI/StorageClass online-resize
+procedure where the class supports it; the full procedure and the reviewed size envelope are
+recorded in `infra/kafka/cluster/storage/README.md` and gate-enforced
+(`scripts/check-kafka-storage.sh`, CI `kafka-storage-gate`) (`S15-39`).
 
 **6. Listeners and access — internal only.**
 

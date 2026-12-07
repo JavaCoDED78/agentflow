@@ -16,7 +16,9 @@
 # Kafka version/image is pinned on the Kafka CR (S15-38), not here. Node IDs
 # are operator-assigned (status.nodeIds), never set by hand. Resource and
 # storage values are TARGET envelopes for a real cluster — not kind-verified;
-# S15-39 owns storage sizing/expansion, S15-40 owns final tuning.
+# the storage contract (capacity envelope, PVC lifecycle, expansion procedure,
+# target StorageClass requirements) is S15-39 — see ../storage/README.md;
+# S15-40 owns final tuning.
 ---
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaNodePool

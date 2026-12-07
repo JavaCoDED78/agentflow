@@ -11,6 +11,7 @@ this directory owns the manifests.
 |---|---|
 | `namespace.yaml` | The `agentflow-kafka` namespace — the operator's watch-scope prerequisite (it must exist BEFORE the operator install; S15-37) |
 | `node-pools/` | The `KafkaNodePool` profiles — `local` (explicitly non-HA), `ha-test` (3-member quorum), `prod-like` (target topology, never deployed on single-node kind); contract in `node-pools/README.md` (S15-37) |
+| `storage/` | The broker storage contract — StorageClass decision, capacity envelope, PVC lifecycle, expansion procedure, scheduling (`README.md`, S15-39) |
 | `kafka.yaml` | The `Kafka` CR — cluster identity, version/image pins, the internal TLS listener surface, the entity operators, the broker config baseline (S15-38) |
 
 ## The Kafka CR contract (S15-38)
@@ -95,11 +96,20 @@ the compatibility re-check together (ADR-030 §2, S15-51).
   `kubectl apply --dry-run=server` and deploy live on kind — Kafka CR Ready,
   bootstrap DNS + per-broker advertised endpoints resolvable, a client metadata
   test from a pod outside the Kafka namespace, no external Service/Ingress.
+- **Storage gate** — `scripts/check-kafka-storage.sh` (CI job
+  `kafka-storage-gate`, S15-39): the storage contract document sections and
+  decisions, persistent-claim-only volumes with explicit `deleteClaim: false`,
+  the reviewed size envelope, no template storage overrides, planted
+  self-test rejections.
+- **Live storage drill** (S15-39, recorded in the Sprint 15 devlog): PVC
+  Bound/RWO on `standard`; the JBOD volume carries `log.dirs` +
+  `metadata.log.dir`; a TLS produce/consume round trip (acks=all) from a
+  separate namespace; data survives a broker pod restart, a Kafka CR deletion
+  and a KafkaNodePool deletion; cluster recreation reuses the same volume and
+  reads the same records back.
 
 ## Not in this directory
 
-- **Broker storage sizing/expansion** — S15-39 (the pools' `storage` blocks
-  are the base contract; `deleteClaim: false` is pinned there).
 - **Durability/replication tuning + resource limits** — S15-40 (owns the
   config evolution flagged above).
 - **Topics / users / ACLs** — S15-41 (`infra/kafka/topics/`), S15-42

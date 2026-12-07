@@ -195,18 +195,27 @@ Strimzi Operator/CRD Ready
 
 ## 7. Storage and resources
 
-- Per-broker **`persistent-claim`** volumes — one individual PVC per broker, never a shared RWX
-  volume (`S15-39`); the kind profiles use the same `standard` StorageClass
-  (rancher.io/local-path) that PostgreSQL uses on kind.
+- Per-broker **`persistent-claim`** volumes — one individual PVC per JBOD volume,
+  never a shared RWX volume (structurally impossible: the pinned 1.3.1 jbod schema
+  has no `existingClaim`); the kind profiles use the same `standard` StorageClass
+  (rancher.io/local-path) that PostgreSQL uses on kind. The full reviewed contract —
+  StorageClass decision, capacity envelope, PVC lifecycle, expansion procedure,
+  scheduling — lives in `infra/kafka/cluster/storage/README.md` (S15-39) and is
+  gate-enforced (`scripts/check-kafka-storage.sh`, CI `kafka-storage-gate`).
 - `deleteClaim: false` is set explicitly on every volume: the 1.3.1 schema default is already
   `false`, and the explicit pin means a future default change can never silently alter the
-  durability contract. PVCs survive Kafka CR deletion and app rollback; data survives pod
-  restart and reschedule (verified in `S15-39`).
-- Capacity on kind local-path is an **accounting envelope, not a quota**; expansion follows the
-  CSI/StorageClass online-resize procedure where supported (`S15-39`).
+  durability contract. **Verified live (S15-39 drill):** the PVC survives a broker pod
+  restart, a `Kafka` CR deletion and even a `KafkaNodePool` deletion (the PVC carries no
+  `ownerReference`; the StrimziPodSet is owned by the node pool, not the CR); records
+  written before the restart consume back unchanged after it.
+- Capacity on kind local-path is an **accounting envelope, not a quota**; the kind
+  StorageClass reports `allowVolumeExpansion: false` (verified), so in-place resize is
+  rejected there — growing the envelope is a documented contract change; the online-resize
+  procedure for expansion-capable classes is recorded in `storage/README.md` (S15-39).
+- The JBOD volume mounts at `/var/lib/kafka/data-0` (ext4) and carries both `log.dirs` and
+  `metadata.log.dir` (`kraftMetadata: shared` — the official single-volume layout).
 - Requests/limits and JVM heap are sized per profile so the whole stack fits the kind node
-  (`S15-37`, `S15-40`); scheduling behaviour on volume/node unavailability is checked in
-  `S15-39`.
+  (`S15-37`, `S15-40`).
 
 ---
 
@@ -242,7 +251,9 @@ unsupported downgrade).
 ## 10. Limits and honest non-claims
 
 - The `local` profile is **not HA** and gives no survivability guarantee: a pod loss takes the
-  broker and its PVC with it; the app fails closed (the outbox retains events, the recovery
+  broker — and with quorum 1, the whole cluster — down until the pod is replaced; the PVC
+  itself survives pod loss and re-attaches to the replacement (verified in `S15-39`), but no
+  second voter keeps serving. The app fails closed (the outbox retains events, the recovery
   scheduler re-publishes), never a silent fallback.
 - The `ha-test` quorum on a single-node kind cluster is a **pod-level demo**, not a
   production-HA claim; `prod-like` is documented but not deployed locally.
