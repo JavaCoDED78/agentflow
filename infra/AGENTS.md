@@ -21,7 +21,11 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
   `scripts/check-kafka-cluster.sh` + CI `kafka-cluster-gate`) and the broker
   durability split (S15-40 — `ha-durability-overlay.yaml`, a JSON Merge Patch
   putting the HA RF 3 / min-ISR 2 replication keys on top of that baseline; gate
-  `scripts/check-kafka-durability.sh` + CI `kafka-durability-gate`) — never in
+  `scripts/check-kafka-durability.sh` + CI `kafka-durability-gate`) and the
+  declared topic surface (`topics/` — the `KafkaTopic` CRs for the eight
+  catalogue topics + the 1:1 DLQ mirror, catalogue mapping in its README,
+  S15-41; `auto.create.topics.enable: false` in the CR baseline; gate
+  `scripts/check-kafka-topics.sh` + CI `kafka-topics-gate`) — never in
   the app namespace; the GitOps wiring for the cluster stage is S15-52.
   `monitoring/` (S13-24)
   holds the broker-side JMX rule set (`jmx-exporter-kafka.yaml`, closed

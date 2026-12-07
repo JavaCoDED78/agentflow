@@ -826,6 +826,44 @@ Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
 runner's `python3` ships it, and a development host whose `python3` lacks it
 falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
 
+## `check-kafka-topics.sh` (S15-41)
+
+The Kafka declared-topic-surface gate — the acceptance check for S15-41 (the
+topic catalogue as `KafkaTopic` CRs, the 1:1 DLQ mirror and the no-auto-creation
+contract). It is read-only over the repository except for its own temp directory
+(deleted on exit).
+
+```bash
+bash scripts/check-kafka-topics.sh
+bash scripts/check-kafka-topics.sh --help
+```
+
+It asserts the topic surface has landed. Over `infra/kafka/topics/*.yaml`: the
+eight catalogue topics (the plan §7 six plus the S11-05 `run-resumed`/
+`run-rejected` additions) each have exactly one v1 `KafkaTopic` CR whose
+`spec.topicName` matches the catalogue name, plus the 1:1 DLQ mirror (one
+`.dlq` counterpart per catalogue topic), no extra CRs, DNS-1123-safe unique
+`metadata.name`s, the `agentflow-kafka` namespace + `strimzi.io/cluster`
+association labels, pinned partitions (event 3 / DLQ 1), `spec.replicas` and
+per-topic `min.insync.replicas` absent (RF/min ISR inherit the profile broker
+config), and the config carrying exactly `retention.ms` / `retention.bytes` /
+`cleanup.policy` / `max.message.bytes` at the catalogue values (event 7 days /
+512 MiB, DLQ 30 days / 128 MiB — strictly longer window, strictly smaller cap;
+`delete`; 256 KiB). Over `docs/architecture/kafka-topics.md`: every pinned name
+still appears (a catalogue/manifest drift fails). Over the `Kafka` CR:
+`auto.create.topics.enable: false` and the per-topic cap strictly below the
+broker `message.max.bytes`. Six self-tests prove the gate fails on a planted
+auto-create flip, an undocumented re-partition, a planted per-topic `min.insync.replicas`, a deleted DLQ CR, a shrunk EVENT retention window and a
+planted `spec.replicas`. It is the local S15-41 acceptance check; the topic
+design lives in ADR-030 §8 and `docs/architecture/kafka-topics.md` /
+`kafka-kubernetes.md` §6, the catalogue mapping in `infra/kafka/topics/README.md`.
+The same gate runs in the CI `kafka-topics-gate` job
+(`.github/workflows/security.yml`).
+
+Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
+runner's `python3` ships it, and a development host whose `python3` lacks it
+falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

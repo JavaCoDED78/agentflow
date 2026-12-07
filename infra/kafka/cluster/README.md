@@ -46,12 +46,16 @@ this directory owns the manifests.
   baseline (all 1), mirroring the official `kafka-single-node` example: on the
   single-node local profile an internal topic with RF > 1 cannot form, so
   `__consumer_offsets` and the transaction state log must be RF 1. The shared
-  safety/limit keys (`unclean.leader.election.enable=false`, bounded
-  `message.max.bytes`, pinned network/io thread counts) sit alongside them and
-  are correct for every profile. **The durability split landed with S15-40**:
-  the HA profiles apply `ha-durability-overlay.yaml` (RF 3 /
-  `min.insync.replicas` 2); the per-topic settings of the S15-41 catalogue
-  build on this baseline.
+  safety/limit keys (`unclean.leader.election.enable=false`,
+  `auto.create.topics.enable=false` — the declared topic surface is the only
+  surface, S15-41, bounded `message.max.bytes`, pinned network/io thread
+  counts) sit alongside them and are correct for every profile. **The
+  durability split landed with S15-40**: the HA profiles apply
+  `ha-durability-overlay.yaml` (RF 3 / `min.insync.replicas` 2); the per-topic
+  settings of the catalogue **landed with S15-41** in the sibling
+  `infra/kafka/topics/` — the `KafkaTopic` CRs build on this baseline and
+  inherit RF/min ISR from it (`spec.replicas` / per-topic `min.insync.replicas`
+  deliberately absent there).
 
 ## Image pin source of truth (the S15-38 decision)
 
@@ -119,8 +123,9 @@ the compatibility re-check together (ADR-030 §2, S15-51).
 
 ## Not in this directory
 
-- **Topics / users / ACLs** — S15-41 (`infra/kafka/topics/`), S15-42
-  (`infra/kafka/users/`).
+- **Topics** — landed with S15-41 in the sibling `infra/kafka/topics/` (the
+  `KafkaTopic` CRs + the catalogue mapping; gate `scripts/check-kafka-topics.sh`).
+  **Users / ACLs** — S15-42 (`infra/kafka/users/`).
 - **TLS/SASL client hardening + rotation** — S15-43; **Spring Kafka client
   wiring** — S15-44; **NetworkPolicy** — S15-45 (`infra/kafka/security/`);
   **monitoring** — S15-46/47; **Argo CD GitOps wiring for this stage** —

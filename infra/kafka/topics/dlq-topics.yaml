@@ -1,0 +1,191 @@
+# AgentFlow Kafka topics — the DLQ KafkaTopic CRs (S15-41, S06-11).
+#
+# One `.dlq` counterpart per catalogue topic — the 1:1 mirror rule. The
+# catalogue (docs/architecture/kafka-topics.md) routes permanent/malformed
+# messages to a PER-TOPIC dead letter ("Retry + DLQ": investigation, never
+# unbounded retry); ADR-030 §8 commits the DLQ topics as bounded,
+# investigation-only surface. The uniform mirror needs no per-topic exclusion
+# decisions: every catalogue topic has exactly one `.dlq` topic, gate-enforced.
+#
+# What a DLQ topic IS and IS NOT:
+# - BOUNDED evidence: retention 30 days + a 128 MiB byte cap — the oldest
+#   evidence expires by design; a DLQ topic is never an infinite retry queue
+#   (the acceptance criterion). Draining/reprocessing is an explicit operator
+#   action (docs/runbooks/kafka-operations.md), never automatic.
+# - NOT public: the cluster exposes ONE internal TLS listener (S15-38); the
+#   DLQ access restriction completes with S15-42 (KafkaUser ACLs — no runtime
+#   identity gets DLQ write in the planned matrix; the operations identity is
+#   the bounded investigation scope).
+# - The CURRENT disposition path is the database `dlq_messages` table (S06-11,
+#   S12-10): it stores a pointer (`event_id`) to the original event, never the
+#   payload inline. These KafkaTopic CRs declare the transport-side dead-letter
+#   surface committed by ADR-030 §8; no runtime producer publishes to them
+#   today (auto topic creation is disabled cluster-wide — `auto.create.topics.
+#   enable: false` in the Kafka CR — so an undeclared write can never materialise
+#   a topic either).
+#
+# Sizing: 1 partition (dead letters are rare, investigation-only; a per-key
+# order is trivially preserved on a single partition), retention 30 days +
+# 128 MiB cap (the catalogue's "longer window, e.g. 30 days" default; the byte
+# cap keeps the headroom arithmetic in README.md intact). `spec.replicas`
+# absent — RF follows the profile broker config (local 1 / HA 3), exactly like
+# the event topics.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-run-requested-v1-dlq
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Dead letters of agentflow.workflow.run-requested.v1 — investigation only.
+  partitions: 1
+  topicName: agentflow.workflow.run-requested.v1.dlq
+  config:
+    retention.ms: 2592000000
+    retention.bytes: 134217728
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-step-ready-v1-dlq
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Dead letters of agentflow.workflow.step-ready.v1 — investigation only.
+  partitions: 1
+  topicName: agentflow.workflow.step-ready.v1.dlq
+  config:
+    retention.ms: 2592000000
+    retention.bytes: 134217728
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-run-cancelled-v1-dlq
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Dead letters of agentflow.workflow.run-cancelled.v1 — investigation only.
+  partitions: 1
+  topicName: agentflow.workflow.run-cancelled.v1.dlq
+  config:
+    retention.ms: 2592000000
+    retention.bytes: 134217728
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-run-finished-v1-dlq
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Dead letters of agentflow.workflow.run-finished.v1 — investigation only.
+  partitions: 1
+  topicName: agentflow.workflow.run-finished.v1.dlq
+  config:
+    retention.ms: 2592000000
+    retention.bytes: 134217728
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-run-resumed-v1-dlq
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Dead letters of agentflow.workflow.run-resumed.v1 — investigation only.
+  partitions: 1
+  topicName: agentflow.workflow.run-resumed.v1.dlq
+  config:
+    retention.ms: 2592000000
+    retention.bytes: 134217728
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-run-rejected-v1-dlq
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Dead letters of agentflow.workflow.run-rejected.v1 — investigation only.
+  partitions: 1
+  topicName: agentflow.workflow.run-rejected.v1.dlq
+  config:
+    retention.ms: 2592000000
+    retention.bytes: 134217728
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-document-ingestion-requested-v1-dlq
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Dead letters of agentflow.document.ingestion-requested.v1 — investigation only.
+  partitions: 1
+  topicName: agentflow.document.ingestion-requested.v1.dlq
+  config:
+    retention.ms: 2592000000
+    retention.bytes: 134217728
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-document-indexed-v1-dlq
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Dead letters of agentflow.document.indexed.v1 — investigation only.
+  partitions: 1
+  topicName: agentflow.document.indexed.v1.dlq
+  config:
+    retention.ms: 2592000000
+    retention.bytes: 134217728
+    cleanup.policy: delete
+    max.message.bytes: 262144

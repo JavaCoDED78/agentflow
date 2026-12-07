@@ -50,9 +50,10 @@ boundary — *who produces, who consumes, and on what key*.
 
 ## The topics
 
-Six topics today, all owned by the `messaging` module (envelope + topic namespace).
+Eight topics today, all owned by the `messaging` module (envelope + topic namespace).
 The consumer column names the module whose worker consumes the topic; the producer
-column names the module that publishes it through the outbox (`ADR-004`).
+column names the module that publishes it through the outbox (`ADR-004`). Every
+catalogue topic has exactly one `.dlq` counterpart — the DLQ mirror below.
 
 | Topic (name · `vN`) | Aggregate | Partition key | Producer → Consumer | Purpose |
 |---|---|---|---|---|
@@ -70,6 +71,78 @@ column names the module that publishes it through the outbox (`ADR-004`).
 > `engineering-conventions.md`). A breaking change to a topic's key or payload
 > creates a **new major version** (`...v2`), never an in-place change
 > (`contracts/AGENTS.md`). New event types are additive.
+
+### DLQ topics — the 1:1 mirror (S06-11, S15-41)
+
+Every catalogue topic has exactly one dead-letter counterpart, named
+`<topic>.dlq` — the uniform mirror rule (the "Retry + DLQ" policy below routes
+permanent/malformed messages to a **per-topic** dead letter; ADR-030 §8
+commits the DLQ topics as bounded, investigation-only surface):
+
+| Source topic | DLQ topic |
+|---|---|
+| `agentflow.workflow.run-requested.v1` | `agentflow.workflow.run-requested.v1.dlq` |
+| `agentflow.workflow.step-ready.v1` | `agentflow.workflow.step-ready.v1.dlq` |
+| `agentflow.workflow.run-cancelled.v1` | `agentflow.workflow.run-cancelled.v1.dlq` |
+| `agentflow.workflow.run-finished.v1` | `agentflow.workflow.run-finished.v1.dlq` |
+| `agentflow.workflow.run-resumed.v1` | `agentflow.workflow.run-resumed.v1.dlq` |
+| `agentflow.workflow.run-rejected.v1` | `agentflow.workflow.run-rejected.v1.dlq` |
+| `agentflow.document.ingestion-requested.v1` | `agentflow.document.ingestion-requested.v1.dlq` |
+| `agentflow.document.indexed.v1` | `agentflow.document.indexed.v1.dlq` |
+
+What a DLQ topic is **not**: not a retry queue. Its retention is bounded by
+time AND bytes (30 days / 128 MiB — the table below), evidence expires by
+design, and draining/reprocessing is an explicit operator action
+(`docs/runbooks/kafka-operations.md`, planned with S15-53), never automatic. What it is **not**
+either: public — the cluster exposes one internal TLS listener (S15-38), and
+the access restriction completes with S15-42 (KafkaUser ACLs: no runtime
+identity receives DLQ write in the planned matrix; the operations identity is
+the bounded investigation scope). The **current disposition path** is the
+database `dlq_messages` table (S06-11, S12-10 — a pointer (`event_id`) to the
+original event, never the payload inline); no runtime producer publishes to
+the `.dlq` topics today, and auto topic creation is disabled cluster-wide
+(`auto.create.topics.enable: false` in the `Kafka` CR), so an undeclared write
+can never materialise a topic.
+
+---
+
+## Declared surface — the KafkaTopic CRs (S15-41)
+
+The topics above are provisioned on the Kubernetes cluster **only** as
+declared `KafkaTopic` CRs in [`infra/kafka/topics/`](../../infra/kafka/topics/)
+(README there carries the full catalogue mapping: CR ↔ row, key, owner, every
+pinned value and its rule). The contract this creates:
+
+- **Provisioned before the app rollout.** The GitOps stage applies the CRs
+  after the cluster is Ready and before any application workload (ADR-030
+  sequencing; `infra/kafka/operator/README.md`). "Все используемые
+  приложением topics provisioned до rollout приложения" holds by construction.
+- **No automatic topic creation.** `auto.create.topics.enable: false` in the
+  `Kafka` CR — a runtime producer referencing an undeclared topic fails
+  instead of silently creating a new topic with a stranded consumer (failure
+  mode "One name" above). The Topic Operator creates topics through explicit
+  admin calls from the CRs — declarations, not auto-creation.
+- **Pinned sizing.** Partitions: event topics `3` (the intersection of the
+  catalogue's dev/local `1`–`3` and MVP `3`–`6` ranges), DLQ topics `1`
+  (investigation-only). A partition-count change requires this document + the
+  manifest + `scripts/check-kafka-topics.sh` in the same PR, after a
+  key-ordering assessment — the gate rejects an undocumented change.
+- **RF / min ISR inherit the profile.** `spec.replicas` and a per-topic
+  `min.insync.replicas` are deliberately absent on every CR: the replication
+  factor follows the profile broker config `default.replication.factor`
+  (`local` 1 / HA overlay 3 — S15-40, ADR-030 §9; the pinned 1.3.1 CRD
+  documents the inheritance), and min ISR follows the broker value (local 1 /
+  HA 2). A topic-level pin would bake a profile-specific value into a
+  profile-agnostic manifest.
+- **Gate-enforced.** `scripts/check-kafka-topics.sh` (CI `kafka-topics-gate`)
+  checks catalogue coverage (one CR per topic + the 1:1 DLQ mirror, no
+  extras), the CR shape and labels, the pinned config values, the
+  cross-file `auto.create.topics.enable: false` and the per-topic cap below
+  the broker cap, plus planted-tampering self-tests.
+- **Internal topics are separate.** `__consumer_offsets` and the transaction
+  state log are broker-managed (their replication follows the same baseline /
+  overlay) and sit outside the declared surface; their replication factor is
+  verified separately in the cluster drills.
 
 ---
 
@@ -197,8 +270,8 @@ PR that updates this document.
 | **Partitions — dev / local** | `1`–`3`, replication factor `1` (single-node KRaft) | enough to exercise key-based routing without over-provisioning; the S01-14 compose acceptance smoke used `--partitions 1`. |
 | **Partitions — MVP** | `3`–`6` | the plan's MVP target (§7); a small non-zero count so partition key behaviour is real. |
 | **Partitions — production** | derived from a load test + distribution keys (not hard-coded) | distribution is by `tenantId:runId` / `tenantId:documentId`; the count follows measured throughput and even-ness. |
-| **Retention — workflow & document topics** | bounded window, e.g. `7 days` (default) | long enough for a consumer to catch up after an outage and for ordered replay of a run; an event-log, not a compacted key-value store. |
-| **Retention — DLQ topics** | longer window, e.g. `30 days` (default), drained by an operator | messages are evidence for investigation, not to be reprocessed by default. |
+| **Retention — workflow & document topics** | bounded window, e.g. `7 days` (default) — declared as `retention.ms: 604800000` + a `512 MiB` byte cap on every event CR | long enough for a consumer to catch up after an outage and for ordered replay of a run; an event-log, not a compacted key-value store. The byte cap keeps the per-broker log volume inside the ~70% storage headroom at full retention (`infra/kafka/topics/README.md`). |
+| **Retention — DLQ topics** | longer window, e.g. `30 days` (default), drained by an operator — declared as `retention.ms: 2592000000` + a `128 MiB` byte cap on every `.dlq` CR | messages are evidence for investigation, not to be reprocessed by default. Bounded by time AND bytes — a DLQ topic can never become an infinite retry queue. |
 
 The per-run ordering guarantee raises the retention floor: retention must cover the
 worst-case consumer catch-up window, or a restarted consumer could replay an event
@@ -279,6 +352,9 @@ What is **never** monitored through these: no `tenantId`, `runId`, `documentId` 
 
 ## Related
 
+- [`infra/kafka/topics/`](../../infra/kafka/topics/) — the declared topic surface:
+  the `KafkaTopic` CRs (S15-41) and the catalogue mapping (CR ↔ row, every pinned
+  value and its rule); gate `scripts/check-kafka-topics.sh` (CI `kafka-topics-gate`).
 - [`module-map.md`](./module-map.md) — the module that owns each topic (`messaging`) and
   each consumer (`workflowexecution`, `ingestion`) and the allowed dependency edges.
 - [`module-api.md`](./module-api.md) — the `messaging` public API boundary

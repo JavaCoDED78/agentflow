@@ -168,12 +168,20 @@ Strimzi Operator/CRD Ready
 ## 6. Topics, users and durability policy
 
 - Topics exist only as declared **`KafkaTopic` CRs** provisioned before the app rollout
-  (`S15-41`); runtime producers never create topics. The catalogue — six workflow topics, two
-  document topics, partition key `tenantId:<aggregateId>` — lives in
-  [`kafka-topics.md`](./kafka-topics.md); partition-count changes require a key-ordering
-  assessment.
-- **DLQ topics** are separate CRs with bounded access and a longer retention window — evidence
-  for investigation, never an infinite retry queue (`S06-11`, `S15-41`).
+  (`S15-41` — landed: `infra/kafka/topics/`, 16 CRs = the eight catalogue topics + the 1:1 DLQ
+  mirror); runtime producers never create topics — `auto.create.topics.enable: false` in the
+  `Kafka` CR. The catalogue — six workflow topics, two document topics, partition key
+  `tenantId:<aggregateId>` — lives in [`kafka-topics.md`](./kafka-topics.md); partition-count
+  changes require a key-ordering assessment. `scripts/check-kafka-topics.sh` (CI
+  `kafka-topics-gate`) enforces the catalogue coverage, the CR shape and pinned config, the
+  RF/min-ISR inheritance and the auto-creation flag.
+- **DLQ topics** are separate CRs — one `.dlq` counterpart per catalogue topic (the 1:1 mirror
+  rule) — with bounded access and a longer retention window (30 days / 128 MiB byte cap) —
+  evidence for investigation, never an infinite retry queue (`S06-11`, `S15-41`).
+- The topic CRs carry **no replication pins**: `spec.replicas` and a per-topic
+  `min.insync.replicas` are deliberately absent — RF/min ISR inherit the profile broker config
+  (the table below; the pinned 1.3.1 CRD documents the inheritance), so one manifest set is
+  correct on every profile.
 - Durability per profile (`ADR-030` §9, `S15-40`):
 
 | Concern | `local` | `ha-test` / `prod-like` |

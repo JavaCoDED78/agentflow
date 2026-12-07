@@ -4,6 +4,8 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-41 — Topic catalogue as KafkaTopic CRs, DLQ topics and the topics gate (P0)](#s15-41--topic-catalogue-as-kafkatopic-crs-dlq-topics-and-the-topics-gate-p0)
+- [S15-40 — Broker durability, replication and resource limits (P0)](#s15-40--broker-durability-replication-and-resource-limits-p0)
 - [S15-39 — Persistent storage for Kafka brokers (P0)](#s15-39--persistent-storage-for-kafka-brokers-p0)
 - [S15-38 — Kafka Cluster CR and internal listeners (P0)](#s15-38--kafka-cluster-cr-and-internal-listeners-p0)
 - [S15-37 — KRaft topology and KafkaNodePool profiles (P0)](#s15-37--kraft-topology-and-kafkanodepool-profiles-p0)
@@ -2284,3 +2286,64 @@ S15-38 landed the `Kafka` CR with the single-node local config baseline; S15-40 
 - **No client authentication in the drill** — the client used the cluster CA truststore; SCRAM-SHA-512 `KafkaUser` identities, ACLs and NetworkPolicy are S15-42/S15-43/S15-45.
 - **The local profile honestly promises no durability** — RF/min ISR 1 is correct for a single node, not a weakness; the split exists precisely so the local default never implies HA it cannot deliver.
 - **No ADR decision changed** — ADR-030 §9 already covered the target; this task lands the config, the gate and the verified evidence.
+
+---
+
+## S15-41 — Topic catalogue as KafkaTopic CRs, DLQ topics and the topics gate (P0)
+
+### What changed
+
+**infra/kafka/topics/workflow-topics.yaml** (new) — six `KafkaTopic` CRs, the workflow half of the catalogue: `run-requested`, `step-ready`, `run-cancelled`, `run-finished` (the plan §7 four) plus `run-resumed` and `run-rejected` (the S11-05 evolution the catalogue already carried). Every event CR: `spec.partitions: 3` (parallelism headroom for the step fan-out, pinned so a re-apply never silently re-shards a keyed stream), `spec.topicName` equal to the catalogue name (DNS-1123-safe `metadata.name` derived from it), and a config carrying EXACTLY the four catalogue keys — `retention.ms: 604800000` (7 days), `retention.bytes: 536870912` (512 MiB), `cleanup.policy: delete`, `max.message.bytes: 262144` (256 KiB — the bounded envelope cap; the broker default is 1 MiB, so the per-topic pin is strictly tighter). `spec.replicas` and per-topic `min.insync.replicas` are deliberately ABSENT: replication policy stays in the node pools + HA overlay (S15-40) as its single source, and the CRs stay profile-agnostic — local materialises RF 1 / min ISR 1, HA materialises RF 3 / min ISR 2 without touching a single topic CR.
+
+**infra/kafka/topics/document-topics.yaml** (new) — the two document topics (`ingestion-requested`, `indexed`) with the identical event profile.
+
+**infra/kafka/topics/dlq-topics.yaml** (new) — the 1:1 DLQ mirror: one `<topic>.dlq` CR per catalogue topic (8 total), uniform naming instead of a per-topic DLQ naming decision. The mirror profile is deliberately TIGHTER than the source: `partitions: 1` (a DLQ is an investigation store, not a second firehose — ordering per key is preserved on one partition), `retention.ms: 2592000000` (30 days — strictly longer than the 7-day source window, so diagnostic evidence outlives the topic it came from), `retention.bytes: 134217728` (128 MiB — a bounded access envelope: ADR-030 §8 "evidence for investigation, never an infinite retry queue"), `cleanup.policy: delete`, `max.message.bytes: 262144` (256 KiB — the SAME bounded envelope cap as the event topics: a failed message must stay storable verbatim for investigation; the DLQ's boundedness comes from its byte cap + window, not from a smaller message envelope). Same inheritance rule: no per-topic RF/min-ISR.
+
+**infra/kafka/topics/README.md** (new) — the catalogue mapping the task asks for: every topic ↔ its producing/consuming module ↔ its `docs/architecture/kafka-topics.md` row, the DLQ mirror rule, the retention rationale, and the invariant that replication keys are inherited, never pinned per topic.
+
+**infra/kafka/cluster/kafka.yaml** — one config key added: `auto.create.topics.enable: false`. The declared surface is now exhaustive: a runtime producer with a typo'd topic name gets `UNKNOWN_TOPIC_OR_PARTITION` (a visible failure) instead of silently creating a phantom topic outside GitOps. ADR-030 §8: "Runtime producers never create topics."
+
+**scripts/check-kafka-topics.sh** (new) — the acceptance gate (bash + python3 + PyYAML, read-only over the repo except its own temp dir, exit 0 pass / 1 fail / 2 usage), six checks:
+1. **Surface completeness** — exactly the 16 expected CRs (6 workflow + 2 document events, 8 DLQ mirrors), no extras, no missing; every `spec.topicName` matches its catalogue name and every `metadata.name` is DNS-1123-safe and unique.
+2. **Catalogue cross-check** — every pinned name still appears in `docs/architecture/kafka-topics.md` (a manifest/catalogue drift fails).
+3. **Shape** — `agentflow-kafka` namespace + `strimzi.io/cluster` association label on every CR; pinned partitions (event 3 / DLQ 1); `spec.replicas` and per-topic `min.insync.replicas` absent (inheritance is the contract).
+4. **Config exactness** — per-topic config carries exactly the four catalogue keys at the catalogue values; DLQ window strictly longer than the event window, DLQ `retention.bytes` strictly smaller than the event's.
+5. **Broker-side consistency** — `auto.create.topics.enable: false` on the `Kafka` CR; every per-topic `max.message.bytes` strictly below the broker `message.max.bytes`.
+6. **Self-tests** — planted tampering must be REJECTED: the auto-create key flipped to true, an undocumented re-partition, a planted per-topic `min.insync.replicas`, a deleted DLQ CR, a shrunk EVENT retention window, a planted `spec.replicas`. Every plant asserts its anchor is unique before flipping. A gate that cannot fail is not a gate.
+
+Interpreter note: same class as the sibling gates — the checker needs PyYAML; the CI runner's `python3` ships it, and on a dev host whose `python3` lacks it the script falls back through candidate interpreters and honours `AGENTFLOW_GATE_PYTHON`.
+
+**.github/workflows/security.yml** — new `kafka-topics-gate` job (read-only over the checkout, no `${{ github.event.* }}` input — nothing untrusted reaches a run), header comment updated. `actionlint` v1.7.12 passes on the workflow.
+
+**docs/architecture/kafka-topics.md** — the S15-41 sync note (the declared surface is now materialised as CRs), the DLQ retention row in the retention table, and Related links. **docs/architecture/kafka-kubernetes.md** — §6 rewritten: topics are declared CRs owned by the Topic Operator, the surface is 8 catalogue + 8 DLQ, auto-creation is off. **infra/kafka/cluster/README.md** — the broker-config bullet now includes the auto-create key; the topics/users bullet points at the landed `infra/kafka/topics/`. **infra/AGENTS.md** — the `kafka/` tree gains the `topics/` entry. **scripts/README.md** — the new gate section. **CHANGELOG.md** + this devlog — the entries.
+
+### Why
+
+- The plan §7 topic table plus the S11-05 evolution (`run-resumed`/`run-rejected`) is the canonical surface; `KafkaTopic` CRs make it declarative, GitOps-managed and gate-enforced instead of an operator convention. ADR-030 §8 already decided "topics exist only as declared CRs provisioned before the app rollout" — this task lands it.
+- `auto.create.topics.enable: false` closes the silent-creation path: with auto-create on, a typo'd producer topic name would mint an unmanaged topic outside GitOps (and on HA profiles a phantom RF-1 topic inside an RF-3 cluster). The failure mode becomes a visible `UNKNOWN_TOPIC_OR_PARTITION` at the producer.
+- The DLQ mirror is 1:1 and uniformly named so no per-topic DLQ decision exists to drift; its tighter envelope (longer window, smaller storage cap, single partition) matches its purpose — bounded diagnostic evidence, never an infinite retry queue (ADR-030 §8).
+- Replication keys stay OUT of the topic CRs on purpose: the local/HA divergence lives in exactly one place (node pools + overlay, S15-40). Pinning RF per topic would fork that policy into 16 files and silently break the overlay merge story.
+- The Strimzi Topic Operator owns the lifecycle (CRs are the desired state; GitOps is the only write path) — no manual `kafka-topics --create` / `kafka-configs` edits, consistent with the infra-as-code rule.
+
+### Verification (all run live in this session — kind cluster, Kubernetes v1.37.0, kind v0.33.0, Strimzi operator/chart 1.3.1, Kafka 4.3.1 image, committed manifests only)
+
+- **Static gate** — `scripts/check-kafka-topics.sh` exit 0: 16 CRs verified (shape, catalogue cross-check, config exactness, broker consistency); all six self-tests reject their planted tamper. Sibling gates (`check-kafka-cluster.sh`, `check-kafka-durability.sh`, `check-kafka-node-pools.sh`, `check-kafka-storage.sh`) exit 0 — no drift from S15-38/39/40. `actionlint` v1.7.12 on `security.yml`: exit 0.
+- **Live drill (fresh kind cluster)** — pinned chart 1.3.1: operator Ready, 10 Strimzi CRDs Established; `kubectl apply --dry-run=server` validated all 18 manifests (node pool + `Kafka` CR + 16 `KafkaTopic`) against the pinned CRDs; the `Kafka` CR reached Ready; the entity-operator Topic Operator brought all 16 `KafkaTopic` resources to Ready.
+- **Client drill (separate namespace `agentflow-drill`, TLS :9093)** — PKCS12 truststore built at runtime from the cluster CA secret, `apache/kafka:4.3.1` client image:
+  - `--list`: exactly the 16 declared topics (8 catalogue events + 8 `.dlq` mirrors) — no phantom topics.
+  - `--describe`: event topics `PartitionCount: 3`, DLQ `PartitionCount: 1`, `ReplicationFactor: 1` (local baseline); configs `retention.ms=604800000`, `retention.bytes=536870912`, `cleanup.policy=delete`, `max.message.bytes=262144` (events); `min.insync.replicas=1` broker-derived — the key is absent from the CRs, inheritance proven, not pinned.
+  - **Negative (no auto-creation)** — `console-producer --request-required-acks all` to the undeclared `agentflow.drill-undeclared-probe.v1`: `UNKNOWN_TOPIC_OR_PARTITION` + `TimeoutException` after max.block.ms; the follow-up `--list` confirms the topic was NOT created.
+  - **Round trip** — a unique probe payload produced with `--request-required-acks all` to `agentflow.workflow.run-requested.v1` and consumed back (fresh group, `--from-beginning`): payload found.
+  - **Internal topic** — `__consumer_offsets` at RF 1: the `offsets.topic.replication.factor` baseline is respected (it materialised after the round-trip consumer group joined).
+  - **Negative (TLS boundary)** — an unrelated self-signed truststore: `SslAuthenticationException: SSL handshake failed` / `PKIX path building failed` (exit 1). No cluster-CA trust material, no connection.
+  - **Idempotency** — re-applying `infra/kafka/topics/`: all 16 resources `unchanged`; `--describe` of `run-requested` byte-identical before/after (TopicId, partitions, RF, configs) — no surprise policy mutation.
+- **Teardown** — the drill namespace and the kind cluster were deleted through the idempotent scripts.
+
+### Honest limits (not done, deliberately)
+
+- **The drill ran on the local profile (1 broker, RF 1)** — the HA RF-3 / min-ISR-2 topic behaviour is covered by the S15-40 drill + gates, not re-run here; the CRs deliberately omit per-topic RF/min-ISR, so the profile overlay remains the single source of that policy.
+- **The DLQ topics are declared but unused** — no application code produces to or consumes from the `.dlq` topics yet; the in-app DLQ (S06-11) is DB-backed (`dlq_messages`, idempotent by `(consumer_name, event_id)`). These topics are the reserved transport surface for consumer-side DLQ routing; wiring the app to them is a future task.
+- **The gate is manifest-level** — the live cluster proves Topic Operator behaviour on the pinned 1.3.1 chart; a chart upgrade can change operator defaults (re-verify on upgrade, per `infra/kafka/cluster/README.md`).
+- **No client authentication in the drill** — TLS server authentication only (CA truststore); SCRAM-SHA-512 `KafkaUser` identities, ACLs and NetworkPolicy are S15-42/S15-43.
+- **shellcheck is not available on the host** — the gate script follows the proven sibling structure and was verified by real execution + self-tests; CI does not run shellcheck either (consistent with the sibling gates).
+- **No ADR decision changed** — ADR-030 §8 already covered the target; this task lands the CRs, the gate and the verified evidence.

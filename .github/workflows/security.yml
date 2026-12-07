@@ -59,6 +59,11 @@
 # bounded message size and thread limits, JVM heap inside the pod memory limit,
 # cross-consistency with the broker counts) is gated by the
 # `kafka-durability-gate` job.
+# S15-41: the declared Kafka topic surface (the eight catalogue topics + the
+# 1:1 DLQ mirror as v1 KafkaTopic CRs, pinned partitions/config, RF/min-ISR
+# inheritance — spec.replicas and per-topic min.insync.replicas absent,
+# auto topic creation disabled in the Kafka CR, per-topic message cap below
+# the broker cap) is gated by the `kafka-topics-gate` job.
 name: security
 
 on:
@@ -456,6 +461,29 @@ jobs:
         # self-tests prove the gate fails on planted tampering. The gate is the
         # local S15-40 acceptance check; see scripts/check-kafka-durability.sh.
         run: bash scripts/check-kafka-durability.sh
+
+  kafka-topics-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it).
+    name: kafka topics gate (S15-41)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kafka topics gate
+        # The committed declared topic surface (S15-41, ADR-030 §8): the eight
+        # catalogue topics + the 1:1 DLQ mirror as v1 KafkaTopic CRs (namespace
+        # agentflow-kafka, strimzi.io/cluster association, pinned partitions —
+        # event 3 / DLQ 1 — and pinned config: event retention 7 days / 512
+        # MiB, DLQ 30 days / 128 MiB, cleanup.policy delete, 256 KiB
+        # max.message.bytes below the broker 1 MiB cap); spec.replicas and
+        # per-topic min.insync.replicas absent (RF/min ISR inherit the profile
+        # broker config); the catalogue drift cross-check; and the Kafka CR
+        # pins auto.create.topics.enable: false; self-tests prove the gate
+        # fails on planted tampering. The gate is the local S15-41 acceptance
+        # check; see scripts/check-kafka-topics.sh.
+        run: bash scripts/check-kafka-topics.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

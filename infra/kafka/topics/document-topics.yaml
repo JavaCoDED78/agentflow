@@ -1,0 +1,49 @@
+# AgentFlow Kafka topics — the two document-ingestion KafkaTopic CRs (S15-41).
+#
+# Same design decisions as workflow-topics.yaml (full rationale in README.md):
+# pinned partitions (3 — the catalogue MVP range; a change needs the catalogue
+# + manifest + gate update in one PR), `spec.replicas` deliberately absent
+# (RF follows the profile broker config — local 1 / HA overlay 3, the pinned
+# 1.3.1 CRD documents the inheritance), no per-topic `min.insync.replicas`
+# (inherited: local 1 / HA 2), 7-day retention + 512 MiB byte cap,
+# `cleanup.policy: delete`, 256 KiB `max.message.bytes` (bounded envelope,
+# 4x tighter than the broker cap, far below replica.fetch.max.bytes).
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-document-ingestion-requested-v1
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Key: tenantId:documentId. API/outbox -> ingestion worker.
+  partitions: 3
+  topicName: agentflow.document.ingestion-requested.v1
+  config:
+    retention.ms: 604800000
+    retention.bytes: 536870912
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-document-indexed-v1
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Key: tenantId:documentId. Ingestion worker -> downstream (workflow execution / API).
+  partitions: 3
+  topicName: agentflow.document.indexed.v1
+  config:
+    retention.ms: 604800000
+    retention.bytes: 536870912
+    cleanup.policy: delete
+    max.message.bytes: 262144

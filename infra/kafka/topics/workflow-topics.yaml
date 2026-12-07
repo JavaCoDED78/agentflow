@@ -1,0 +1,157 @@
+# AgentFlow Kafka topics — the six workflow-event KafkaTopic CRs (S15-41).
+#
+# One CR per catalogue topic (docs/architecture/kafka-topics.md, S06-02). The
+# `strimzi.io/cluster: agentflow-kafka` label associates each CR with the
+# cluster (Strimzi 1.x shape — verified against the pinned 1.3.1 CRD schema
+# and the official 1.3.1 examples). `spec.topicName` carries the dotted
+# catalogue name (the metadata.name is a DNS-1123 label, so it cannot carry
+# dots).
+#
+# Design decisions shared by every CR in this directory (full rationale in
+# README.md):
+#
+# - `spec.partitions` is pinned (3 here) — the catalogue's MVP range; a change
+#   requires the catalogue + manifest + gate update in the same PR (the gate
+#   rejects an undocumented partition-count change; key ordering per
+#   `tenantId:<aggregateId>` must be re-assessed first).
+# - `spec.replicas` is DELIBERATELY ABSENT: the replication factor follows the
+#   profile's broker config `default.replication.factor` (local baseline 1,
+#   HA overlay 3 — S15-40). The pinned 1.3.1 CRD documents this inheritance
+#   ("When absent this will default to the broker configuration for
+#   default.replication.factor"). A profile-specific value must never be baked
+#   into a profile-agnostic manifest.
+# - `min.insync.replicas` is deliberately NOT in `spec.config`: the topic
+#   inherits the profile's broker-level value (local 1, HA overlay 2). Pinning
+#   it per topic would either break acks=all on the single-node local profile
+#   (an RF-1 topic can never reach ISR 2) or weaken the HA contract.
+# - Retention: 7 days + a 512 MiB byte cap (the catalogue default window; the
+#   byte cap keeps the per-broker log volume inside the ~70% storage headroom
+#   at full retention — the arithmetic is in README.md).
+# - `cleanup.policy: delete` — an event log, not a compacted key-value store.
+# - `max.message.bytes: 262144` (256 KiB) — the bounded JSON envelope is KB-scale
+#   (no secrets, full prompts or full documents — invariants 7/8); the cap is
+#   4x tighter than the broker `message.max.bytes` (1 MiB) and stays far below
+#   `replica.fetch.max.bytes` (broker default 1 MiB), so replication never
+#   fetches a record the topic would not accept.
+#
+# Partition keys are a producer-side convention (the outbox `event_key`,
+# catalogued per topic in README.md) — a topic does not store its key.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-run-requested-v1
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Key: tenantId:runId. API/outbox -> workflow execution worker.
+  partitions: 3
+  topicName: agentflow.workflow.run-requested.v1
+  config:
+    retention.ms: 604800000
+    retention.bytes: 536870912
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-step-ready-v1
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Key: tenantId:runId. Workflow engine -> workflow execution worker.
+  partitions: 3
+  topicName: agentflow.workflow.step-ready.v1
+  config:
+    retention.ms: 604800000
+    retention.bytes: 536870912
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-run-cancelled-v1
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Key: tenantId:runId. API/outbox -> workflow execution worker.
+  partitions: 3
+  topicName: agentflow.workflow.run-cancelled.v1
+  config:
+    retention.ms: 604800000
+    retention.bytes: 536870912
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-run-finished-v1
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Key: tenantId:runId. Workflow execution worker -> downstream.
+  partitions: 3
+  topicName: agentflow.workflow.run-finished.v1
+  config:
+    retention.ms: 604800000
+    retention.bytes: 536870912
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-run-resumed-v1
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Key: tenantId:runId. Workflow execution worker (approval decision) -> downstream (S11-05).
+  partitions: 3
+  topicName: agentflow.workflow.run-resumed.v1
+  config:
+    retention.ms: 604800000
+    retention.bytes: 536870912
+    cleanup.policy: delete
+    max.message.bytes: 262144
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-workflow-run-rejected-v1
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Key: tenantId:runId. Workflow execution worker (approval decision / expiry sweep) -> downstream (S11-05).
+  partitions: 3
+  topicName: agentflow.workflow.run-rejected.v1
+  config:
+    retention.ms: 604800000
+    retention.bytes: 536870912
+    cleanup.policy: delete
+    max.message.bytes: 262144
