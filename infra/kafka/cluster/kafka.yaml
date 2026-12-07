@@ -1,0 +1,100 @@
+# AgentFlow Kafka cluster — the Kafka CR (S15-38, ADR-030 §2/§6/§7).
+#
+# The cluster identity, the pinned Kafka version/image, the internal listener
+# surface and the broker config baseline. The node pools (who runs, how many,
+# where the data lives) live in node-pools/ — a pool belongs to this cluster
+# through the `strimzi.io/cluster: agentflow-kafka` label (Strimzi 1.x; the
+# Kafka CR carries no node-pool reference — verified against the pinned 1.3.1
+# CRD schema). Apply ONE pool profile together with this CR (local.yaml or
+# ha-test.yaml — mutually exclusive, see node-pools/README.md); prod-like is
+# the documented target, never deployed on the single-node kind cluster.
+#
+# Version/image pins (ADR-030 §2):
+# - version 4.3.1 — the Compose pin (apache/kafka:4.3.1, S01-12); one broker
+#   version across profiles. The 1.3.1 release publishes broker images for
+#   Kafka 4.2.0-4.3.2; 4.3.2 is the candidate for the next coordinated bump.
+# - image — the digest-pinned broker image from the official 1.3.1 release
+#   notes (the ADR-030 §2 record), verified resolvable 2026-12-07. The tag
+#   `1.3.1-kafka-4.3.1` was re-pushed after the release and resolves to a
+#   different index (sha256:a15f05b5...) — the digest is the source of truth
+#   here (immutable, official provenance; a tag is mutable). See the README's
+#   "Image pin source of truth" section and infra/kafka/operator/README.md
+#   (the operator chart's pin surface is tag-only — that asymmetry is
+#   deliberate: the CR field supports digests, the chart field does not).
+# - metadataVersion 4.3-IV0 — the Kafka 4.3-series metadata version (the
+#   official 1.3.1 examples pin the same value); unset, the operator defaults
+#   it from `version`.
+#
+# Listener surface (ADR-030 §6/§7 — S15-38 scope):
+# - ONE internal listener with TLS — the only client surface. `internal`
+#   type: cluster-internal only; no Ingress/NodePort/LoadBalancer anywhere
+#   (the MVP excludes external exposure by construction).
+# - No plaintext listener is published — the official Strimzi examples carry a
+#   `plain` listener; it is deliberately NOT copied here.
+# - Clients connect through the Strimzi-generated bootstrap Service
+#   `agentflow-kafka-kafka-bootstrap` (port 9093) and reach the per-broker
+#   advertised endpoints
+#   `agentflow-kafka-<id>.agentflow-kafka-kafka-brokers.agentflow-kafka.svc`
+#   (the headless brokers Service) — the default internal-listener DNS names.
+#   Pod IPs and host networking are excluded from client config; the
+#   advertised endpoint templates are deliberately NOT overridden.
+# - No authentication block yet: client authentication is SCRAM-SHA-512 via
+#   KafkaUser CRs — S15-42 (identities) / S15-43 (TLS+SASL hardening,
+#   truststore distribution, rotation) per ADR-030 §7. Listener
+#   NetworkPolicy peers are S15-45.
+#
+# Entity operators (the task's "entity/topic/user operators"): the 1.3.1
+# schema has no `enabled` switch — presence IS the enablement;
+# `topicOperator: {}` + `userOperator: {}` is the official 1.3.1 example
+# shape (all defaults). S15-41 (KafkaTopic CRs) and S15-42 (KafkaUser CRs)
+# depend on them. The watched namespace defaults to the cluster's namespace
+# (agentflow-kafka) — where those CRs live.
+#
+# Broker config baseline (S15-40 owns the evolution):
+# The five replication keys are pinned to the LOCAL baseline — mirroring the
+# official Strimzi 1.3.1 kafka-single-node example: on the single-node local
+# profile an internal topic with RF > 1 cannot form (one broker exists), so
+# the internal topics (__consumer_offsets, the transaction state log) must be
+# RF 1. S15-40 lands the durability split (ha-test/prod-like overlays:
+# RF 3 / min.insync.replicas 2) and the per-topic settings of the S15-41
+# catalogue; this baseline is what makes the default local profile correct.
+apiVersion: kafka.strimzi.io/v1
+kind: Kafka
+metadata:
+  name: agentflow-kafka
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+spec:
+  kafka:
+    # Pinned stack (ADR-030 §2): Kafka 4.3.1 — the Compose pin. One broker
+    # version across profiles; a bump changes both pins in one PR.
+    version: 4.3.1
+    # The Kafka 4.3-series metadata version (official 1.3.1 example shape).
+    metadataVersion: 4.3-IV0
+    # Digest-pinned broker image — official 1.3.1 release notes (ADR-030 §2),
+    # verified resolvable 2026-12-07. Never a floating tag, never `latest`.
+    image: quay.io/strimzi/kafka@sha256:3d3bd43298d606299a2ede84ffe926606d8f1ef90f32982429e0a32a8e91d85a
+    listeners:
+      # The ONE client surface: internal + TLS. Required keys per the 1.3.1
+      # CRD: name (^[a-z0-9]{1,11}$), port (>= 9092, not 9404/9999), type,
+      # tls. Authentication (SCRAM-SHA-512) lands with S15-42/S15-43.
+      - name: tls
+        port: 9093
+        type: internal
+        tls: true
+    config:
+      # Local baseline (official kafka-single-node example values) — the
+      # header explains why; S15-40 owns the durability split + overlays.
+      offsets.topic.replication.factor: 1
+      transaction.state.log.replication.factor: 1
+      transaction.state.log.min.isr: 1
+      default.replication.factor: 1
+      min.insync.replicas: 1
+  # Entity topic/user operators — pinned enabled (official example shape; the
+  # 1.3.1 schema has no enabled key). S15-41/S15-42 depend on them.
+  entityOperator:
+    topicOperator: {}
+    userOperator: {}

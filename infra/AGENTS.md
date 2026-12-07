@@ -10,10 +10,13 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
   dedicated `strimzi-system` namespace, scoped watch namespace `agentflow-kafka`,
   least-privilege RBAC, 10 v1-only CRDs; the GitOps AppProject/Application pair
   lives in the same directory). The cluster stage lives in `kafka/cluster/`: the
-  `agentflow-kafka` namespace manifest and the `KafkaNodePool` profiles
+  `agentflow-kafka` namespace manifest, the `KafkaNodePool` profiles
   (`node-pools/` — `local`, `ha-test`, `prod-like`, S15-37; gate
-  `scripts/check-kafka-node-pools.sh` + CI `kafka-node-pools-gate`); the Kafka
-  `Kafka` CR (cluster stage) lands there with S15-52 — never in the app namespace.
+  `scripts/check-kafka-node-pools.sh` + CI `kafka-node-pools-gate`) and the
+  `Kafka` CR (cluster identity, version/image pins, the internal TLS listener,
+  entity operators, config baseline — S15-38, `kafka.yaml`; gate
+  `scripts/check-kafka-cluster.sh` + CI `kafka-cluster-gate`) — never in the
+  app namespace; the GitOps wiring for the cluster stage is S15-52.
   `monitoring/` (S13-24)
   holds the broker-side JMX rule set (`jmx-exporter-kafka.yaml`, closed
   bounded-label set) and the README describing both local exporters (client-side
@@ -41,9 +44,10 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
   `agentflow-kafka`; its RBAC is least-privilege (no admin aggregation, no
   `cluster-admin`), external exposure is off by construction, and the Argo CD
   sync is never allowed to prune (CRDs are cluster-scoped and out of the
-  AppProject's namespace scope). The Kafka `Kafka` CR (cluster stage, `kafka/cluster/`,
-  `agentflow-kafka` namespace) is S15-52 — never in the app namespace, never a
-  floating tag, CRDs before any Kafka resource.
+  AppProject's namespace scope). The Kafka `Kafka` CR (cluster stage, `kafka/cluster/kafka.yaml`,
+  `agentflow-kafka` namespace) landed with S15-38 — never in the app namespace, never a
+  floating tag (the broker image is digest-pinned), CRDs before any Kafka resource; its Argo CD
+  wiring is S15-52.
 - **Helm / Kubernetes:** separate Deployments for API, workflow-worker and ingestion-worker from one image; the API does not start consumers, workers are not exposed through ingress; only the API is reachable from outside. Startup/readiness/liveness probes, requests/limits, least-privilege ServiceAccount. Migrations run as one controlled Job, not from every replica. HPA only after measurements; NetworkPolicy is P1.
 - **Actuator and ops endpoints** (metrics, DLQ) are not published externally without authorization and network restrictions.
 - **Observability configs:** Collector with a memory limit, batching and attribute filtering (prompts, documents and secrets are not exported); alerts with `for`, severity and a runbook link in `docs/runbooks/`; metric and Loki labels are bounded (`service`, `environment`), no IDs. Keep metric names consistent with the `observability` module.
