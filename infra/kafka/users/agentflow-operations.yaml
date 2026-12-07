@@ -1,0 +1,63 @@
+# AgentFlow Kafka users — the operations identity (S15-42).
+#
+# Serves operators, NOT a runtime role: the bounded investigation scope for
+# live-cluster diagnostics — the S15-40/S15-48 drill checks (DLQ evidence,
+# consumer lag, topic shapes). Read-only by construction:
+#
+# - topic Read + Describe + DescribeConfigs over the whole `agentflow.`
+#   namespace: the DLQ topics are investigation evidence ("read evidence only
+#   from the isolated operations identity" — kafka-topics.md "DLQ topics"),
+#   lag checks need Read, and the Kafka 4.x `kafka-topics --describe`
+#   shape-check tool fetches topic configs internally (DescribeConfigs —
+#   proven by the S15-42 live drill, see the ACL comment below).
+# - group Read over the same prefix: consumer-group diagnostics
+#   (`kafka-consumer-groups --describe`).
+#
+# The `agentflow.` prefix is namespace-bounded, NOT the `*` wildcard: the
+# S15-42 wildcard prohibition targets runtime identities, which must stay on
+# literal topic names (enforced by scripts/check-kafka-users.sh — only this
+# identity may use a pattern, and it is pinned to exactly `agentflow.`).
+# Operations holds NO Write/Create/Delete/Alter/ClusterAction ACL and no
+# cluster ACL: it can read evidence, never mutate anything. The full
+# operator procedures runbook is S15-53 (kafka-operations.md).
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: agentflow-operations
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      # Read + describe every catalogued/DLQ topic (bounded to the namespace).
+      # DescribeConfigs is part of the investigation scope: the Kafka 4.x
+      # `kafka-topics --describe` tool fetches topic configs internally, so
+      # without it the standard shape-check tool fails (verified by the S15-42
+      # live drill — broker log: "Denied operation = DESCRIBE_CONFIGS ... for
+      # request = DescribeConfigs"). Read-only and prefix-bounded like the
+      # rest of this identity: diagnostics, never mutation. Note that ACL
+      # listing itself (kafka-acls --list) needs a cluster-level DESCRIBE,
+      # which NO AgentFlow identity holds — ACL inspection stays at the
+      # Strimzi/operator level, not the runtime-identity level.
+      - resource:
+          type: topic
+          name: agentflow.
+          patternType: prefix
+        operations:
+          - Read
+          - Describe
+          - DescribeConfigs
+      # Consumer-group diagnostics over the same bounded prefix.
+      - resource:
+          type: group
+          name: agentflow.
+          patternType: prefix
+        operations:
+          - Read

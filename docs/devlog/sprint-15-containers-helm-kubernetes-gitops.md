@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-42 — KafkaUser identities, the ACL matrix and the users gate (P0)](#s15-42--kafkauser-identities-the-acl-matrix-and-the-users-gate-p0)
 - [S15-41 — Topic catalogue as KafkaTopic CRs, DLQ topics and the topics gate (P0)](#s15-41--topic-catalogue-as-kafkatopic-crs-dlq-topics-and-the-topics-gate-p0)
 - [S15-40 — Broker durability, replication and resource limits (P0)](#s15-40--broker-durability-replication-and-resource-limits-p0)
 - [S15-39 — Persistent storage for Kafka brokers (P0)](#s15-39--persistent-storage-for-kafka-brokers-p0)
@@ -2286,6 +2287,64 @@ S15-38 landed the `Kafka` CR with the single-node local config baseline; S15-40 
 - **No client authentication in the drill** — the client used the cluster CA truststore; SCRAM-SHA-512 `KafkaUser` identities, ACLs and NetworkPolicy are S15-42/S15-43/S15-45.
 - **The local profile honestly promises no durability** — RF/min ISR 1 is correct for a single node, not a weakness; the split exists precisely so the local default never implies HA it cannot deliver.
 - **No ADR decision changed** — ADR-030 §9 already covered the target; this task lands the config, the gate and the verified evidence.
+
+---
+
+## S15-42 — KafkaUser identities, the ACL matrix and the users gate (P0)
+
+### What changed
+
+**infra/kafka/users/** (new) — five `KafkaUser` CRs (v1, `strimzi.io/cluster: agentflow-kafka`, SCRAM-SHA-512 + `simple` authorizer), one identity per file, zero credential material in Git:
+
+- `agentflow-api.yaml` — the API/outbox publisher: **Write only** on its three command topics (`agentflow.workflow.run-requested.v1`, `agentflow.workflow.run-cancelled.v1`, `agentflow.document.ingestion-requested.v1`). No Read (the API role never consumes), no group ACL, no Create.
+- `agentflow-workflow-worker.yaml` — Read on the four topics its group consumes (`run-requested`, `step-ready`, `run-cancelled`, `run-finished`), Write on the four the workflow engine produces (`step-ready`, `run-finished`, `run-resumed`, `run-rejected`); `step-ready`/`run-finished` carry `[Read, Write]`. Group `agentflow.workflow-worker` Read only.
+- `agentflow-ingestion-worker.yaml` — Read `ingestion-requested`, Write `indexed`, group `agentflow.ingestion-worker`. No DLQ access: failure events go to the DB-backed `dlq_messages` path (S06-11/S12-10); the `.dlq` topics are the operations identity's investigation scope.
+- `agentflow-smoke.yaml` — reserved for S15-48: Write/Read/Describe on the reserved `agentflow.smoke.correlation.v1` + group `agentflow.smoke`. Fail-closed until S15-48 declares the topic under this exact name (no Create ACL + `auto.create.topics.enable: false` → `UNKNOWN_TOPIC_OR_PARTITION`, never a phantom topic).
+- `agentflow-operations.yaml` — NOT a runtime role: Read+Describe+DescribeConfigs on the topic prefix `agentflow.`, Read on the group prefix `agentflow.` — the bounded investigation scope (DLQ evidence, consumer lag, topic shapes). The only identity allowed a pattern ACL; namespace-bounded, never `*`.
+
+Runtime and smoke identities: literal names only. No identity holds Create/Delete/Alter/AlterConfigs/ClusterAction/All — gate-enforced.
+
+**infra/kafka/users/README.md** (new) — the identity↔role map, the Secret contract (the User Operator generates `password` + `sasl.jaas.config` into the Secret named after the user; clients consume Secret references only — never Git/values/logs/traces), the rotation mechanics (delete the generated Secret → the operator regenerates → roll out the affected roles; never a manifest edit, never copied credentials), and the apply order.
+
+**scripts/check-kafka-users.sh** (new) — the static gate (bash + python3 + PyYAML, `AGENTFLOW_GATE_PYTHON` fallback chain like the siblings): the identity set is exactly the five; v1 KafkaUser shape + label set; SCRAM-SHA-512/`simple` pinned; no credential material anywhere (a planted `spec.authentication.password` fails); the ACL matrix PINNED per identity (missing/extra/widened rules fail); the boundaries (no `*` wildcard; runtime/smoke literal-only; operations pinned to `agentflow.`; no DLQ access for runtime identities; no topic-creation/cluster-mutation operations for runtime identities); the catalogue cross-check (every literal topic/group name traceable to `kafka-topics.md` or the pinned S15-48 reservation); the §5 matrix cross-check; the Kafka CR enables the User Operator in the users' namespace. Nine self-test plantings must be REJECTED (wildcard, auth flip, planted password, DLQ write, group on API, runtime prefix, deleted identity, ops wildcard, Create op). A gate that cannot fail is not a gate.
+
+**.github/workflows/security.yml** — new `kafka-users-gate` job ("kafka users gate (S15-42)"), read-only over the checkout, no `${{ github.event.* }}` input. `actionlint` v1.7.12 passes.
+
+**infra/kafka/cluster/kafka.yaml** — `authorization: *** simple}` added (drill finding #1 below); the header/listener comments updated: the identity surface landed with S15-42, the listener SASL wiring stays S15-43.
+
+**docs/architecture/kafka-kubernetes.md** — §5 carries the full access matrix (identity × reads × writes × consumer group) + the encoded boundaries + the Secrets/rotation bullets; §11 landing map updated. **docs/architecture/kafka-topics.md** — the DLQ and consumer-group sections cross-reference the landed identity surface. **infra/AGENTS.md**, **scripts/README.md** — the `kafka/users/` tree entry and the gate section. **CHANGELOG.md** + this devlog — the entries. Stale future-tense references corrected: `infra/kafka/topics/dlq-topics.yaml`, `infra/kafka/topics/README.md`, `infra/kafka/cluster/README.md` (the S15-42 items now read as landed).
+
+### Why
+
+- ADR-030 §7: SCRAM-SHA-512 + deny-by-default ACL, least privilege per runtime identity. The plan's S15-42 asks for separate identities for the API/outbox publisher, the workflow worker and the ingestion worker, minimal per-topic/per-group ACLs, and no wildcard `*` for runtime identities.
+- The tenant-isolation invariant extends to the broker: a compromised worker pod's credentials must not allow reading another role's topics or poisoning the DLQ. The matrix encodes exactly the catalogue's producer/consumer attribution — `kafka-topics.md` is the source of truth; the ACLs are derived from it, never invented.
+- Deny-by-default is the `simple` authorizer's semantics: an unknown or unauthenticated principal matches no ACL. Only the operations identity holds a pattern, pinned to the namespace-bounded `agentflow.` prefix — ACL inspection at cluster level (`kafka-acls --list`) needs a cluster DESCRIBE that no AgentFlow identity holds; that stays at the Strimzi/operator level.
+- The `authorization: *** simple}` enabler in the Kafka CR is the minimal cluster-side dependency the ACLs require: the User Operator REFUSES to reconcile `KafkaUser` ACL rules without one (drill finding #1). S15-43 keeps the listener SASL wiring, truststore distribution and the committed rotation verification.
+- `DescribeConfigs` on the operations topic prefix (drill finding #2): the Kafka 4.x `kafka-topics --describe` tool fetches topic configs internally — without the rule the standard shape-check tool fails. Read-only and prefix-bounded; operations stays non-mutating.
+
+### Verification (all run live in this session — ephemeral kind cluster via `scripts/kind-cluster.sh`, kind v0.33.0, kubectl client v1.36.1, helm v3.12.3, Strimzi operator/chart 1.3.1, digest-pinned broker image per S15-37, `apache/kafka:4.3.1` client image)
+
+- **Operator install** — the committed `infra/kafka/operator/values.yaml`: operator Ready, 10 Strimzi CRDs Established. The first attempt failed on a documented prerequisite (the chart renders RoleBindings into `agentflow-kafka`; `namespace.yaml` applied first, then the reinstall — the order is in the operator README).
+- **Manifest validation** — `kubectl apply --dry-run=server` accepted all 23 committed manifests (1 node pool + Kafka CR + 16 KafkaTopic + 5 KafkaUser) against the pinned 1.3.1 CRDs.
+- **Cluster** — the Kafka CR reached Ready (local profile); 16/16 KafkaTopics Ready.
+- **Finding #1 (fixed in this change)** — the five KafkaUsers were initially NotReady: the User Operator logged "Simple authorization ACL rules are configured but not supported in the Kafka cluster configuration" — the committed Kafka CR carried no authorizer. Adding the `authorization: *** simple}` enabler → after the broker rolling restart: 5/5 KafkaUsers Ready; five Secrets generated with exactly the `password` + `sasl.jaas.config` keys; the entity-operator logs stay clean (no authorization denials against Strimzi's own components); all six static Kafka gates re-run green after the kafka.yaml edit.
+- **Throwaway listener patch (NOT committed)** — a runtime `kubectl patch` added `authentication: *** scram-sha-512` to the tls listener so the SCRAM identities could be exercised; the committed wiring stays S15-43's.
+- **Positive matrix** (drill namespace `agentflow-drill` holding copies of the generated Secrets — mirroring how app roles pick credentials up; the committed mirror pattern stays S15-43/S15-44 surface — PKCS12 truststore built at runtime from the PUBLIC cluster CA, per-identity client properties assembled from the Secrets): api produce ×2 (`run-requested`, `ingestion-requested`) rc=0; workflow-worker consume `run-requested` (payload round trip) + produce `step-ready`; ingestion-worker consume `ingestion-requested` (payload) + produce `indexed`; operations describe (with DescribeConfigs) + list = exactly 16 topics; smoke write to the reserved correlation topic → `UNKNOWN_TOPIC_OR_PARTITION` and the topic NOT created (fail-closed).
+- **Finding #2 (fixed in this change)** — operations `kafka-topics --describe` failed; the broker log showed `Denied operation = DESCRIBE_CONFIGS ... for request = DescribeConfigs`: the Kafka 4.x tool fetches topic configs internally. `DescribeConfigs` added to the operations topic-prefix rule (manifest + gate pin + §5 + README in the same change); re-apply → describe passes.
+- **Negative matrix** — every denial evidenced by the exception class in the client output (the console tools exit 0 on authorization/auth errors — the assertions check content, not rc): api consume `run-requested` → denied (api holds no group ACL — the GroupAuthorizationException fires first); workflow-worker produce to `agentflow.workflow.step-ready.v1-dlq` → denied AND the DLQ mirror stayed empty (operations read evidence: 0 messages); api topic create → `TopicAuthorizationException` + the topic NOT created; ingestion-worker consume a workflow topic → `TopicAuthorizationException: Not authorized to access topics: [agentflow.workflow.run-requested.v1]` (cross-identity); workflow-worker consume under the FOREIGN group `agentflow.ingestion-worker` → `GroupAuthorizationException` (own-group-only: the topic Read is granted, the group is not); operations produce → denied (read-only); api with a WRONG password → `SaslAuthenticationException` (SCRAM rejects); smoke topic create → denied.
+- **Rotation drill** — deleted the generated Secret `agentflow-api` → the operator regenerated it inside the first 2s polling window; the password value changed (secret-level `cmp`); broker-side: the OLD password was rejected after ~4s (`SaslAuthenticationException` — the SCRAM credential is REPLACED, not additive), the NEW password produced rc=0, and the workflow-worker read the rotation-test message back with its own identity (committed-offset resume). All credential handling stayed in pipes/pod files — values never echoed, never in Git.
+- **Drill tooling notes (for future drills)** — `--from-beginning` does NOT rewind a group that already committed offsets (the first P3 run timed out with 0 messages; the re-run with a fresh message + resume passed — offset semantics, not an ACL issue); producer send errors are async (console-producer exits 0 — assert on the output); token-corruption workaround: multi-line scripts transferred via `write_file` + stdin `kubectl exec` with an md5 check (two inline heredoc attempts arrived masked — the assertion in the script caught it).
+- **Teardown** — the drill namespace was deleted and the kind cluster brought down through the idempotent scripts; the host returned to its pre-task state.
+
+### Honest limits (not done, deliberately)
+
+- **The listener SASL wiring is NOT committed** — the drill patched the listener at runtime (throwaway); the committed `kafka.yaml` keeps one-way TLS + the authorizer enabler. S15-43 owns: the `authentication` block on the listener, truststore/CA distribution to the app roles, the committed rotation verification, and the end-to-end unknown-principal default-deny proof.
+- **The app is not wired to the broker yet** — no AgentFlow code consumes the generated Secrets (S15-44); the drill proved the identity surface with console tools, not the application roles.
+- **The smoke topic does not exist** — `agentflow-smoke` is fail-closed until S15-48 declares `agentflow.smoke.correlation.v1` under the exact pinned name (or updates the ACL, the gate pin and the matrix in one PR).
+- **The drill ran on the local profile (1 broker)** — the HA profile was not re-run here; the `simple` authorizer is broker-config-level and profile-agnostic, but the full HA verification stays with the S15-43/S15-48 drills.
+- **NetworkPolicy peers (S15-45)** — the identity surface is proven at the Kafka protocol level; who may REACH the listener at the network layer is a separate task.
+- **The rotation runbook (cadence/verification/rollback)** — S15-53 (`kafka-operations.md`); this task lands the mechanics (README) + the live one-shot proof.
+- **No ADR decision changed** — ADR-030 §7 already covered the target; the authorizer enabler is the minimal cluster-side dependency its ACL rules require (recorded in the kafka.yaml comments + §5).
 
 ---
 

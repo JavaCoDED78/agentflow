@@ -25,7 +25,11 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
   declared topic surface (`topics/` — the `KafkaTopic` CRs for the eight
   catalogue topics + the 1:1 DLQ mirror, catalogue mapping in its README,
   S15-41; `auto.create.topics.enable: false` in the CR baseline; gate
-  `scripts/check-kafka-topics.sh` + CI `kafka-topics-gate`) — never in
+  `scripts/check-kafka-topics.sh` + CI `kafka-topics-gate`), the identity
+  surface (`users/` — the five `KafkaUser` CRs, one identity per file: the
+  access matrix, the Secret contract and the rotation mechanics in its
+  README, S15-42; gate `scripts/check-kafka-users.sh` + CI
+  `kafka-users-gate`) — never in
   the app namespace; the GitOps wiring for the cluster stage is S15-52.
   `monitoring/` (S13-24)
   holds the broker-side JMX rule set (`jmx-exporter-kafka.yaml`, closed

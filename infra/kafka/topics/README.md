@@ -72,9 +72,9 @@ surface). The uniform mirror needs no per-topic exclusion decisions.
 AND bytes (30 days / 128 MiB) — evidence expires by design, and draining or
 reprocessing is an explicit operator action (`docs/runbooks/kafka-operations.md`
 — planned with S15-53), never automatic. **Not public:** the cluster exposes one internal TLS listener
-(S15-38); the access restriction completes with S15-42 (KafkaUser ACLs — no
-runtime identity receives DLQ write in the planned matrix, the operations
-identity is the bounded investigation scope). **Current disposition path:**
+(S15-38); the access restriction landed with S15-42 (KafkaUser ACLs — no
+runtime identity holds DLQ access, the operations identity is the bounded
+investigation scope). **Current disposition path:**
 the database `dlq_messages` table (S06-11, S12-10) stores a pointer
 (`event_id`) to the original event, never the payload inline; no runtime
 producer publishes to these topics today, and auto topic creation is disabled

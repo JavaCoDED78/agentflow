@@ -13,9 +13,9 @@
 #   (the acceptance criterion). Draining/reprocessing is an explicit operator
 #   action (docs/runbooks/kafka-operations.md), never automatic.
 # - NOT public: the cluster exposes ONE internal TLS listener (S15-38); the
-#   DLQ access restriction completes with S15-42 (KafkaUser ACLs — no runtime
-#   identity gets DLQ write in the planned matrix; the operations identity is
-#   the bounded investigation scope).
+#   DLQ access restriction landed with S15-42 (KafkaUser ACLs — no runtime
+#   identity holds DLQ access; the operations identity is the bounded
+#   investigation scope).
 # - The CURRENT disposition path is the database `dlq_messages` table (S06-11,
 #   S12-10): it stores a pointer (`event_id`) to the original event, never the
 #   payload inline. These KafkaTopic CRs declare the transport-side dead-letter

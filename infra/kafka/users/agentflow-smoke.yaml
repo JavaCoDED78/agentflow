@@ -1,0 +1,58 @@
+# AgentFlow Kafka users — the smoke identity (S15-42, reserved for S15-48).
+#
+# Serves the smoke role: S15-48 exercises the full Kafka path on a live
+# cluster — "publishes and reads a correlation test event from a dedicated
+# smoke topic, observes it on the broker and consumes it with a dedicated
+# consumer". This identity is therefore TEST TOPIC ONLY: it can do nothing to
+# the production topics or groups.
+#
+# Reserved topic name: `agentflow.smoke.correlation.v1`. The topic is NOT
+# declared yet — S15-48 owns its declaration (catalogue row + KafkaTopic CR +
+# topics gate update). Until then this identity is fail-closed: broker-side
+# `auto.create.topics.enable: false` (S15-41) blocks auto-creation, and this
+# identity holds no Create ACL, so a write attempt fails with
+# UNKNOWN_TOPIC_OR_PARTITION instead of silently creating a topic. S15-48 must
+# declare the topic under exactly this name, or update this ACL, the gate pin
+# (scripts/check-kafka-users.sh) and the matrix in one PR.
+#
+# The group `agentflow.smoke` is this role's own group only (the smoke reader
+# of S15-48) — "each consumer role is allowed access to its own consumer
+# groups only".
+#
+# No production-topic access, no DLQ access, no cluster ACL, no Create.
+# Generated SCRAM credentials, Secret contract and rotation: this directory's
+# README.md.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaUser
+metadata:
+  name: agentflow-smoke
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  authentication:
+    type: scram-sha-512
+  authorization:
+    type: simple
+    acls:
+      # Reserved S15-48 correlation topic: publish the test event, read it
+      # back, describe it on the broker. The topic itself does not exist yet
+      # (fail-closed until S15-48 declares it).
+      - resource:
+          type: topic
+          name: agentflow.smoke.correlation.v1
+          patternType: literal
+        operations:
+          - Write
+          - Read
+          - Describe
+      # This role's own consumer group (S15-48 correlation read-back).
+      - resource:
+          type: group
+          name: agentflow.smoke
+          patternType: literal
+        operations:
+          - Read

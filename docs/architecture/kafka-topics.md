@@ -95,9 +95,11 @@ time AND bytes (30 days / 128 MiB — the table below), evidence expires by
 design, and draining/reprocessing is an explicit operator action
 (`docs/runbooks/kafka-operations.md`, planned with S15-53), never automatic. What it is **not**
 either: public — the cluster exposes one internal TLS listener (S15-38), and
-the access restriction completes with S15-42 (KafkaUser ACLs: no runtime
-identity receives DLQ write in the planned matrix; the operations identity is
-the bounded investigation scope). The **current disposition path** is the
+the access restriction is real with S15-42 (KafkaUser ACLs pinned by
+`scripts/check-kafka-users.sh`: no runtime identity holds any ACL on the
+`.dlq` topics — the operations identity is the bounded investigation scope,
+`Read`+`Describe` on the `agentflow.` prefix; matrix:
+`docs/architecture/kafka-kubernetes.md` §5). The **current disposition path** is the
 database `dlq_messages` table (S06-11, S12-10 — a pointer (`event_id`) to the
 original event, never the payload inline); no runtime producer publishes to
 the `.dlq` topics today, and auto topic creation is disabled cluster-wide
@@ -202,6 +204,14 @@ Notes:
 - The `messaging` module owns every `agentflow.*` topic's contract (envelope, key,
   versioning, publisher, consumer, DLQ) — no other module publishes or consumes a
   topic directly.
+- **Broker-side ACL scoping landed with S15-42:** each runtime identity may read
+  only its own consumer group — the pinned matrix lives in
+  [`kafka-kubernetes.md`](./kafka-kubernetes.md) §5 (`infra/kafka/users/`, gate
+  `scripts/check-kafka-users.sh`). The `agentflow.run-await` / API poller and
+  `agentflow.dlq` rows above are logical/investigation surfaces with no runtime
+  Kafka consumer (the API never consumes; `DlqService` is the `dlq_messages` DB
+  path) — no runtime identity holds an ACL for them; DLQ investigation goes
+  through the operations identity.
 
 ---
 
@@ -355,6 +365,9 @@ What is **never** monitored through these: no `tenantId`, `runId`, `documentId` 
 - [`infra/kafka/topics/`](../../infra/kafka/topics/) — the declared topic surface:
   the `KafkaTopic` CRs (S15-41) and the catalogue mapping (CR ↔ row, every pinned
   value and its rule); gate `scripts/check-kafka-topics.sh` (CI `kafka-topics-gate`).
+- [`infra/kafka/users/`](../../infra/kafka/users/) — the identity surface: the
+  `KafkaUser` CRs (S15-42), the Secret contract and the rotation mechanics; gate
+  `scripts/check-kafka-users.sh`.
 - [`module-map.md`](./module-map.md) — the module that owns each topic (`messaging`) and
   each consumer (`workflowexecution`, `ingestion`) and the allowed dependency edges.
 - [`module-api.md`](./module-api.md) — the `messaging` public API boundary

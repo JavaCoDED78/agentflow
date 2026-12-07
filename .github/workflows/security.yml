@@ -485,6 +485,30 @@ jobs:
         # check; see scripts/check-kafka-topics.sh.
         run: bash scripts/check-kafka-topics.sh
 
+  kafka-users-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it).
+    name: kafka users gate (S15-42)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kafka users gate
+        # The committed identity surface (S15-42, ADR-030 §7): the five
+        # KafkaUser CRs (namespace agentflow-kafka, strimzi.io/cluster
+        # association) with SCRAM-SHA-512 + the simple authorizer; no
+        # credential material in Git (a planted password field fails); the
+        # ACL matrix pinned per identity — runtime/smoke literal-only,
+        # operations on the agentflow. prefix, no wildcard ACL, no DLQ access
+        # for runtime identities, no topic-creation or mutation operations;
+        # the catalogue/matrix cross-checks (literal names traceable to the
+        # catalogue or the pinned S15-48 reservation); and the Kafka CR
+        # enables the User Operator; self-tests prove the gate fails on
+        # planted tampering. The gate is the local S15-42 acceptance check;
+        # see scripts/check-kafka-users.sh.
+        run: bash scripts/check-kafka-users.sh
+
   dependency-scan:
     name: dependency vuln scan (trivy fs)
     runs-on: ubuntu-latest

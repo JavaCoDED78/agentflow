@@ -864,6 +864,46 @@ Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
 runner's `python3` ships it, and a development host whose `python3` lacks it
 falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
 
+## `check-kafka-users.sh` (S15-42)
+
+The Kafka identity gate — the acceptance check for S15-42 (the `KafkaUser`
+identities, the pinned ACL matrix and the no-credentials-in-Git contract). It
+is read-only over the repository except for its own temp directory (deleted on
+exit).
+
+```bash
+bash scripts/check-kafka-users.sh
+bash scripts/check-kafka-users.sh --help
+```
+
+It asserts the identity surface has landed. Over `infra/kafka/users/*.yaml`:
+exactly the five S15-42 identities (`agentflow-api`,
+`agentflow-workflow-worker`, `agentflow-ingestion-worker`, `agentflow-smoke`,
+`agentflow-operations`), each a v1 `KafkaUser` in namespace `agentflow-kafka`
+with the standard labels + the `strimzi.io/cluster` association,
+`authentication.type: scram-sha-512`, the `simple` authorizer, and NO
+credential material (a planted `spec.authentication.password` fails); the ACL
+matrix is pinned per identity (resource type/name/pattern + operation set +
+allow/deny) — a missing, extra or widened rule fails. Boundaries: no `*`
+wildcard ACL; runtime/smoke identities literal-only; the operations identity
+pinned to the `agentflow.` prefix and read-only; no DLQ access for runtime
+identities; no topic-creation or mutation operations for runtime identities.
+Cross-file: every literal topic/group name exists in the catalogue
+(`docs/architecture/kafka-topics.md`) or is the pinned S15-48 reservation
+(`agentflow.smoke.correlation.v1` / `agentflow.smoke`); every identity and the
+reservation appear in the matrix (`docs/architecture/kafka-kubernetes.md` §5);
+the `Kafka` CR enables the User Operator in the users' namespace. Nine
+self-tests prove the gate fails on a planted wildcard, auth flip, password,
+DLQ write, group ACL on the API identity, runtime prefix pattern, deleted
+identity, widened operations prefix and `Create` operation. It is the local
+S15-42 acceptance check; the matrix lives in `docs/architecture/kafka-kubernetes.md`
+§5, the mechanics in `infra/kafka/users/README.md`. The same gate runs in the
+CI `kafka-users-gate` job (`.github/workflows/security.yml`).
+
+Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
+runner's `python3` ships it, and a development host whose `python3` lacks it
+falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works
