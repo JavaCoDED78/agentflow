@@ -672,6 +672,44 @@ destination. It is the local S15-36 acceptance check; see
 `infra/kafka/operator/README.md` for the install/verify contract. The same gate
 runs in the CI `strimzi-operator-gate` job (`.github/workflows/security.yml`).
 
+## `check-kafka-node-pools.sh` (S15-37)
+
+The Kafka node pools gate — the acceptance check for S15-37 (the KRaft topology
+and `KafkaNodePool` profiles). It is read-only over the repository except for
+its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-kafka-node-pools.sh
+```
+
+The gate verifies: the `agentflow-kafka` namespace manifest (dedicated
+namespace, never the app namespace); every committed pool document is a
+`kafka.strimzi.io/v1` `KafkaNodePool` carrying the `strimzi.io/cluster:
+agentflow-kafka` association label and its `agentflow.io/profile` label;
+explicit `roles` within `{controller, broker}`; the profile contracts —
+`local` is exactly one dual-role node (explicitly non-HA, quorum 1, no
+anti-affinity so the single-node kind cluster can schedule it), `ha-test` is
+three dual-role nodes (quorum 3, majority 2, tolerates one failure),
+`prod-like` is a dedicated controller pool (3 voters) + broker pool (>=3) with
+hard per-node anti-affinity and zone topology spread on every pool, selectors
+matching the pool's own pod label; an odd controller-voter count in every
+profile; jbod storage with `persistent-claim` volumes, `deleteClaim: false`
+explicitly pinned on every volume and exactly one `kraftMetadata: shared`
+volume; the kind profiles pin `class: standard`; bounded resources and a JVM
+heap on every pool; no ZooKeeper, no external exposure (Service / Ingress /
+LoadBalancer / NodePort / hostNetwork), no credential material, no v1beta; and
+five self-tests proving the gate fails on a planted `deleteClaim: true`, a
+planted label removal, a planted `zookeeper` role, a planted anti-affinity
+downgrade and a planted local replica scaling. It is the local S15-37
+acceptance check; see `infra/kafka/cluster/node-pools/README.md` for the
+topology contract. The same gate runs in the CI `kafka-node-pools-gate` job
+(`.github/workflows/security.yml`).
+
+Interpreter note: the checker needs PyYAML. The CI runner's `python3` ships it;
+on a development host whose `python3` lacks it, the script falls back through
+`python3` / `python` / `python3.11` / `python3.12` candidates and honours
+`AGENTFLOW_GATE_PYTHON` for an explicit interpreter.
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

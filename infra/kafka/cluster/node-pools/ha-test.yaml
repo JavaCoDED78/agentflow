@@ -1,0 +1,74 @@
+# AgentFlow Kafka node pools — HA-TEST profile (S15-37, ADR-030 §4).
+#
+# Three combined KRaft nodes (roles controller+broker, replicas 3) with
+# persistent storage: a 3-member KRaft quorum (majority 2) that tolerates one
+# controller failure, plus real replication for failover demonstrations
+# (S15-37 acceptance, S15-49 failure tests). The kind cluster is a single
+# control-plane node, so all three pods land on one node — this is a POD-level
+# quorum demo, not a node-level HA claim (ADR-030 limitations).
+#
+# This is the opt-in HA profile: the local non-HA profile lives in local.yaml.
+# Both manifests define the SAME pool name against the SAME cluster — never
+# apply both (applying one over the other silently changes replicas instead
+# of failing). Profile switch = delete the old pool, then apply the new one.
+#
+# Association with the Kafka cluster (S15-38) is by the `strimzi.io/cluster`
+# label — in Strimzi 1.x the Kafka CR carries no node-pool reference. The
+# Kafka version/image is pinned on the Kafka CR (S15-38), not here. Node IDs
+# are operator-assigned (status.nodeIds), never set by hand. Sizing: see the
+# README kind-feasibility assessment; S15-40 owns final tuning, S15-39 owns
+# storage expansion.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: dual-role
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    agentflow.io/profile: ha-test
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Three combined nodes — quorum size 3, majority 2, tolerates one failure.
+  # Odd number by design: an even voter count adds no fault tolerance and
+  # splits ties worse (ADR-030 §4).
+  replicas: 3
+  roles:
+    - controller
+    - broker
+  storage:
+    # kind profiles use the `standard` StorageClass (rancher.io/local-path) —
+    # the same one PostgreSQL uses on kind (ADR-030 §5). local-path is an
+    # accounting envelope, not a quota, and does not support in-place
+    # expansion (S15-39 owns the expansion procedure).
+    class: standard
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim
+        size: 10Gi
+        # Explicitly pinned: the PVC must survive CR deletion/rollback
+        # (ADR-030 §5). The 1.3.1 schema default is already false — pinning
+        # it keeps a future default change from silently altering the
+        # durability contract.
+        deleteClaim: false
+        # The single volume hosts both the data log and the KRaft metadata
+        # log (shared) — the official Strimzi 1.3.1 single-volume layout.
+        kraftMetadata: shared
+  # Kind-feasibility envelope per pod (README): 3 × (500m/1Gi request,
+  # 1500m/2Gi limit, 1g heap) fits the local Docker VM together with the
+  # operator and kind system. S15-40 owns the final values.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 1500m
+      memory: 2Gi
+  jvmOptions:
+    -Xms: 512m
+    -Xmx: 1g
+  # No anti-affinity on purpose: the single-node kind cluster must be able to
+  # schedule all three pods on one node (pod-level quorum demo). Hard
+  # anti-affinity belongs to the prod-like profile only.

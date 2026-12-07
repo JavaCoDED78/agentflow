@@ -67,6 +67,10 @@ The decision, the pinned versions and the compatibility verification live in
 | `ha-test` | Three combined nodes (`replicas: 3`) + persistent storage | 3-member KRaft quorum (tolerates one failure), RF 3 / min ISR 2 for critical topics | Failover and replication demonstrations (`S15-37`, `S15-49`) |
 | `prod-like` | Dedicated controller pool (3 controllers) + broker pool (≥ 3 brokers), anti-affinity / topology spread | 3-member controller quorum, RF 3 / min ISR 2 | The documented target topology for a real cluster |
 
+Manifests: `infra/kafka/cluster/node-pools/` (`local.yaml`, `ha-test.yaml`,
+`prod-like.yaml` — S15-37); gate: `scripts/check-kafka-node-pools.sh` (CI
+`kafka-node-pools-gate`).
+
 Honest limits (`ADR-030` §4, §10):
 
 - The kind cluster is a **single control-plane node** — the `ha-test` quorum is exercised at

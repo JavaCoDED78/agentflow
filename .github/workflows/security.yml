@@ -40,6 +40,11 @@
 # aggregation, 10 v1-only CRDs, GitOps manifest pins + sync safety + project scoping,
 # no external exposure, no credential material) is gated by the
 # `strimzi-operator-gate` job.
+# S15-37: the Kafka node pool profile surface (agentflow-kafka namespace, v1
+# KafkaNodePool shape with the strimzi.io/cluster association, local non-HA / ha-test
+# quorum / prod-like separation contracts, odd controller-voter count, explicit
+# deleteClaim: false storage pinning, no ZooKeeper, no external exposure, no credential
+# material) is gated by the `kafka-node-pools-gate` job.
 name: security
 
 on:
@@ -350,6 +355,27 @@ jobs:
         # external exposure, and self-tests. The gate is the local S15-36
         # acceptance check; see scripts/check-strimzi-operator.sh.
         run: bash scripts/check-strimzi-operator.sh
+
+  kafka-node-pools-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it).
+    name: kafka node pools gate (S15-37)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kafka node pools gate
+        # The committed KafkaNodePool profile manifests (S15-37, ADR-030 §4):
+        # namespace shape, v1 KafkaNodePool schema + strimzi.io/cluster
+        # association labels, profile contracts (local explicitly non-HA single
+        # voter, ha-test 3-member quorum, prod-like dedicated controller/broker
+        # pools with hard anti-affinity + zone spread), odd controller-voter
+        # counts, jbod storage with explicit deleteClaim: false, kind-pinned
+        # StorageClass, bounded resources + JVM heap, no ZooKeeper, no external
+        # exposure, no credential material, and self-tests. The gate is the
+        # local S15-37 acceptance check; see scripts/check-kafka-node-pools.sh.
+        run: bash scripts/check-kafka-node-pools.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

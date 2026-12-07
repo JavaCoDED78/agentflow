@@ -9,8 +9,12 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
   (`operator/` — pinned values for `strimzi/strimzi-kafka-operator` 1.3.1 + README:
   dedicated `strimzi-system` namespace, scoped watch namespace `agentflow-kafka`,
   least-privilege RBAC, 10 v1-only CRDs; the GitOps AppProject/Application pair
-  lives in the same directory). The Kafka `Kafka` CR (cluster stage) lands in
-  `kafka/cluster/` with S15-52 — never in the app namespace. `monitoring/` (S13-24)
+  lives in the same directory). The cluster stage lives in `kafka/cluster/`: the
+  `agentflow-kafka` namespace manifest and the `KafkaNodePool` profiles
+  (`node-pools/` — `local`, `ha-test`, `prod-like`, S15-37; gate
+  `scripts/check-kafka-node-pools.sh` + CI `kafka-node-pools-gate`); the Kafka
+  `Kafka` CR (cluster stage) lands there with S15-52 — never in the app namespace.
+  `monitoring/` (S13-24)
   holds the broker-side JMX rule set (`jmx-exporter-kafka.yaml`, closed
   bounded-label set) and the README describing both local exporters (client-side
   `kafka-exporter` for consumer-group lag, broker-side `kafka-jmx-exporter` for

@@ -22,7 +22,7 @@
 #     installed via the explicit pinned `helm upgrade --install` command (README).
 #   * PREREQUISITE: the chart renders watch-scope RoleBindings into the watched
 #     namespace `agentflow-kafka` (ADR-030 watch scope), so the stage-1 sync
-#     requires that namespace to exist. Its declarative manifest lands with S15-37;
+#     requires that namespace to exist. Its declarative manifest landed with S15-37;
 #     the live wiring (S15-52) must order it before this stage (or create it as a
 #     wave-0 resource). `CreateNamespace=true` below creates the DESTINATION
 #     namespace (strimzi-system) only.

@@ -10,8 +10,8 @@
 #     the chart renders watch-scope RBAC (RoleBindings for the watched namespace)
 #     into the watch namespace (ADR-030 watch scope), so stage 1 legitimately
 #     touches agentflow-kafka with RBAC ONLY — never workloads. The Kafka cluster
-#     resources (KafkaNodePool/Kafka CRs) land with S15-37/S15-38 under their own
-#     stage (S15-52 wiring).
+#     resources (KafkaNodePool/Kafka CRs) get their own stage: the node-pool
+#     manifests landed with S15-37, the live wiring is S15-52.
 #   * cluster kinds: exactly what the chart renders cluster-wide — CRDs (the
 #     chart's crds/ directory), ClusterRoles and ClusterRoleBindings (the
 #     operator's least-privilege RBAC, ADR-030 §3), plus Namespace for

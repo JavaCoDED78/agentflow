@@ -1,0 +1,17 @@
+# AgentFlow Kafka namespace (S15-37, ADR-030).
+#
+# Dedicated infrastructure namespace for the Strimzi-managed Kafka cluster —
+# never the app namespace (agentflow-local) and never the operator namespace
+# (strimzi-system). The Kafka CR and its node pools live here; the operator's
+# watch scope includes this namespace (infra/kafka/operator/values.yaml).
+#
+# The namespace itself is created by Git (kubectl apply -f namespace.yaml),
+# never by hand. It must exist BEFORE the operator install — the chart renders
+# watch-scope RoleBindings into it (infra/kafka/operator/README.md, ADR-030).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: agentflow-kafka
+  labels:
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: messaging

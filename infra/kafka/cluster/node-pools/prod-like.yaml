@@ -1,0 +1,150 @@
+# AgentFlow Kafka node pools — PROD-LIKE profile (S15-37, ADR-030 §4).
+#
+# The DOCUMENTED TARGET topology for a real multi-node cluster: a dedicated
+# controller pool (3 controllers) separated from the broker pool (3 brokers),
+# with hard pod anti-affinity per worker node and soft topology spread across
+# zones. It is NOT deployed on the single-node kind cluster — the hard
+# anti-affinity is intentional: on one node these pods cannot schedule, which
+# is the honest signal that prod-like requires a real multi-node cluster. The
+# local profiles never impersonate this separation (ADR-030 acceptance).
+#
+# Quorum: 3 dedicated controller voters → majority 2 → tolerates one
+# controller failure. (5 voters would tolerate two; 3 is the plan's target.)
+#
+# Association with the Kafka cluster (S15-38) is by the `strimzi.io/cluster`
+# label — in Strimzi 1.x the Kafka CR carries no node-pool reference. The
+# Kafka version/image is pinned on the Kafka CR (S15-38), not here. Node IDs
+# are operator-assigned (status.nodeIds), never set by hand. Resource and
+# storage values are TARGET envelopes for a real cluster — not kind-verified;
+# S15-39 owns storage sizing/expansion, S15-40 owns final tuning.
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: controller
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    agentflow.io/profile: prod-like
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Three dedicated controllers — quorum size 3, majority 2, tolerates one
+  # failure. Odd number by design (ADR-030 §4).
+  replicas: 3
+  roles:
+    - controller
+  storage:
+    # Controllers hold only the KRaft metadata log — a small volume is enough
+    # for the target envelope. No `class` pinned: a real cluster supplies its
+    # own fast StorageClass as default (the kind profiles pin `standard`).
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim
+        size: 10Gi
+        # Explicitly pinned: the PVC must survive CR deletion/rollback
+        # (ADR-030 §5).
+        deleteClaim: false
+        kraftMetadata: shared
+  # Target envelope (not kind-verified): controllers are light — metadata
+  # log only, no client traffic.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 1000m
+      memory: 2Gi
+  jvmOptions:
+    -Xms: 512m
+    -Xmx: 1g
+  template:
+    pod:
+      metadata:
+        labels:
+          # Own label on the generated pods — the anti-affinity/spread
+          # selectors below rely on it, never on Strimzi-internal pod labels.
+          agentflow.io/pool: controller
+      affinity:
+        podAntiAffinity:
+          # Hard: at most one controller pod per worker node.
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  agentflow.io/pool: controller
+      topologySpreadConstraints:
+        # Soft zone balance: even distribution across availability zones
+        # where the cluster has zone topology (ScheduleAnyway keeps pods
+        # schedulable on single-zone clusters).
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              agentflow.io/pool: controller
+---
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: broker
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    agentflow.io/profile: prod-like
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # Three dedicated brokers — the minimum for RF 3 / min.insync.replicas 2
+  # (S15-40 owns the replication parameters). Odd controller count above;
+  # broker count matches the replication factor.
+  replicas: 3
+  roles:
+    - broker
+  storage:
+    # Broker log volumes — the target envelope size. No `class` pinned: a
+    # real cluster supplies its own fast StorageClass as default.
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim
+        size: 50Gi
+        # Explicitly pinned: the PVC must survive CR deletion/rollback
+        # (ADR-030 §5).
+        deleteClaim: false
+        kraftMetadata: shared
+  # Target envelope (not kind-verified): brokers carry client + replication
+  # traffic and the log volumes.
+  resources:
+    requests:
+      cpu: "1"
+      memory: 2Gi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  jvmOptions:
+    -Xms: 1g
+    -Xmx: 2g
+  template:
+    pod:
+      metadata:
+        labels:
+          agentflow.io/pool: broker
+      affinity:
+        podAntiAffinity:
+          # Hard: at most one broker pod per worker node.
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  agentflow.io/pool: broker
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              agentflow.io/pool: broker

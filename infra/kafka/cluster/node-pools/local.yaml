@@ -1,0 +1,73 @@
+# AgentFlow Kafka node pools — LOCAL profile (S15-37, ADR-030 §4).
+#
+# EXPLICITLY NON-HA: one combined KRaft node (roles controller+broker,
+# replicas 1) with persistent storage. A single controller voter means a
+# quorum of one with zero failure margin — a pod loss takes the whole local
+# cluster down, mirroring the Compose single-node demo (S01-12). Never present
+# this profile as HA. The opt-in HA profile lives in ha-test.yaml — the two
+# manifests define the SAME pool name against the SAME cluster, so never
+# apply both (applying ha-test.yaml over this file silently scales the pool
+# to 3 instead of failing).
+#
+# Association with the Kafka cluster (S15-38) is by the `strimzi.io/cluster`
+# label — in Strimzi 1.x the Kafka CR carries no node-pool reference, and
+# KRaft/node pools are the only mode (no `strimzi.io/kraft` annotation exists
+# since Strimzi 1.0). The Kafka version/image is pinned on the Kafka CR
+# (S15-38), not here.
+#
+# Node IDs are operator-assigned (visible in the pool's status.nodeIds) and
+# stable across pod restarts — never set them by hand (Strimzi proposal #050).
+# Sizing: requests/limits + JVM heap are the kind-feasibility envelope for a
+# single node (see the README); S15-40 owns the final durability/resource
+# tuning. Storage sizing/expansion refinement is S15-39 — this manifest is
+# the base contract.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaNodePool
+metadata:
+  name: dual-role
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    agentflow.io/profile: local-non-ha
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # One combined node — controller AND broker on the same pod. Explicitly
+  # non-HA: quorum size 1, majority 1, zero failure tolerance.
+  replicas: 1
+  roles:
+    - controller
+    - broker
+  storage:
+    # kind profiles use the `standard` StorageClass (rancher.io/local-path) —
+    # the same one PostgreSQL uses on kind (ADR-030 §5). local-path is an
+    # accounting envelope, not a quota, and does not support in-place
+    # expansion (S15-39 owns the expansion procedure).
+    class: standard
+    type: jbod
+    volumes:
+      - id: 0
+        type: persistent-claim
+        size: 10Gi
+        # Explicitly pinned: the PVC must survive CR deletion/rollback
+        # (ADR-030 §5). The 1.3.1 schema default is already false — pinning
+        # it keeps a future default change from silently altering the
+        # durability contract.
+        deleteClaim: false
+        # The single volume hosts both the data log and the KRaft metadata
+        # log (shared) — the official Strimzi 1.3.1 single-volume layout.
+        kraftMetadata: shared
+  # Kind-feasibility envelope: 500m/1Gi request, 1500m/2Gi limit, 1g heap —
+  # sized so operator + node + kind system fit the local Docker VM (README).
+  # S15-40 owns the final values.
+  resources:
+    requests:
+      cpu: 500m
+      memory: 1Gi
+    limits:
+      cpu: 1500m
+      memory: 2Gi
+  jvmOptions:
+    -Xms: 512m
+    -Xmx: 1g
