@@ -1,6 +1,7 @@
 package com.example.agentflow.ingestion.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -11,6 +12,11 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.example.agentflow.config.AgentFlowProperties;
+import com.example.agentflow.config.props.KafkaConsumerProps;
+import com.example.agentflow.config.props.KafkaProps;
+import com.example.agentflow.config.props.KafkaSecurityProps;
+import com.example.agentflow.config.props.WorkerProps;
 import com.example.agentflow.ingestion.application.IngestionEventKey;
 import com.example.agentflow.ingestion.application.IngestionService;
 import com.example.agentflow.ingestion.application.IngestionStatusDto;
@@ -27,7 +33,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.UUID;
+import org.apache.kafka.clients.consumer.ConsumerConfig;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
@@ -265,5 +273,84 @@ class DocumentIndexingWorkerTest {
       assertThat(span.getAttributes().get(AttributeKey.stringKey("correlation_id"))).isNull();
       assertThat(span.getAttributes().get(AttributeKey.stringKey("causation_id"))).isNull();
     }
+  }
+
+  // ---- S15-44 client wiring (consumerProps) ----
+
+  @Test
+  void consumer_props_carry_the_group_protocol_tuning_and_no_credentials_by_default() {
+    AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
+
+    Properties props = DocumentIndexingWorker.consumerProps(properties);
+
+    assertThat(props)
+        .containsEntry(ConsumerConfig.GROUP_ID_CONFIG, DocumentIndexingWorker.CONSUMER_NAME)
+        .containsEntry(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false")
+        .containsEntry(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest")
+        // Group-protocol tuning (S15-44): the poll-pass bound and the liveness pair.
+        .containsEntry(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, 300_000L)
+        .containsEntry(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, 45_000L)
+        .containsEntry(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, 3_000L)
+        // The development posture: no client id, no security wiring.
+        .doesNotContainKey(ConsumerConfig.CLIENT_ID_CONFIG)
+        .doesNotContainKey("security.protocol")
+        .doesNotContainKey("sasl.jaas.config");
+  }
+
+  @Test
+  void the_secure_contract_and_the_per_role_client_id_are_carried_on_the_consumer() {
+    AgentFlowProperties properties =
+        AgentFlowProperties.defaults("agentflow-app")
+            .withKafka(
+                KafkaProps.defaults()
+                    .withClientId("agentflow-ingestion-worker")
+                    .withSecurity(
+                        new KafkaSecurityProps(
+                            "SASL_SSL",
+                            "SCRAM-SHA-512",
+                            "jaas-config",
+                            "/certs/ca.p12",
+                            "PKCS12",
+                            "ts-pass")));
+
+    Properties props = DocumentIndexingWorker.consumerProps(properties);
+
+    assertThat(props)
+        .containsEntry(ConsumerConfig.CLIENT_ID_CONFIG, "agentflow-ingestion-worker")
+        .containsEntry("security.protocol", "SASL_SSL")
+        .containsEntry("sasl.mechanism", "SCRAM-SHA-512")
+        .containsEntry("sasl.jaas.config", "jaas-config")
+        .containsEntry("ssl.truststore.location", "/certs/ca.p12")
+        .containsEntry("ssl.truststore.type", "PKCS12")
+        .containsEntry("ssl.truststore.password", "ts-pass");
+  }
+
+  @Test
+  void a_poll_timeout_at_or_above_the_max_poll_interval_fails_the_startup_loudly() {
+    // One poll pass must fit the group-protocol budget, else the member is evicted mid-pass
+    // (S15-44). The pair is checked at construction, naming both properties.
+    AgentFlowProperties properties =
+        AgentFlowProperties.defaults("agentflow-app")
+            .withWorker(WorkerProps.defaults().withIngestionPollTimeoutMs(300_000L));
+
+    assertThatThrownBy(() -> DocumentIndexingWorker.consumerProps(properties))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("ingestion-poll-timeout-ms")
+        .hasMessageContaining("max-poll-interval-ms");
+  }
+
+  @Test
+  void a_misaligned_heartbeat_session_pair_fails_the_startup_loudly() {
+    // The liveness contract: heartbeat must stay within a third of the session timeout
+    // (5000 * 3 = 15000 > 9000).
+    AgentFlowProperties properties =
+        AgentFlowProperties.defaults("agentflow-app")
+            .withKafka(
+                KafkaProps.defaults()
+                    .withConsumer(new KafkaConsumerProps(300_000L, 9_000L, 5_000L)));
+
+    assertThatThrownBy(() -> DocumentIndexingWorker.consumerProps(properties))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("heartbeat-interval-ms");
   }
 }

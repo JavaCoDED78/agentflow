@@ -56,4 +56,17 @@ data:
 {{- else }}
   AGENTFLOW_DB_ENABLED: "false"
 {{- end }}
+# The Kafka wiring rendered from the dedicated kafka block (S15-44): the bootstrap
+# Service DNS + the TLS/SCRAM security contract the kubernetes profile reads
+# (AGENTFLOW_KAFKA_BOOTSTRAP / _SECURITY_PROTOCOL / _SASL_MECHANISM /
+# _SSL_TRUSTSTORE_LOCATION). The per-runtime-role client id is rendered per
+# Deployment (deployment.yaml) — it is role-scoped, never shared. Credentials never
+# ride in this block — the JAAS config and the truststore password arrive via
+# envFrom secretRef (the release-namespace mirrors, scripts/kafka-provision-k8s.sh).
+{{- if .Values.kafka.enabled }}
+  AGENTFLOW_KAFKA_BOOTSTRAP: {{ .Values.kafka.bootstrapServers | quote }}
+  AGENTFLOW_KAFKA_SECURITY_PROTOCOL: {{ .Values.kafka.security.protocol | quote }}
+  AGENTFLOW_KAFKA_SASL_MECHANISM: {{ .Values.kafka.security.mechanism | quote }}
+  AGENTFLOW_KAFKA_SSL_TRUSTSTORE_LOCATION: "/etc/agentflow/kafka-ca/ca.p12"
+{{- end }}
 {{- end }}

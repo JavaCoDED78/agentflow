@@ -50,6 +50,11 @@ never-do list below.
   Never put a credential in a values file, ConfigMap, the repository or CI artifacts.
   Storage credential rotation (a new key + re-point the runtime Secret + rollout restart) is
   documented in [`docs/storage/garage-s3.md`](../storage/garage-s3.md) §3.3.
+  A release that enables `kafka.enabled` additionally requires the Kafka client mirrors
+  (the per-role credential mirrors + the truststore + its password — REQUIRED refs; a missing
+  mirror leaves the pod in `CreateContainerConfigError`), provisioned idempotently by
+  `scripts/kafka-provision-k8s.sh` before the deploy (S15-44; the contract lives in
+  [`docs/deployment/configuration.md`](../deployment/configuration.md) "Kafka client wiring").
 - The smoke gate is present and executable: `bash scripts/smoke-k8s.sh --help`.
 
 ## Image update (the normal upgrade path)

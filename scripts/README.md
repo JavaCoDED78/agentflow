@@ -126,6 +126,51 @@ runtime key, or touches anything outside the storage provisioning contract. The
 runtime Secret is name-only everywhere in the app chart — no value ever rides in
 values, ConfigMap, Git or logs.
 
+## `kafka-provision-k8s.sh` (S15-44)
+
+The Kafka client-wiring provisioning script — the release-namespace mirror path
+for the Strimzi cluster's client credentials and trust material (the S15-29
+mirror pattern, the same one `bootstrap-roles.sh` carries for the database
+side). Idempotent: run it BEFORE the release deploy — the chart references the
+mirrors as REQUIRED secretRefs when `kafka.enabled=true`, and a missing mirror
+leaves the pod in `CreateContainerConfigError` (the fail-loud posture for a
+persistent config error).
+
+```bash
+bash scripts/kafka-provision-k8s.sh                                   # defaults: agentflow-local / agentflow-kafka
+bash scripts/kafka-provision-k8s.sh --namespace <release> --kafka-namespace agentflow-kafka
+bash scripts/kafka-provision-k8s.sh --help
+```
+
+Three mirror surfaces (all name-only in the chart — values never ride in Git,
+values, logs or traces, invariant 8):
+
+1. **per runtime role** (api / workflow-worker / ingestion-worker):
+   `<prefix>-<role>-credentials` ← the User Operator-generated KafkaUser Secret
+   in the cluster namespace, the `sasl.jaas.config` key re-keyed to
+   `AGENTFLOW_KAFKA_SASL_JAAS_CONFIG` (the source `password` key is NEVER
+   mirrored — the app consumes the ready-made JAAS config);
+2. **truststore**: `<truststore-secret>` ← the cluster CA Secret's `ca.p12`
+   (the ready PKCS12 truststore built from the PUBLIC cluster CA — the S15-43
+   distribution contract); the CA key pair is NEVER mirrored;
+3. **truststore password**: `<truststore-password-secret>` ← the CA Secret's
+   `ca.password` re-keyed to `AGENTFLOW_KAFKA_TRUSTSTORE_PASSWORD` (the
+   integrity password of PUBLIC CA material — not a Kafka credential).
+
+Security properties: no value is ever decoded (the base64 payload is copied
+verbatim — rename only), never printed or carried on a command line (the
+manifest goes to a 600 temp file, deleted at exit, applied via
+`kubectl apply -f`); the verification phase reports Secret NAMES and KEY names
+only. The operations and smoke identities are NOT mirrored — they are
+operator-side surfaces, never app-runtime roles.
+
+Rotation semantics — unlike the database mirror (which never overwrites), this
+mirror FOLLOWS the source: the SCRAM credentials are re-derivable (deleting
+the generated source Secret makes the User Operator regenerate it), so a
+frozen mirror would silently lock the app out after a rotation. Same content →
+untouched; drift → updated (the base64 payload compare — the value is never
+decoded), completed by a rollout restart.
+
 ## `observability-clean-start-test.sh` (S13-20)
 
 The observability clean-start test. Drops the observability stack's state volumes
@@ -313,7 +358,7 @@ Walks the acceptance criterion end to end:
 2. the schema refuses a half-declared `allowedFrom` (namespaceSelector without podSelector), an out-of-range egress port (70000) and an unknown key inside `networkPolicy` — a gate that cannot fail is not a gate;
 3. the default rendered manifests carry exactly **one NetworkPolicy per enabled workload** (api / workflow-worker / ingestion-worker) plus the **migrations** Job policy — each carrying `policyTypes: [Ingress, Egress]`, a podSelector matching its own role, and the CoreDNS egress rule;
 4. the default render carries **no ingress rule anywhere** — the default profile is fail-closed;
-5. every egress rule is **namespace+port only** — `to:` entries carry only `namespaceSelector` with `kubernetes.io/metadata.name` in `{kube-system, <release namespace>}`; `ports:` rules carry only the declared ports (53 / 5432 / 6379 / 9092 / 8080); the gate rejects `ipBlock`, `0.0.0.0/0`, `hostNetwork` or `external` anywhere in the render, and per-role drift — the API carries the full default set (postgres/redis/Kafka/Keycloak), the workers carry no Keycloak, the Job carries only postgres;
+5. every egress rule is **namespace+port only** — `to:` entries carry only `namespaceSelector` with `kubernetes.io/metadata.name` in `{kube-system, <release namespace>}`; `ports:` rules carry only the declared ports (53 / 5432 / 6379 / 8080 / 9093 / 3900 — 9093 is the Kafka cluster's internal `tls` listener, S15-44); the gate rejects `ipBlock`, `0.0.0.0/0`, `hostNetwork` or `external` anywhere in the render, and per-role drift — the API carries the full default set (postgres/redis/Kafka/Keycloak), the workers carry no Keycloak, the Job carries only postgres;
 6. a prod-like render (`networkPolicy.ingress.allowedFrom` set on the api role) carries **exactly one** ingress rule — from the declared identity at the service port — and the workers stay deny-all;
 7. the local overlay renders policy-free **ingress** (deny-all) with four role policies (the three roles + the migrations Job — the overlay enables it);
 8. self-tests prove the gate fails on a planted `ipBlock` egress rule and a planted worker ingress rule — a gate that cannot fail is not a gate.
@@ -942,6 +987,45 @@ the same gate runs in the CI `kafka-auth-gate` job
 Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
 runner's `python3` ships it, and a development host whose `python3` lacks it
 falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
+
+## `check-helm-kafka.sh` (S15-44)
+
+The Kafka client-wiring gate — the acceptance check for S15-44 (the Spring
+Kafka clients connect to the Kubernetes Kafka Service through the internal
+bootstrap DNS with TLS/SCRAM; no hardcoded broker address, no credential in
+the client configuration). It is read-only over the repository except for its
+own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-helm-kafka.sh
+bash scripts/check-helm-kafka.sh --help
+```
+
+Eight checks: (1) `helm lint` — default values + the local overlay validate the
+`kafka` block; (2) schema negatives — enabled without a bootstrap server, a
+PLAINTEXT protocol, a foreign SASL mechanism, a credential-shaped key and an
+unknown key inside `kafka` must all FAIL lint (a gate that cannot fail is not
+a gate); (3) the default render carries zero Kafka wiring in any non-comment
+line; (4) the local overlay render carries zero wiring AND the publisher-OFF
+contract (`AGENTFLOW_KAFKA_PRODUCER_ENABLED "false"`); (5) the kafka-enabled
+render carries exactly the four non-secret ConfigMap keys, the two name-only
+`envFrom` secretRefs per role, the three distinct role-scoped client ids
+(`agentflow-<role>`), the read-only `kafka-ca` mount + `ca.p12` projection —
+and the migrations Job carries no Kafka wiring; (6) the profile contract —
+every `AGENTFLOW_KAFKA_*` key the chart renders (and every key the provisioner
+delivers) is bound in `application-kubernetes.yml`, `bootstrap-servers` binds
+with an EMPTY default, no broker port literal, no localhost outside comments;
+(7) the provisioning script contract — default mirror names match the chart's
+`kafka` values and the cluster's CA Secret name, the role set is exactly the
+three runtime roles, and it never decodes a credential value (no
+`base64 -d`); (8) self-tests — the gate FAILS on a planted PLAINTEXT protocol,
+a planted JAAS credential value and a shared (non-role-scoped) client id.
+
+It is the local S15-44 acceptance check; the same gate runs in the CI
+`helm-kafka-gate` job (`.github/workflows/security.yml`).
+
+Interpreter note: needs `helm` + `python3` (stdlib only — no PyYAML, unlike
+the infra-kafka gates that parse CR manifests).
 
 ## `smoke-storage-k8s.sh` (S15-25)
 

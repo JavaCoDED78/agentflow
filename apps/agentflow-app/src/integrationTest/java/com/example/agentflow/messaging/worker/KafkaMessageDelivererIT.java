@@ -2,7 +2,7 @@ package com.example.agentflow.messaging.worker;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import com.example.agentflow.config.props.KafkaProducerProps;
+import com.example.agentflow.config.props.KafkaProps;
 import com.example.agentflow.messaging.application.MessageDeliverer;
 import com.example.agentflow.messaging.domain.OutboxEvent;
 import java.io.IOException;
@@ -161,13 +161,14 @@ public class KafkaMessageDelivererIT {
    * via {@link KafkaMessageDeliverer#propsFrom}. Building a {@code KafkaProducer} validates every
    * value &mdash; Kafka's {@code ConfigDef} rejects an incompatible Java type with a {@code
    * ConfigException}, so a wrong binding would fail producer construction. No broker is needed:
-   * construction validates but never connects.
+   * construction validates but never connects. The default security contract is {@code PLAINTEXT}
+   * (the development posture), so no credential or truststore wiring is required to validate.
    */
   @Test
   public void producer_config_validates_against_producer_client() {
     try (KafkaMessageDeliverer deliverer =
         new KafkaMessageDeliverer(
-            KafkaMessageDeliverer.propsFrom(KafkaProducerProps.defaults()), 60_000L)) {
+            KafkaMessageDeliverer.propsFrom(KafkaProps.defaults()), 60_000L)) {
       // The producer validated its configuration on construction; a ConfigException would
       // propagate and fail the test.
       assertThat(deliverer).isNotNull();

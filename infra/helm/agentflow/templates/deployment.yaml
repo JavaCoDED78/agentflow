@@ -71,11 +71,34 @@ spec:
                 name: {{ .name }}
                 optional: {{ .optional | default false }}
             {{- end }}
-          {{- with $cfg.env }}
+            {{- if $.Values.kafka.enabled }}
+            # The Kafka credential + truststore-password mirrors (S15-44 — name-only
+            # references; scripts/kafka-provision-k8s.sh creates them in the release
+            # namespace from the agentflow-kafka Sources, the S15-29 mirror pattern).
+            # REQUIRED: a missing mirror leaves the pod in CreateContainerConfigError
+            # — the fail-loud posture for a persistent config error. The per-role
+            # credentials carry the role's own SCRAM JAAS config (the KafkaUser
+            # identity of this very role — infra/kafka/users/).
+            - secretRef:
+                name: {{ printf "%s-%s-credentials" $.Values.kafka.security.secrets.credentialsSecretPrefix $role }}
+            - secretRef:
+                name: {{ $.Values.kafka.security.secrets.truststorePasswordSecretRef }}
+            {{- end }}
+          {{- if or $cfg.env $.Values.kafka.enabled }}
           env:
+            {{- with $cfg.env }}
             {{- range $k, $v := . }}
             - name: {{ $k }}
               value: {{ $v | quote }}
+            {{- end }}
+            {{- end }}
+            {{- if $.Values.kafka.enabled }}
+            # The per-runtime-role Kafka client identity (S15-44): agentflow-<role> —
+            # the KafkaUser identity name, so broker-side attribution matches the
+            # SCRAM identity and the audit trail. Never shared: the clients of
+            # different roles are distinguishable on the broker.
+            - name: AGENTFLOW_KAFKA_CLIENT_ID
+              value: {{ printf "agentflow-%s" $role | quote }}
             {{- end }}
           {{- end }}
           startupProbe:
@@ -127,6 +150,7 @@ spec:
           {{- $hasVolumeMounts := false }}
           {{- if $.Values.containerSecurityContext.readOnlyRootFilesystem }}{{- $hasVolumeMounts = true }}{{- end }}
           {{- if and $.Values.postgresql.enabled $.Values.postgresql.tls.caSecretRef }}{{- $hasVolumeMounts = true }}{{- end }}
+          {{- if and $.Values.kafka.enabled $.Values.kafka.security.secrets.truststoreSecretRef }}{{- $hasVolumeMounts = true }}{{- end }}
           {{- if $hasVolumeMounts }}
           volumeMounts:
             {{- if $.Values.containerSecurityContext.readOnlyRootFilesystem }}
@@ -138,8 +162,13 @@ spec:
               mountPath: /etc/agentflow/db-ca
               readOnly: true
             {{- end }}
+            {{- if and $.Values.kafka.enabled $.Values.kafka.security.secrets.truststoreSecretRef }}
+            - name: kafka-ca
+              mountPath: /etc/agentflow/kafka-ca
+              readOnly: true
+            {{- end }}
           {{- end }}
-      {{- if or $.Values.containerSecurityContext.readOnlyRootFilesystem (and $.Values.postgresql.enabled $.Values.postgresql.tls.caSecretRef) }}
+      {{- if or $.Values.containerSecurityContext.readOnlyRootFilesystem (and $.Values.postgresql.enabled $.Values.postgresql.tls.caSecretRef) (and $.Values.kafka.enabled $.Values.kafka.security.secrets.truststoreSecretRef) }}
       volumes:
         {{- if $.Values.containerSecurityContext.readOnlyRootFilesystem }}
         - name: app-tmp
@@ -157,6 +186,19 @@ spec:
             items:
               - key: ca.crt
                 path: ca.crt
+        {{- end }}
+        {{- if and $.Values.kafka.enabled $.Values.kafka.security.secrets.truststoreSecretRef }}
+        # The Kafka truststore (S15-44): the ca.p12 PKCS12 truststore built from the
+        # PUBLIC cluster CA (scripts/kafka-provision-k8s.sh), mounted read-only at the
+        # path the kubernetes profile expects. Only the file is projected — the
+        # integrity password arrives via envFrom (the password mirror), never here.
+        # The Secret name is the only thing rendered — never a value.
+        - name: kafka-ca
+          secret:
+            secretName: {{ $.Values.kafka.security.secrets.truststoreSecretRef | quote }}
+            items:
+              - key: ca.p12
+                path: ca.p12
         {{- end }}
       {{- end }}
       securityContext:

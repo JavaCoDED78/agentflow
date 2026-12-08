@@ -32,13 +32,18 @@ and pins the whole matrix.
 - Clients consume the credentials **via Secret references only** (env
   `secretKeyRef` or a mounted volume) — never copied into Git, values, logs,
   metrics or traces (invariant 8).
-- The generated Secrets stay in `agentflow-kafka`. How the app namespace
-  obtains them (the release-namespace mirror pattern of S15-29 is the
-  in-repo precedent) is the S15-44 surface — client authentication wiring.
-  S15-43 landed the listener-side half: the committed `scram-sha-512`
-  listener authentication, the trust anchor distribution
-  (`agentflow-kafka-cluster-ca-cert`) and the rotation drill. S15-42 defines
-  the identity surface and this contract.
+- The generated Secrets stay in `agentflow-kafka`. The app namespace obtains them
+  through the release-namespace mirrors: `scripts/kafka-provision-k8s.sh`
+  (S15-44, the S15-29 mirror pattern) copies them into the release namespace —
+  per role `<prefix>-<role>-credentials` (the `sasl.jaas.config` key re-keyed to
+  `AGENTFLOW_KAFKA_SASL_JAAS_CONFIG`; the source `password` key is never
+  mirrored), the cluster CA's `ca.p12` truststore and its integrity password.
+  Names and keys only — the script never decodes or prints a value, and the
+  mirror FOLLOWS the source on rotation drift (a frozen mirror would lock the
+  app out after the rotation above). S15-43 landed the listener-side half: the
+  committed `scram-sha-512` listener authentication, the trust anchor
+  distribution (`agentflow-kafka-cluster-ca-cert`) and the rotation drill.
+  S15-42 defines the identity surface and this contract.
 
 ## Rotation — without copying credentials into values
 
@@ -71,8 +76,10 @@ kubectl apply --filename infra/kafka/users/   # after the cluster exists (S15-37
 bash scripts/check-kafka-users.sh             # static gate: identity set, ACL matrix pin, catalogue cross-check, no credentials
 ```
 
-Out of scope here (later tasks): client wiring (S15-44), the smoke topic
-declaration (S15-48), the operator runbook (S15-53). The listener/authentication
+Out of scope here (later tasks): the smoke topic declaration
+(S15-48), the operator runbook (S15-53). The client wiring landed with S15-44
+(the chart `kafka` block, `scripts/kafka-provision-k8s.sh`, gate
+`scripts/check-helm-kafka.sh`); the listener/authentication
 configuration on the Kafka CR landed with S15-43 (gate
 `scripts/check-kafka-auth.sh`). The live verification — negative ACL probes and
 the rotation drill — is recorded in the devlog section for S15-42.

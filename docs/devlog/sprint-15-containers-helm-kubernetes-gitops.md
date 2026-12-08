@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-44 — Spring Kafka client wiring to the Kubernetes Kafka Service (P0)](#s15-44--spring-kafka-client-wiring-to-the-kubernetes-kafka-service-p0)
 - [S15-43 — TLS and SASL authentication for Kafka clients, the auth gate and the live drill (P0)](#s15-43--tls-and-sasl-authentication-for-kafka-clients-the-auth-gate-and-the-live-drill-p0)
 - [S15-42 — KafkaUser identities, the ACL matrix and the users gate (P0)](#s15-42--kafkauser-identities-the-acl-matrix-and-the-users-gate-p0)
 - [S15-41 — Topic catalogue as KafkaTopic CRs, DLQ topics and the topics gate (P0)](#s15-41--topic-catalogue-as-kafkatopic-crs-dlq-topics-and-the-topics-gate-p0)
@@ -2409,6 +2410,64 @@ Interpreter note: same class as the sibling gates — the checker needs PyYAML; 
 - **No ADR decision changed** — ADR-030 §8 already covered the target; this task lands the CRs, the gate and the verified evidence.
 
 ---
+
+## S15-44 — Spring Kafka client wiring to the Kubernetes Kafka Service (P0)
+
+### What changed
+
+**infra/helm/agentflow/ (chart — the client wiring surface)** — a dedicated `kafka` block:
+
+- **values.yaml** — `kafka.{enabled: false, bootstrapServers: "", security.{protocol: "SASL_SSL", mechanism: "SCRAM-SHA-512", secrets.{credentialsSecretPrefix: "agentflow-kafka", truststoreSecretRef: "agentflow-kafka-truststore", truststorePasswordSecretRef: "agentflow-kafka-truststore-password"}}}`. The schema pins the protocol + mechanism (a plaintext or foreign-mechanism render is refused), requires a non-empty `bootstrapServers` when enabled (the internal bootstrap Service DNS — never a hardcoded broker address or Pod IP) and refuses credential-shaped and unknown keys inside `kafka` / `kafka.security.secrets`.
+- **values.schema.json** — the schema twin of the same contract (the lint is the enforcement boundary — `additionalProperties: false` throughout the block).
+- **templates/configmap.yaml** — when enabled, exactly four non-secret keys: `AGENTFLOW_KAFKA_BOOTSTRAP` / `_SECURITY_PROTOCOL` / `_SASL_MECHANISM` / `_SSL_TRUSTSTORE_LOCATION` (`/etc/agentflow/kafka-ca/ca.p12`). No credential ever rides here.
+- **templates/deployment.yaml** — per runtime role: two REQUIRED name-only `envFrom` secretRefs (`<prefix>-<role>-credentials` — the mirrored KafkaUser JAAS config; the truststore-password mirror), `AGENTFLOW_KAFKA_CLIENT_ID` = `agentflow-<role>` (three distinct values — broker-side attribution matches the SCRAM identity and the audit trail), and the read-only `kafka-ca` volume (the `ca.p12` projection from the truststore Secret — only the file, the password arrives via `envFrom`). The migrations Job carries no Kafka wiring. A missing mirror leaves the pod in `CreateContainerConfigError` — the fail-loud posture for a persistent config error.
+- **values.yaml + values-local.yaml** — the NetworkPolicy kafka egress port pin 9092 → 9093 (the cluster's internal `tls` listener — ADR-030 §7: no plaintext listener exists, 9092 was never the client surface).
+- **values-local.yaml** keeps `kafka.enabled: false` — the local kind render carries zero Kafka wiring AND the publisher-OFF contract (`AGENTFLOW_KAFKA_PRODUCER_ENABLED "false"`).
+
+**apps/agentflow-app/ (the client side)**:
+
+- **KafkaProps** — three surfaces on one cluster: the S06-09 producer + the new **KafkaConsumerProps** (the group-protocol tuning — `max-poll-interval-ms` 300000 / `session-timeout-ms` 45000 / `heartbeat-interval-ms` 3000, `validate()`; `auto.offset.reset` is deliberately NOT a property — the reset policy is a per-group decision made in code, a generic property would invite `earliest` on a group that cannot safely replay) + the new **KafkaSecurityProps** (the shared TLS/SCRAM contract — `security-protocol` PLAINTEXT default = the development posture, `sasl-mechanism` SCRAM-SHA-512, `sasl-jaas-config`, `ssl-truststore-location`/`-type`/`-password`; `validate()` fails the startup loudly on incomplete wiring, the message names the property and the remedy — never a value) + `client-id` (empty by default — the chart renders the per-role id).
+- **application-kubernetes.yml** — every `AGENTFLOW_KAFKA_*` key bound onto the typed groups; `bootstrap-servers` binds with an EMPTY default (the `kafka:9092` placeholder default is removed — a cluster deploy without the variable fails the producer construction loudly instead of dialling a placeholder); the consumer tuning keys; the per-role client id.
+- **KafkaMessageDeliverer** — `propsFrom(KafkaProps)`: the reliability settings (acks=all, bounded retries, delivery-timeout above linger + request timeout) + the client id + the security contract, validated first; `enable.idempotence=true` made explicit (the kafka-clients 4.x default — the broker deduplicates internal retries; delivery stays at-least-once, invariant 3). A SASL/SCRAM `AuthenticationException` classifies **PERMANENT_FAILURE** — the event is held terminal for the DLQ (visible, never dropped) instead of burning the publisher's bounded retries on a secret that can never succeed; the exception class is logged, the credential value never (invariant 8). Transient/ambiguous faults keep their existing classification — a persistent auth/config fault is never masked as transient.
+- **DocumentIndexingWorker** — the consumer carries the same security contract + client id + group tuning; the long-poll timeout (`agentflow.worker.ingestion-poll-timeout-ms`) is checked against `max.poll.interval.ms` AT CONSTRUCTION (a misaligned pair fails the startup loudly instead of surfacing as spurious rebalances — the member would be evicted mid-pass); graceful shutdown stays the lifecycle's bounded drain (`wakeup` interrupts the long poll).
+- **Tests** — KafkaPropertiesTest (new, 11 — the defaults, the validate() contract, the PLAINTEXT/SASL_SSL pair), KafkaMessageDelivererTest (new, 8 — incl. the classification contract: auth rejection → permanent, transport fault → transient), DocumentIndexingWorkerTest (+ the poll-budget check), ConfigurationKubernetesProfileTest (+ the profile contract), KafkaMessageDelivererIT (adapted to `KafkaProps.defaults()` — the PLAINTEXT development posture validates without credentials).
+
+**scripts/**:
+
+- **kafka-provision-k8s.sh** (new) — the idempotent release-namespace mirror provisioning (the S15-29 mirror pattern): per role `<prefix>-<role>-credentials` ← the generated KafkaUser Secret (`sasl.jaas.config` re-keyed to `AGENTFLOW_KAFKA_SASL_JAAS_CONFIG` — the source `password` key is NEVER mirrored), `<truststore-secret>` ← the cluster CA's `ca.p12` (the S15-43 distribution contract — the CA key pair is never mirrored), `<truststore-password-secret>` ← `ca.password` re-keyed to `AGENTFLOW_KAFKA_TRUSTSTORE_PASSWORD`. No value is ever decoded (the base64 payload is copied verbatim — rename only), printed or carried on a command line (600 temp file + `kubectl apply -f`); verification reports names + keys only; the operations/smoke identities are never mirrored. Unlike the database mirror (which never overwrites), this mirror FOLLOWS the source on rotation drift — the SCRAM credentials are re-derivable (S15-43's rotation drill), so a frozen mirror would lock the app out.
+- **check-helm-kafka.sh** (new) — the S15-44 gate, eight checks: helm lint (default + local); schema negatives (enabled without bootstrap, PLAINTEXT protocol, foreign mechanism, credential-shaped key, unknown key — all must FAIL); the default render carries zero Kafka wiring; the local overlay render carries zero wiring + the publisher-OFF contract; the enabled render carries exactly the four ConfigMap keys + the two name-only refs + the three distinct client ids + the read-only ca.p12 projection (and the Job no wiring, no JAAS material anywhere); the profile contract (every rendered + mirrored env key bound, empty bootstrap default, no broker port literal, no localhost outside comments); the provisioning script contract (mirror names match the chart + the cluster CA Secret name, the role set is exactly the three runtime roles, no `base64 -d`); three self-tests — a planted PLAINTEXT protocol, a planted JAAS credential value and a shared client id must all be REJECTED.
+- **check-helm-network-policies.sh** — the 9092 → 9093 egress pin (five places); **check-helm-secrets.sh** — the four name-only kafka keys join SAFE_KEYS (the name-only contract).
+
+**.github/workflows/security.yml** — the `helm-kafka-gate` job ("helm kafka gate (S15-44)"), pinned helm, read-only over the checkout, no `${{ github.event.* }}` input + the header comment line. `actionlint` v1.7.12 passes.
+
+**Docs** — `docs/architecture/kafka-kubernetes.md` (§5 the client-wiring bullet, §6/§11 the landed marks), `docs/deployment/configuration.md` (the new "Kafka client wiring — the chart → app connection (S15-44)" section + the values/secrets/summary/never-committed rows + the References line), `scripts/README.md` (the two new sections + the netpol port-list fix), `infra/kafka/users/README.md` (the mirror pattern reads as landed), `docs/runbooks/deployment.md` (the pre-flight mirror requirement), `CHANGELOG.md` + this devlog.
+
+### Why
+
+- The plan's S15-44: every client uses the internal bootstrap Service and TLS/SASL; the client configuration carries no hardcoded broker address or credential; the producer/consumer client ids and groups are split per runtime role; the consumer group-protocol settings are aligned with the poll budget; a transient broker outage never masks a persistent auth/config error and never triggers a liveness restart loop (the probes stay process-level — S15-08).
+- ADR-030 §7: the cluster's only client surface is the `tls` listener on 9093 with SCRAM-SHA-512 — no plaintext listener exists, so the 9092 pins (chart + netpol gate) were the wrong surface and are corrected to 9093.
+- Invariant 8: the credentials travel through Secret references only; the provisioner never decodes a value; the validation messages never echo one.
+- Invariant 3: idempotence is not the end-to-end safety net — the auth rejection is terminal (DLQ-visible), the transient faults keep the bounded-retry path; no exactly-once promise anywhere.
+- The empty bootstrap default follows the S15-30 PostgreSQL pattern: fail loudly at construction, never dial a placeholder.
+- The mirror FOLLOWS drift: SCRAM rotation deletes the generated source Secret (S15-43's drill) — a frozen mirror would silently lock the app out after a rotation.
+
+### Verification (all run live in this session)
+
+- **Static gates** — `check-helm-kafka.sh` exit 0 (all eight checks; the three self-test plantings REJECTED); `check-helm-secrets.sh` exit 0; `check-helm-network-policies.sh` exit 0 (the 9093 pin); `check-kafka-auth.sh` exit 0 (the documentation contract intact after the §5 edit); `check-kafka-users.sh` / `check-kafka-cluster.sh` / `check-kafka-topics.sh` exit 0 — no drift from S15-38/41/42/43.
+- **CI shape** — `actionlint` v1.7.12 on `security.yml`: exit 0; the workflow YAML parses.
+- **Build + unit** — `./gradlew :apps:agentflow-app:check --rerun-tasks` — BUILD SUCCESSFUL, exit 0 (after `spotlessApply` — formatting only). The JUnit XMLs: KafkaPropertiesTest 11/11, KafkaMessageDelivererTest 8/8, DocumentIndexingWorkerTest 12/12 (+ the pre-existing DocumentIndexingWorkerLagTest 5/5), ConfigurationKubernetesProfileTest 1/1 — zero failures, zero errors.
+- **Integration** — `./gradlew :apps:agentflow-app:integrationTest --tests '*KafkaMessageDelivererIT*' --rerun-tasks` — BUILD SUCCESSFUL; 3/3 against a real Testcontainers Kafka broker: the publish/consume round trip, the unreachable-broker → transient classification, and the producer config validating against the client's `ConfigDef` (a wrong binding would fail construction).
+- **Provisioner** — `bash -n` + the `--help` contract; the mirror names are pinned against the chart + the cluster CA Secret by gate 7. The live mirror run against a cluster is the S15-48 surface (below).
+
+### Honest limits (not done, deliberately)
+
+- **No in-cluster app-level publish/consume drill in this task** — the plan's "publish/consume integration test внутри cluster" and "restart/reconnect test" are the S15-48 (provisioning + end-to-end smoke) and S15-49 (broker restart / node loss / KRaft failover) surfaces; S15-43's drill already proved the identity + trust surface with console tools (per-identity produce/consume, the rotation). This task's IT proves the client configuration validates and the fault classification holds against a real broker container.
+- **The provisioner is not live-run against a cluster** — its contract is statically gated (names, roles, no-decode); the live mirror execution lands with S15-48's provisioning step.
+- **The local kind render stays publisher-OFF** — the `kafka.enabled=true` render is proven by helm render + the gates, not by a deployed app (the demo overlay carries no broker by design).
+- **The PLAINTEXT default stays for the development posture** — the local/dev box boots without credentials; the cluster rendering (`SASL_SSL`) is the deployment contract, and `validate()` fails the startup loudly on incomplete wiring rather than at the first send.
+- **`auto.offset.reset` is deliberately not a property** — the per-group decision lives in code (docs/architecture/kafka-topics.md); a generic property would invite `earliest` on a group that cannot safely replay.
+- **shellcheck is not available on the host** — the scripts follow the proven sibling structure and were verified by real execution + self-tests; CI does not run shellcheck either (consistent with the sibling gates).
+- **No ADR decision changed** — ADR-030 §7 already covered the target; this task lands the client wiring, the mirror provisioning and the gate.
 
 ## S15-43 — TLS and SASL authentication for Kafka clients, the auth gate and the live drill (P0)
 
