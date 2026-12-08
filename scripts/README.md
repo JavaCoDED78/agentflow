@@ -1027,6 +1027,62 @@ It is the local S15-44 acceptance check; the same gate runs in the CI
 Interpreter note: needs `helm` + `python3` (stdlib only — no PyYAML, unlike
 the infra-kafka gates that parse CR manifests).
 
+## `check-kafka-network-policy.sh` (S15-45)
+
+The Kafka broker NetworkPolicy gate — the acceptance check for S15-45 (the
+broker ingress contract: bounded per-port ingress from the observed Strimzi
+topology, no allow-all, no external exposure, no credential material). It is
+read-only over the repository except for its own temp directory (deleted on
+exit).
+
+```bash
+bash scripts/check-kafka-network-policy.sh
+bash scripts/check-kafka-network-policy.sh --help
+```
+
+Six gates, fail-closed:
+1. **Manifest shape** — `infra/kafka/security/network-policy.yaml` is a
+   `networking.k8s.io/v1` NetworkPolicy named `agentflow-kafka` in the
+   `agentflow-kafka` namespace, selecting the broker pods with
+   `strimzi.io/cluster: agentflow-kafka` + `strimzi.io/component-type: kafka`
+   (the pool-agnostic, role-agnostic Kafka-pod pair — the entity operator is
+   not selected), `policyTypes: [Ingress]` only (broker egress is deliberately
+   unrestricted; the app-side egress contract is the chart's `networkPolicy`
+   block — `check-helm-network-policies.sh`).
+2. **Bounded ingress** — every rule is a (source identity, port) pair from the
+   observed Strimzi 1.3.1 topology (the flow table in
+   `infra/kafka/security/README.md`): 9093 (client TLS) only from the three
+   runtime roles (api / workflow-worker / ingestion-worker — the migrations
+   role carries no Kafka wiring and is refused); 9090 (control-plane) from the
+   Kafka pods + the `strimzi-system` cluster operator; 9091 (replication) from
+   the Kafka pods + the cluster operator + the entity operator (its bootstrap
+   is `<bootstrap>:9091` — verified live); 8443 (metrics agent) from the
+   cluster operator + the monitoring scrape identity (the S15-46 contract).
+   No ipBlock, no CIDR, no wildcard selector, no `from:`-less (allow-all)
+   rule, no external namespace, no port outside {9090, 9091, 9093, 8443}, and
+   every observed surface port must carry a rule.
+3. **Operator generation OFF** — `infra/kafka/operator/values.yaml` pins
+   `generateNetworkPolicy: false`: with the chart default the operator
+   generates a listener policy whose 9093 rule carries no `from:` clause — an
+   allow-all that would silently void every bounded rule (Network Policies
+   are additive).
+4. **No credential material** in the security tree.
+5. **No external exposure** — no Ingress / NodePort / LoadBalancer document
+   anywhere under `infra/kafka/` (the broker is ClusterIP-only by construction).
+6. **Self-tests** — eight plantings must ALL be rejected: an ipBlock source,
+   a wildcard rule, an external namespace, a port flip (9093 → 9092), a
+   migrations role on 9093, an allow-all 9093 rule, a `generateNetworkPolicy`
+   flip and a planted Ingress/NodePort. A gate that cannot fail is not a gate.
+
+It is the local S15-45 acceptance check, wired as the `kafka-network-policy-gate`
+job in `.github/workflows/security.yml` — it never applies anything to the
+cluster (the manifest is applied via `kubectl apply -f`, the Git-owned
+convention of `infra/kafka/`).
+
+Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
+runner's `python3` ships it, and a development host whose `python3` lacks it
+falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

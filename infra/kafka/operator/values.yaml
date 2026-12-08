@@ -75,6 +75,22 @@ podDisruptionBudget:
 operatorNetworkPolicy:
   enabled: false
 
+# S15-45 — the operator must NOT generate NetworkPolicy resources for the Kafka
+# cluster. Verified against the pinned 1.3.1 chart (live drill): with the chart
+# default (true) the operator generates a listener policy whose 9093 rule carries
+# NO `from:` clause — an allow-all ingress that every pod in every namespace
+# matches, which would silently void the repo's deny-by-default contract (Network
+# Policies are additive: one allow-all rule wins over every bounded rule). The
+# Kafka network surface is therefore repo-owned: infra/kafka/security/
+# network-policy.yaml is the single Git-gated contract, encoding the exact
+# Strimzi topology observed on 1.3.1 (client 9093 <- app roles only; control-plane
+# 9090 and replication 9091 <- Kafka pods + the Strimzi operator components; the
+# metrics agent 8443 <- the cluster operator). Disabling generation here is the
+# supported chart switch ("can be disabled if the cluster uses an alternative
+# network security mechanism") — it changes no reconciliation behaviour, only the
+# additive resources the operator creates.
+generateNetworkPolicy: false
+
 # Grafana dashboard sidecar ConfigMaps stay off — dashboards are owned by S15-47
 # (infra/observability/grafana/), never by the operator chart.
 dashboards:

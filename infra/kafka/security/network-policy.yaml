@@ -1,0 +1,198 @@
+# AgentFlow Kafka NetworkPolicy — ingress contract for agentflow-kafka (S15-45).
+#
+# The broker is the one surface that must never be reachable from an unauthorized
+# identity at the network layer. This policy is the single Git-gated source of
+# truth for that contract (ADR-030 §11, the plan's S15-45; §7 — TLS + SCRAM, no
+# plaintext client listener):
+#
+#   * The cluster's Services are ClusterIP-only — no Ingress, no NodePort, no
+#     LoadBalancer, nothing published on a node. There is no external path to
+#     the broker at all, by construction (verified live: the bootstrap and
+#     brokers Services are ClusterIP; no Ingress/NodePort/LB exists).
+#   * Ingress is admitted only from the identities that legitimately reach the
+#     broker, per the ACTUAL Strimzi 1.3.1 topology (observed on the pinned
+#     operator, live drill 2026-12-08 — see the flow table in README.md):
+#       - the API / workflow-worker / ingestion-worker pods (release namespace,
+#         role labels carried by the app chart) on the client TLS listener 9093;
+#       - the Kafka pods themselves (controller <-> broker, broker <-> broker)
+#         on the control-plane listener 9090 and the replication listener 9091;
+#       - the Strimzi cluster operator (strimzi-system) on 9090 (KafkaRoller
+#         talks to the controllers), 9091 and the metrics agent 8443;
+#       - the cluster's entity operator (agentflow-kafka, same namespace) on
+#         9091 — verified: its STRIMZI_KAFKA_BOOTSTRAP_SERVERS is
+#         <bootstrap>:9091, the mTLS replication listener, NOT the SCRAM client
+#         listener;
+#       - the future monitoring scraper (Prometheus scrape identity) on the
+#         broker metrics endpoint 8443 — matches NOTHING today (no monitoring
+#         stack is installed), documented as a contract, never live state.
+#   * Everything else — every other namespace, every other pod, the outside
+#     world — is denied. Deny-by-default ingress, fail-closed by construction.
+#
+# WHY THE OPERATOR MUST NOT GENERATE THIS POLICY (generateNetworkPolicy: false,
+# infra/kafka/operator/values.yaml): verified against the pinned 1.3.1 chart —
+# with the chart default the operator generates a listener policy whose 9093
+# rule carries NO `from:` clause, an allow-all ingress that every pod in every
+# namespace matches. Network Policies are ADDITIVE: that single allow-all rule
+# would silently void every bounded rule below. Disabling generation makes this
+# repo-owned manifest the only ingress contract on the broker pods. A cluster
+# installed BEFORE this switch (generation on) keeps the orphaned generated
+# policy until a one-time `kubectl delete` — see README.md (migration note).
+#
+# No egress rule is declared: policyTypes carries Ingress only, so egress is
+# deliberately unrestricted on the broker side. The broker dials out to nothing
+# the app side governs; the app-side egress contract (the chart's networkPolicy
+# block — DNS 53 + the declared dependency ports, kafka pinned to the
+# agentflow-kafka namespace) is the egress boundary, checked by
+# scripts/check-helm-network-policies.sh. The ingress side is the security-
+# critical direction for a broker.
+#
+# No ipBlock, no host, no CIDR, no `Egress`, no wildcard selector, no external
+# namespace — the boundary is (namespace + pod identity), not a range.
+#
+# Applied via `kubectl apply -f` (or the GitOps stage that owns agentflow-kafka)
+# — the same Git-owned convention as cluster/ and the CNPG policy. Never
+# `kubectl edit`.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentflow-kafka
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka
+    agentflow.io/security: network-policy
+spec:
+  # The broker/controller pods of THIS cluster. `strimzi.io/component-type: kafka`
+  # is the pool-agnostic, role-agnostic Kafka-pod label (broker and controller
+  # pods both carry it; the entity operator carries `entity-operator` and is
+  # NOT selected). Verified on the pinned 1.3.1 operator.
+  podSelector:
+    matchLabels:
+      strimzi.io/cluster: agentflow-kafka
+      strimzi.io/component-type: kafka
+  policyTypes:
+    - Ingress
+  ingress:
+    # ---------------------------------------------------------------------
+    # Client TLS listener (9093) — the ONLY client surface (ADR-030 §7: no
+    # plaintext listener). Admitted from the three runtime roles that produce
+    # or consume Kafka events. The migrations Job carries no Kafka wiring
+    # (S15-44) and is deliberately NOT admitted here. The smoke identity
+    # (agentflow-smoke, reserved for S15-48) and the monitoring scraper land
+    # with their own tasks — fail-closed until then.
+    # ---------------------------------------------------------------------
+    # API role (release namespace) — 9093, the outbox publisher path.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentflow-local
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agentflow
+              app.kubernetes.io/instance: agentflow
+              app.kubernetes.io/role: api
+      ports:
+        - protocol: TCP
+          port: 9093
+    # workflow-worker role (release namespace) — 9093.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentflow-local
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agentflow
+              app.kubernetes.io/instance: agentflow
+              app.kubernetes.io/role: workflow-worker
+      ports:
+        - protocol: TCP
+          port: 9093
+    # ingestion-worker role (release namespace) — 9093.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: agentflow-local
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: agentflow
+              app.kubernetes.io/instance: agentflow
+              app.kubernetes.io/role: ingestion-worker
+      ports:
+        - protocol: TCP
+          port: 9093
+    # ---------------------------------------------------------------------
+    # Control-plane listener (9090) — KRaft controller quorum + broker->controller.
+    # Admitted from the Kafka pods themselves and the Strimzi cluster operator
+    # (KafkaRoller addresses the controllers directly). The operator source is
+    # scoped to strimzi-system — tighter than the operator-generated shape
+    # (any namespace + the cluster-operator label); the repo pins the operator
+    # to strimzi-system, so the scope is exact.
+    # ---------------------------------------------------------------------
+    - from:
+        - podSelector:
+            matchLabels:
+              strimzi.io/cluster: agentflow-kafka
+              strimzi.io/component-type: kafka
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: strimzi-system
+          podSelector:
+            matchLabels:
+              strimzi.io/kind: cluster-operator
+      ports:
+        - protocol: TCP
+          port: 9090
+    # ---------------------------------------------------------------------
+    # Replication listener (9091) — inter-broker replication + the Strimzi
+    # operator components that administer the cluster. Verified live: the
+    # entity operator's bootstrap is <bootstrap>:9091 (the mTLS replication
+    # listener), so it is admitted here — NOT on the SCRAM client listener.
+    # The cluster operator reaches the brokers on 9091 as well. (The exporter
+    # and cruise-control sources the operator-generated policy would carry are
+    # deliberately absent — those components are not deployed; S15-46 extends
+    # this rule when the exporter lands.)
+    # ---------------------------------------------------------------------
+    - from:
+        - podSelector:
+            matchLabels:
+              strimzi.io/cluster: agentflow-kafka
+              strimzi.io/component-type: kafka
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: strimzi-system
+          podSelector:
+            matchLabels:
+              strimzi.io/kind: cluster-operator
+        - podSelector:
+            matchLabels:
+              strimzi.io/name: agentflow-kafka-entity-operator
+      ports:
+        - protocol: TCP
+          port: 9091
+    # ---------------------------------------------------------------------
+    # Metrics agent (8443) — two source classes, both documented:
+    #   - the Strimzi cluster operator (Strimzi topology: the operator
+    #     collects broker metrics/health on 8443);
+    #   - the future monitoring scraper (Prometheus scrape identity on the
+    #     metrics endpoint) — the S15-46 contract; matches NOTHING today (no
+    #     monitoring stack), documented, never presented as live state.
+    # The scrape shape itself (jmx-exporter sidecar vs operator vs direct) is
+    # S15-46's decision; it adjusts this rule if the endpoint differs. Data
+    # ports (9093/9090/9091) are NEVER open to a monitoring identity.
+    # ---------------------------------------------------------------------
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: strimzi-system
+          podSelector:
+            matchLabels:
+              strimzi.io/kind: cluster-operator
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 8443
