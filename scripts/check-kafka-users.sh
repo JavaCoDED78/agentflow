@@ -23,9 +23,9 @@
 #      `agentflow.` prefix; no DLQ access for runtime identities; no
 #      topic-creation or cluster-mutation operations for runtime identities;
 #   5. cross-file: every literal topic/group name exists in the catalogue
-#      (docs/architecture/kafka-topics.md) or is a pinned reservation (the
-#      smoke topic/group, reserved for S15-48 and documented in the matrix);
-#      every identity name and the reserved smoke topic appear in
+#      (docs/architecture/kafka-topics.md) — S15-48 declared the smoke
+#      topic/group there, so they are cross-checked like any other name (the
+#      reservation sets are now empty); every identity name appears in
 #      docs/architecture/kafka-kubernetes.md §5; the Kafka CR enables the
 #      User Operator and lives in the users' namespace.
 #
@@ -129,11 +129,14 @@ EXPECTED_IDENTITIES = {
 RUNTIME_IDENTITIES = EXPECTED_IDENTITIES - {'agentflow-operations'}
 
 # Reservations (documented in the manifests + matrix, declared by later
-# tasks): the smoke identity's topic is declared by S15-48, its group is the
-# smoke reader's own group. Until then they must NOT be required in the
-# catalogue, but they MUST appear in the matrix document.
-RESERVED_TOPICS = {'agentflow.smoke.correlation.v1'}
-RESERVED_GROUPS = {'agentflow.smoke'}
+# tasks). S15-48 DECLARED the smoke identity's topic and its group in the
+# catalogue (docs/architecture/kafka-topics.md — the "Smoke / diagnostic
+# topic" section), so the pre-declaration reservation is lifted: both names
+# are now cross-checked against the catalogue like any other declared topic /
+# group. The sets remain the extension point for any future pre-declared
+# reservation (a topic referenced by an identity ACL before it is catalogued).
+RESERVED_TOPICS = set()
+RESERVED_GROUPS = set()
 
 # The pinned ACL matrix. Rule key: (resource type, name, pattern, ops, type).
 # Pattern defaults to `literal`, type defaults to `allow` (CRD defaults).
@@ -173,9 +176,9 @@ EXPECTED_ACLS = {
         rule(TOPIC, 'agentflow.document.indexed.v1', ['Write']),
         rule(GROUP, 'agentflow.ingestion-worker', ['Read']),
     },
-    # Smoke identity (reserved for S15-48): the reserved correlation topic
-    # (write/read/describe) + its own group. Fail-closed until S15-48 declares
-    # the topic (auto-creation is off, no Create ACL).
+    # Smoke identity (consumed by the S15-48 smoke Job): the correlation topic
+    # (write/read/describe) + its own group. Fail-closed on everything else
+    # (auto-creation is off, no Create ACL); S15-48 declared the topic.
     'agentflow-smoke': {
         rule(TOPIC, 'agentflow.smoke.correlation.v1', ['Write', 'Read', 'Describe']),
         rule(GROUP, 'agentflow.smoke', ['Read']),
@@ -563,5 +566,5 @@ echo
 echo "==> KAFKA USERS GATE: PASS"
 log "five KafkaUser identities (api / workflow-worker / ingestion-worker / smoke / operations) — SCRAM-SHA-512 + the simple authorizer, namespace agentflow-kafka, strimzi.io/cluster association; no credential material in Git"
 log "the ACL matrix is pinned per identity; runtime/smoke identities literal-only; operations pinned to the agentflow. prefix; no wildcard ACL, no DLQ access for runtime identities, no topic-creation or mutation operations for runtime identities"
-log "every literal topic/group name cross-checked against the catalogue (docs/architecture/kafka-topics.md); the reserved smoke topic/group (S15-48) documented in the matrix; the Kafka CR enables the User Operator"
+log "every literal topic/group name cross-checked against the catalogue (docs/architecture/kafka-topics.md) — S15-48 declared the smoke topic/group there (the reservation sets are now empty); the Kafka CR enables the User Operator"
 log "self-tests reject all nine plantings (wildcard, auth flip, planted password, DLQ write, group on API, runtime prefix, deleted identity, ops wildcard, Create op)"

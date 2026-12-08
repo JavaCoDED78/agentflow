@@ -1083,6 +1083,101 @@ Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
 runner's `python3` ships it, and a development host whose `python3` lacks it
 falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
 
+## `check-kafka-smoke.sh` (S15-48)
+
+The static Kafka smoke Job contract gate — the CI check for S15-48 (the
+promotion gate's manifest side: the correlation smoke Job must stay bounded,
+pinned, credential-free by construction and confined to the one smoke topic).
+Read-only over the repository except for its own temp directory (deleted on
+exit).
+
+```bash
+bash scripts/check-kafka-smoke.sh
+bash scripts/check-kafka-smoke.sh --help
+```
+
+What it pins over `infra/kafka/smoke/job.yaml`:
+1. **Shape** — a `batch/v1` Job in the Kafka namespace, labelled
+   `agentflow.io/component: kafka-smoke` (the broker NetworkPolicy 9093
+   identity), digest-pinned to the SAME Strimzi Kafka image the brokers run
+   (no second unpinned pull).
+2. **Bounds** — `backoffLimit: 1`, `activeDeadlineSeconds: 240`,
+   `ttlSecondsAfterFinished: 600`, `restartPolicy: Never`: a broken smoke
+   fails loudly fast and never accumulates.
+3. **The one client surface** — the bootstrap address is the internal Service
+   DNS on TLS+SASL `:9093` only (no plaintext, no broker-pod direct address).
+4. **Credentials by reference only** — `sasl.jaas.config` mounted from the
+   generated `agentflow-smoke` Secret (the ready-made JAAS config carries the
+   password; the raw `password***is never mounted) plus the PUBLIC
+   cluster-CA truststore (`ca.p12` + `ca.password`); no credential literal
+   anywhere in the manifest or the embedded script.
+5. **Hardened pod** — `runAsNonRoot` 1001, no privilege escalation, all
+   capabilities dropped, seccomp `RuntimeDefault`.
+6. **Round-trip proof** — the embedded script produces a unique correlation
+   marker, consumes it back within a bounded window, requires the `SMOKE OK`
+   marker, never echoes credential material and removes its tmpfs config.
+7. **Cross-file consistency** — the topic CR name + `spec.topicName`
+   (`agentflow-smoke-correlation-v1` / `agentflow.smoke.correlation.v1`), the
+   user name/Secret and the netpol pod label all agree with their owner files.
+8. **Self-tests** — six plantings must ALL be rejected: a plaintext port flip,
+   a credential literal, an unbounded Job, a production-topic reference,
+   `runAsNonRoot` off and a raw password mount. A gate that cannot fail is not
+   a gate.
+
+It is wired as the `kafka-smoke-gate` job in `.github/workflows/security.yml`
+(reads only the checkout — no `${{ github.event.* }}` input). Interpreter
+note: same as the sibling gates — PyYAML with the `AGENTFLOW_GATE_PYTHON`
+fallback chain.
+
+## `kafka-smoke.sh` (S15-48)
+
+The live Kafka provisioning + publish/consume promotion gate — the script side
+of S15-48. It blocks a release that depends on Kafka when the cluster is not
+Ready, the declared topics/users are not provisioned, or the publish/consume
+path does not work. It is NOT wired into CI (it needs a live cluster); run it
+against the deployed Strimzi stack before promoting a Kafka-dependent release.
+
+```bash
+bash scripts/k8s/kafka-smoke.sh
+bash scripts/k8s/kafka-smoke.sh --kafka-namespace agentflow-kafka --timeout 300
+bash scripts/k8s/kafka-smoke.sh --skip-job          # readiness only
+bash scripts/k8s/kafka-smoke.sh --help
+```
+
+Two gates, run in order:
+- **GATE A — provisioning readiness** (read-only kubectl probes): A1 Strimzi
+  CRDs Established · A2 operator Deployment Ready · A3 Kafka CR Ready · A4
+  every KafkaNodePool at desired replicas (broker count — counted through the
+  pool's Ready pods; Strimzi 1.3.x pool status carries no `readyReplicas`) ·
+  A5 KRaft
+  quorum (proxy: CR Ready + pools Ready — the deep failover drill is S15-49) ·
+  A6 bootstrap Service exposes 9093 · A7 the client listener pins TLS +
+  SCRAM-SHA-512 (no plaintext — ADR-030 §7) · A8 every KafkaTopic Ready + the
+  smoke topic pinned to 1 partition (matched by `spec.topicName`, not the CR
+  name) · A9 every KafkaUser Ready + the smoke identity's generated Secret
+  exists · A10 broker/controller PVCs Bound.
+- **GATE B — the publish/consume proof**: applies `infra/kafka/smoke/job.yaml`
+  (idempotent — drops a previous run first), waits for completion (bailing
+  early on the Job's `Failed` condition instead of burning the full timeout)
+  and requires
+  its `SMOKE OK` marker: a unique correlation marker round-tripped over
+  TLS+SASL on the dedicated smoke topic under the restricted `agentflow-smoke`
+  identity.
+
+On ANY failure it collects the Kafka CR `status.conditions`, node-pool status,
+pod state, recent events and the smoke pod's logs (redaction: names/keys and
+the marker only — never credential values), then exits 1. Exit 0 — both gates
+passed (skipped checks reported, never faked); exit 2 — usage error / missing
+tool / unreachable cluster.
+
+Honest scope boundary (recorded in the script header too): the
+application-level workflow launch (API → outbox → worker → terminal result) is
+`scripts/smoke-k8s.sh` check 8 (S15-17) — this gate proves the Kafka TRANSPORT
+the release depends on, the release smoke proves the app path; the static
+contract checks live in `scripts/check-kafka-*.sh`; and kindnet does not
+enforce NetworkPolicy, so the broker netpol smoke rule is validated by
+`check-kafka-network-policy.sh`, never asserted live here.
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

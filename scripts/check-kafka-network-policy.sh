@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 #
-# AgentFlow Kafka NetworkPolicy gate (S15-45, extended by S15-46).
+# AgentFlow Kafka NetworkPolicy gate (S15-45, extended by S15-46 and S15-48).
 #
-# Asserts the acceptance criteria of S15-45/S15-46 — the broker AND exporter
+# Asserts the acceptance criteria of S15-45/S15-46/S15-48 — the broker AND exporter
 # ingress contracts are version-controlled, bounded, least-privilege and match
 # the ACTUAL Strimzi topology, without ever carrying a credential or opening
 # an external path:
@@ -18,8 +18,9 @@
 #   2. Bounded ingress — every rule is a (source identity, port) pair from the
 #      observed Strimzi 1.3.1 topology (live drill 2026-12-08):
 #        - 9093 (client TLS)  <- the three runtime roles (api, workflow-worker,
-#          ingestion-worker) in the release namespace; NO migrations role (it
-#          carries no Kafka wiring), NO allow-all (a rule with no `from:`);
+#          ingestion-worker) in the release namespace, plus the S15-48 smoke Job
+#          (agentflow.io/component: kafka-smoke, same namespace); NO migrations
+#          role (it carries no Kafka wiring), NO allow-all (no `from:`);
 #        - 9090 (control-plane) <- the Kafka pods + the Strimzi cluster operator;
 #        - 9091 (replication)   <- the Kafka pods + the cluster operator + the
 #          entity operator (verified: its bootstrap is <bootstrap>:9091) + the
@@ -39,9 +40,10 @@
 #   5. No external exposure — no Ingress, NodePort or LoadBalancer resource
 #      anywhere under infra/kafka/ (the broker is ClusterIP-only by construction).
 #   6. Self-tests — planted tampering (an ipBlock rule, a wildcard rule, an
-#      external namespace, a port flip, a migrations role on 9093, an allow-all
-#      9093 rule, a generateNetworkPolicy flip, a planted Ingress/NodePort/LB,
-#      an allow-all/wildcard/wrong-port/foreign-source exporter rule)
+#      external namespace, a port flip, a migrations role on 9093, a smoke
+#      identity on a non-client port, an allow-all 9093 rule, a
+#      generateNetworkPolicy flip, a planted Ingress/NodePort/LB, an
+#      allow-all/wildcard/wrong-port/foreign-source exporter rule)
 #      must ALL be rejected. A gate that cannot fail is not a gate.
 #
 # Exit 0 — all checks pass.
@@ -111,7 +113,7 @@ import sys
 
 APP_ROLES = {'api', 'workflow-worker', 'ingestion-worker'}
 ALLOWED_PORT_IDENTITIES = {
-    9093: {'app'},
+    9093: {'app', 'smoke'},
     9090: {'kafka_pods', 'cluster_operator'},
     9091: {'kafka_pods', 'cluster_operator', 'entity_operator', 'exporter'},
     8443: {'cluster_operator'},
@@ -141,6 +143,11 @@ def classify(src):
         if role in APP_ROLES:
             return 'app'
         return 'app_bad_role'
+    # Kafka smoke Job pod (same namespace, S15-48) — the correlation probe.
+    # Same-namespace podSelector (no namespaceSelector); the agentflow.io/component
+    # label is unique to infra/kafka/smoke/job.yaml.
+    if not ns and labels.get('agentflow.io/component') == 'kafka-smoke':
+        return 'smoke'
     # Kafka pods (same namespace): cluster + component-type: kafka
     if not ns and labels.get('strimzi.io/cluster') == 'agentflow-kafka' \
             and labels.get('strimzi.io/component-type') == 'kafka':
@@ -400,7 +407,7 @@ if errors:
     for e in errors:
         print('FAIL: ' + e, file=sys.stderr)
     sys.exit(1)
-print('==> ingress: 9093 <- 3 app roles, 9090 <- kafka pods + operator, 9091 <- kafka pods + operator + entity operator + exporter, 8443 <- operator only, 9404 <- monitoring scraper; no ipBlock/wildcard/allow-all: OK')
+print('==> ingress: 9093 <- 3 app roles + smoke Job, 9090 <- kafka pods + operator, 9091 <- kafka pods + operator + entity operator + exporter, 8443 <- operator only, 9404 <- monitoring scraper; no ipBlock/wildcard/allow-all: OK')
 PYEOF
 
 log "-- Gate 3/6: operator generation OFF — the contract depends on generateNetworkPolicy: false"
@@ -521,6 +528,14 @@ planted_allow = planted(original,
     '    - ports:\n        - protocol: TCP\n          port: 9093\n')
 cases.append(('allow-all 9093 rule (no from:)', validate(planted_allow)))
 
+# 6f2. smoke identity moved off the client listener — must be rejected (the smoke
+# Job is admitted on the client listener 9093 ONLY; its agentflow-smoke ACLs
+# confine it to the smoke topic, so admitting it on a data/control port would leak).
+planted_smoke = planted(original,
+    '              agentflow.io/component: kafka-smoke\n      ports:\n        - protocol: TCP\n          port: 9093\n',
+    '              agentflow.io/component: kafka-smoke\n      ports:\n        - protocol: TCP\n          port: 9090\n')
+cases.append(('smoke identity on a non-client port', validate(planted_smoke)))
+
 for name, errors in cases:
     if errors:
         print('  %-38s — REJECTED (%s)' % (name, '; '.join(errors[:1])))
@@ -584,7 +599,7 @@ for name, errors in exp_cases:
         print('  %-38s — CHECKER ACCEPTED (self-test failure!)' % name)
         sys.exit(1)
 
-print('==> self-tests reject ipBlock, wildcard, external namespace, port flip, migrations role, allow-all, the generation flip, planted external exposure and exporter-policy tampering: OK')
+print('==> self-tests reject ipBlock, wildcard, external namespace, port flip, migrations role, smoke-on-wrong-port, allow-all, the generation flip, planted external exposure and exporter-policy tampering: OK')
 PYEOF
 
 echo

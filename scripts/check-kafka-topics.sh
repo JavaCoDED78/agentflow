@@ -10,10 +10,11 @@
 #      six plus the S11-05 run-resumed/run-rejected additions) each have
 #      exactly one KafkaTopic CR whose spec.topicName matches the catalogue
 #      name, plus the 1:1 DLQ mirror (one `.dlq` counterpart per catalogue
-#      topic — the catalogue's per-topic dead letter, S06-11); no extra CRs,
-#      no duplicate topic names, DNS-1123-safe metadata names, and every
-#      pinned name still appears in the catalogue document (drift in either
-#      direction fails).
+#      topic — the catalogue's per-topic dead letter, S06-11) and the single
+#      smoke/diagnostic topic (S15-48 — no DLQ mirror, single partition, short
+#      retention); no extra CRs, no duplicate topic names, DNS-1123-safe
+#      metadata names, and every pinned name still appears in the catalogue
+#      document (drift in either direction fails).
 #   2. CR shape and pinned config — apiVersion kafka.strimzi.io/v1, kind
 #      KafkaTopic, namespace agentflow-kafka, the cluster-association label
 #      `strimzi.io/cluster: agentflow-kafka` plus the standard labels;
@@ -127,6 +128,14 @@ EVENT_RETENTION_MS = 604800000    # 7 days — the catalogue default window
 DLQ_RETENTION_MS = 2592000000     # 30 days — the catalogue DLQ default (strictly longer)
 EVENT_RETENTION_BYTES = 536870912  # 512 MiB — the ~70% headroom arithmetic (topics/README.md)
 DLQ_RETENTION_BYTES = 134217728    # 128 MiB — strictly smaller than the event cap
+# Smoke/diagnostic topics (S15-48) — bounded test probes, NOT business events:
+# no DLQ mirror (a failed marker is not domain data), a single partition (a
+# correlation round-trip has no key-ordering requirement) and a SHORT retention
+# window so stale markers expire on their own.
+SMOKE_TOPICS = ['agentflow.smoke.correlation.v1']
+SMOKE_PARTITIONS = 1
+SMOKE_RETENTION_MS = 86400000     # 1 day — the bounded test-evidence window
+SMOKE_RETENTION_BYTES = 67108864  # 64 MiB — bounded log volume even under frequent re-runs
 CLEANUP_POLICY = 'delete'         # an event/evidence log, never a compacted store
 MAX_MESSAGE_BYTES = 262144        # 256 KiB — bounded envelope, 4x tighter than the broker cap
 NAMESPACE = 'agentflow-kafka'
@@ -186,7 +195,7 @@ for path, doc in crs:
         die('duplicate topicName %r — every catalogue topic (and its DLQ mirror) appears exactly once' % topic_name)
     by_topic_name[topic_name] = (path, doc)
 
-expected = set(EVENT_TOPICS) | {t + DLQ_SUFFIX for t in EVENT_TOPICS}
+expected = set(EVENT_TOPICS) | {t + DLQ_SUFFIX for t in EVENT_TOPICS} | set(SMOKE_TOPICS)
 missing = sorted(expected - set(by_topic_name))
 extra = sorted(set(by_topic_name) - expected)
 if missing:
@@ -195,7 +204,7 @@ if extra:
     die('undeclared topic CR(s) outside the catalogue + DLQ mirror: %s — a topic enters the surface only through the catalogue (a PR that updates docs/architecture/kafka-topics.md), the manifest and this gate' % extra)
 
 # Naming convention: versioned catalogue names; DLQ mirror suffix.
-for t in EVENT_TOPICS:
+for t in EVENT_TOPICS + SMOKE_TOPICS:
     if not t.endswith('.v1'):
         die('topic name %r does not follow the versioned .v<N> convention' % t)
 for t, (path, doc) in by_topic_name.items():
@@ -229,10 +238,20 @@ for t, (path, doc) in sorted(by_topic_name.items()):
     if labels.get('strimzi.io/cluster') != CLUSTER_LABEL:
         die('%s: label strimzi.io/cluster must be %r — the CR associates with the cluster through it (Strimzi 1.x)' % (where, CLUSTER_LABEL))
     is_dlq = t.endswith(DLQ_SUFFIX)
+    is_smoke = t in SMOKE_TOPICS
+    if is_smoke:
+        want_partitions, want_ret_ms, want_ret_bytes = SMOKE_PARTITIONS, SMOKE_RETENTION_MS, SMOKE_RETENTION_BYTES
+        sizing = 'the pinned smoke sizing — single partition, short retention (a test probe, not a business event)'
+    elif is_dlq:
+        want_partitions, want_ret_ms, want_ret_bytes = DLQ_PARTITIONS, DLQ_RETENTION_MS, DLQ_RETENTION_BYTES
+        sizing = 'the pinned catalogue sizing'
+    else:
+        want_partitions, want_ret_ms, want_ret_bytes = EVENT_PARTITIONS, EVENT_RETENTION_MS, EVENT_RETENTION_BYTES
+        sizing = 'the pinned catalogue sizing'
     partitions = spec.get('partitions')
-    if partitions != (DLQ_PARTITIONS if is_dlq else EVENT_PARTITIONS):
-        die('%s: spec.partitions must be %d (the pinned catalogue sizing — a change requires the catalogue + manifest + gate update in one PR after a key-ordering assessment), got %r'
-            % (where, DLQ_PARTITIONS if is_dlq else EVENT_PARTITIONS, partitions))
+    if partitions != want_partitions:
+        die('%s: spec.partitions must be %d (%s — a change requires the catalogue + manifest + gate update in one PR after a key-ordering assessment), got %r'
+            % (where, want_partitions, sizing, partitions))
     if 'replicas' in spec:
         die('%s: spec.replicas must be ABSENT — the replication factor inherits the profile broker config default.replication.factor (local 1 / HA overlay 3, the pinned 1.3.1 CRD documents the inheritance); a topic-level pin bakes a profile-specific value into a profile-agnostic manifest' % where)
     config = spec.get('config')
@@ -243,8 +262,8 @@ for t, (path, doc) in sorted(by_topic_name.items()):
         die('%s: spec.config must carry exactly %s, got %s — min.insync.replicas must stay ABSENT (the topic inherits the profile broker value: local 1 / HA overlay 2; a per-topic pin would break acks=all on the single-node local profile or weaken the HA contract)'
             % (where, sorted(ALLOWED_CONFIG_KEYS), sorted(config_keys)))
     expected_config = {
-        'retention.ms': DLQ_RETENTION_MS if is_dlq else EVENT_RETENTION_MS,
-        'retention.bytes': DLQ_RETENTION_BYTES if is_dlq else EVENT_RETENTION_BYTES,
+        'retention.ms': want_ret_ms,
+        'retention.bytes': want_ret_bytes,
         'cleanup.policy': CLEANUP_POLICY,
         'max.message.bytes': MAX_MESSAGE_BYTES,
     }
@@ -274,14 +293,14 @@ if not isinstance(broker_max, int):
 if not MAX_MESSAGE_BYTES < broker_max:
     die('the per-topic max.message.bytes (%d) must sit strictly below the broker message.max.bytes (%d) — the topic cap tightens the broker cap (../cluster/kafka.yaml contract)' % (MAX_MESSAGE_BYTES, broker_max))
 
-print('OK: %d KafkaTopic CRs (%d catalogue + %d DLQ mirror) match the catalogue; config pinned; auto topic creation disabled'
-      % (len(crs), len(EVENT_TOPICS), len(EVENT_TOPICS)))
+print('OK: %d KafkaTopic CRs (%d catalogue + %d DLQ mirror + %d smoke) match the catalogue; config pinned; auto topic creation disabled'
+      % (len(crs), len(EVENT_TOPICS), len(EVENT_TOPICS), len(SMOKE_TOPICS)))
 PYEOF
 }
 
 echo "kafka-topics-gate (S15-41)"
 
-log "-- Gate 1/4: catalogue coverage — 8 catalogue topics + the 1:1 DLQ mirror, one CR each, catalogue drift cross-check"
+log "-- Gate 1/4: catalogue coverage — 8 catalogue topics + the 1:1 DLQ mirror + the smoke topic, one CR each, catalogue drift cross-check"
 log "-- Gate 2/4: CR shape — v1 KafkaTopic, namespace, cluster-association label, pinned partitions/config, replicas + min ISR absent"
 log "-- Gate 3/4: cross-file — auto.create.topics.enable=false in the Kafka CR; per-topic cap below the broker cap"
 
@@ -376,9 +395,19 @@ PLANT="$(plant_base_dir plant-replicas-planted)"
 plant_yaml_edit "$PLANT" document-topics.yaml "next(d for d in docs if d['spec']['topicName'] == 'agentflow.document.indexed.v1')['spec']['replicas'] = 1"
 plant_and_expect_rejection "$PLANT" "spec.replicas planted on an event topic"
 
+# 4g. Plant an undocumented partition change on the smoke topic.
+PLANT="$(plant_base_dir plant-smoke-repartition)"
+plant_yaml_edit "$PLANT" smoke-topics.yaml "next(d for d in docs if d['spec']['topicName'] == 'agentflow.smoke.correlation.v1')['spec']['partitions'] = 3"
+plant_and_expect_rejection "$PLANT" "smoke topic re-partitioned without the catalogue update"
+
+# 4h. Plant deleting the smoke topic CR (the declared surface broken).
+PLANT="$(plant_base_dir plant-smoke-deleted)"
+plant_yaml_edit "$PLANT" smoke-topics.yaml "docs.clear()"
+plant_and_expect_rejection "$PLANT" "smoke topic CR deleted"
+
 echo
 echo "==> KAFKA TOPICS GATE: PASS"
-log "the eight catalogue topics + the 1:1 DLQ mirror are declared as v1 KafkaTopic CRs (namespace agentflow-kafka, strimzi.io/cluster association); partitions pinned (event 3 / DLQ 1); spec.replicas and per-topic min.insync.replicas absent — RF/min ISR inherit the profile broker config (local 1/1, HA overlay 3/2)"
-log "config pinned per class: event retention 7 days / 512 MiB, DLQ 30 days / 128 MiB (strictly longer window, strictly smaller cap — bounded evidence, never an infinite retry queue); cleanup.policy delete; max.message.bytes 256 KiB below the broker 1 MiB cap"
+log "the eight catalogue topics + the 1:1 DLQ mirror + the smoke topic are declared as v1 KafkaTopic CRs (namespace agentflow-kafka, strimzi.io/cluster association); partitions pinned (event 3 / DLQ 1 / smoke 1); spec.replicas and per-topic min.insync.replicas absent — RF/min ISR inherit the profile broker config (local 1/1, HA overlay 3/2)"
+log "config pinned per class: event retention 7 days / 512 MiB, DLQ 30 days / 128 MiB (strictly longer window, strictly smaller cap — bounded evidence, never an infinite retry queue), smoke 1 day / 64 MiB (bounded test probe, no DLQ mirror); cleanup.policy delete; max.message.bytes 256 KiB below the broker 1 MiB cap"
 log "the Kafka CR pins auto.create.topics.enable: false — the declared surface is the only topic surface"
-log "self-tests reject all six plantings (auto-create flip, re-partition, topic min ISR, DLQ deletion, retention shrink, replicas plant)"
+log "self-tests reject all eight plantings (auto-create flip, re-partition, topic min ISR, DLQ deletion, retention shrink, replicas plant, smoke re-partition, smoke deletion)"

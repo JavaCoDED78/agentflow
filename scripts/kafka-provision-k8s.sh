@@ -43,8 +43,8 @@
 #     `kubectl apply -f`;
 #   - the verification phase reports Secret NAMES and KEY names only;
 #   - the operations identity (agentflow-operations) and the smoke identity
-#     (agentflow-smoke, reserved for S15-48) are NOT mirrored — they are
-#     operator-side surfaces, never app-runtime roles.
+#     (agentflow-smoke — the cluster-internal S15-48 probe) are NOT mirrored —
+#     they are operator-side surfaces, never app-runtime roles.
 #
 # Re-running is always safe: in-sync mirrors are left untouched, a partially
 # provisioned set is completed on the next run. Run it BEFORE the release deploy

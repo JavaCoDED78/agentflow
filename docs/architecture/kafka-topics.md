@@ -106,6 +106,28 @@ the `.dlq` topics today, and auto topic creation is disabled cluster-wide
 (`auto.create.topics.enable: false` in the `Kafka` CR), so an undeclared write
 can never materialise a topic.
 
+### Smoke / diagnostic topic (S15-48)
+
+One **test topic** sits outside the business event surface — a bounded probe,
+not a domain event:
+
+| Topic | Partitions | Producer → Consumer | Purpose |
+|---|---|---|---|
+| `agentflow.smoke.correlation.v1` | 1 | smoke Job → smoke Job (round-trip) | The Kubernetes smoke Job ([`infra/kafka/smoke/job.yaml`](../../infra/kafka/smoke/job.yaml)) publishes a unique correlation marker and reads it back, proving on a clean cluster that the broker's TLS+SASL listener, the restricted `agentflow-smoke` identity's ACLs and the broker quorum work together (`scripts/k8s/kafka-smoke.sh`). |
+
+It is deliberately **not** part of the business contract:
+
+- **No `.dlq` mirror** — a failed smoke marker is not domain data; the Job fails
+  loudly rather than routing a dead letter.
+- **1 partition** — a correlation round-trip has no key-ordering requirement.
+- **Short retention** (1 day / 64 MiB) — stale markers expire on their own, and
+  every marker carries a unique correlation id, so a stale marker can never be
+  mistaken for the current run's.
+- Its **only** producer and consumer is the `agentflow-smoke` identity, holding
+  a literal ACL on this topic (`Write`+`Read`+`Describe`) and on its own
+  consumer group `agentflow.smoke` (`Read`) — no runtime identity holds any ACL
+  here, and the Job never reads a production topic.
+
 ---
 
 ## Declared surface — the KafkaTopic CRs (S15-41)

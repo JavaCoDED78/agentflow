@@ -1,0 +1,57 @@
+# AgentFlow Kafka topics — the smoke/diagnostic topic (S15-48).
+#
+# ONE test topic, deliberately separate from the business event surface:
+# `agentflow.smoke.correlation.v1` carries the correlation marker the
+# Kubernetes smoke Job (infra/kafka/smoke/job.yaml) publishes and reads back to
+# prove the broker's TLS+SASL listener, the restricted `agentflow-smoke`
+# identity's ACLs and the broker quorum all work together on a clean cluster.
+#
+# It is NOT a business event topic and gets NO `.dlq` mirror:
+# - the business topics (workflow-topics.yaml / document-topics.yaml) carry the
+#   at-least-once domain contract (retention 7 days, 1:1 dead-letter mirror,
+#   partition key ordering per `tenantId:<aggregateId>`);
+# - this topic is a bounded test probe: a single partition (a correlation
+#   round-trip has no key-ordering requirement), a short retention window so
+#   stale markers expire on their own, and no dead-letter path (a failed smoke
+#   marker is not domain data — the Job fails loudly instead).
+#
+# The topic is owned by the `messaging` module's namespace (it lives in
+# agentflow-kafka next to the cluster) but its ONLY consumer/producer is the
+# smoke identity `agentflow-smoke` (infra/kafka/users/agentflow-smoke.yaml),
+# whose ACLs are literal to this topic + its own group. Auto topic creation is
+# off (../cluster/kafka.yaml), so this CR is the only way the topic comes to
+# exist — the smoke Job can never materialise an undeclared topic.
+#
+# Design decisions (shared shape with the business topics, see README.md):
+# - `spec.partitions: 1` — a correlation round-trip needs no parallelism and no
+#   per-key ordering; a single partition keeps the probe trivially deterministic.
+# - `spec.replicas` ABSENT and `min.insync.replicas` ABSENT — the replication
+#   factor and min ISR inherit the profile broker config (local 1/1, HA overlay
+#   3/2); a profile-specific value must never be baked into a manifest.
+# - Retention: 1 day + a 64 MiB byte cap — a deliberately SHORT window so test
+#   markers expire without manual cleanup (the Job also marks every marker with
+#   a unique correlation id, so a stale marker can never be mistaken for this
+#   run's). The byte cap bounds the log volume even if the Job is re-run often.
+# - `cleanup.policy: delete` — a test probe log, never a compacted store.
+# - `max.message.bytes: 262144` (256 KiB) — the same bounded envelope cap as
+#   every other topic; the smoke payload is a few dozen bytes.
+apiVersion: kafka.strimzi.io/v1
+kind: KafkaTopic
+metadata:
+  name: agentflow-smoke-correlation-v1
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    strimzi.io/cluster: agentflow-kafka
+spec:
+  # No key ordering requirement — the smoke Job writes one correlation marker
+  # per run and reads it back. Single partition keeps the probe deterministic.
+  partitions: 1
+  topicName: agentflow.smoke.correlation.v1
+  config:
+    retention.ms: 86400000
+    retention.bytes: 67108864
+    cleanup.policy: delete
+    max.message.bytes: 262144

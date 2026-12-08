@@ -91,6 +91,12 @@
 # SD scope / bounded relabeling, the scraper workload's least-privilege RBAC +
 # the Compose Prometheus digest cross-check, no credential material, no
 # external exposure) is gated by the `kafka-monitoring-gate` job.
+# S15-48: the in-cluster Kafka smoke Job (a bounded, digest-pinned Job in the
+# agentflow-kafka namespace that round-trips a unique correlation marker on the
+# dedicated smoke topic over the TLS+SASL 9093 listener under the restricted
+# agentflow-smoke identity — credentials by Secret reference only, hardened
+# pod, the broker NetworkPolicy 9093 smoke rule, self-tests) is gated by the
+# `kafka-smoke-gate` job.
 name: security
 
 on:
@@ -661,6 +667,38 @@ jobs:
         # self-tests prove the gate fails on planted tampering. The gate is the
         # local S15-46 acceptance check; see scripts/check-kafka-monitoring.sh.
         run: bash scripts/check-kafka-monitoring.sh
+
+  kafka-smoke-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it, and the gate falls back through candidate interpreters with an
+    # AGENTFLOW_GATE_PYTHON override for hosts whose python3 lacks PyYAML).
+    name: kafka smoke gate (S15-48)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kafka smoke gate
+        # The committed in-cluster smoke Job contract (S15-48, ADR-030 §7):
+        # infra/kafka/smoke/job.yaml is a bounded batch/v1 Job (backoffLimit
+        # <= 2, activeDeadlineSeconds ceiling, ttlSecondsAfterFinished,
+        # restartPolicy Never) in the agentflow-kafka namespace carrying the
+        # agentflow.io/component: kafka-smoke label (the broker NetworkPolicy
+        # 9093 identity), a digest-pinned image, the bootstrap env on the
+        # TLS+SASL :9093 listener via the internal Service DNS, the dedicated
+        # smoke topic + group, credentials mounted by Secret reference only
+        # (sasl.jaas.config from the generated agentflow-smoke Secret — never
+        # the raw password key — plus the PUBLIC cluster CA), a hardened pod
+        # (runAsNonRoot, no privilege escalation, ALL caps dropped, seccomp
+        # RuntimeDefault) and an embedded producer/consumer script that
+        # verifies the correlation-marker round-trip without echoing credential
+        # material; cross-file consistency with the smoke topic CR and the
+        # agentflow-smoke KafkaUser; and self-tests prove the gate fails on
+        # planted tampering (plaintext port, credential literal, unbounded
+        # Job, production topic, runAsNonRoot off, raw password mounted). The
+        # gate is the local S15-48 acceptance check; see
+        # scripts/check-kafka-smoke.sh.
+        run: bash scripts/check-kafka-smoke.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

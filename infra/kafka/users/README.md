@@ -14,7 +14,7 @@ manifests depend on.
 | `agentflow-api.yaml` | `agentflow-api` | API / outbox publisher | WRITE on its three command topics only |
 | `agentflow-workflow-worker.yaml` | `agentflow-workflow-worker` | workflow execution worker | Read/Write its own topics + its own group |
 | `agentflow-ingestion-worker.yaml` | `agentflow-ingestion-worker` | ingestion worker | Read `ingestion-requested`, Write `indexed` + its own group |
-| `agentflow-smoke.yaml` | `agentflow-smoke` | smoke role (reserved for S15-48) | The reserved correlation topic + its own group only |
+| `agentflow-smoke.yaml` | `agentflow-smoke` | smoke role (the S15-48 smoke Job) | The smoke correlation topic + its own group only |
 | `agentflow-operations.yaml` | `agentflow-operations` | operators (not a runtime role) | Read+Describe+DescribeConfigs on the `agentflow.` topic prefix; Read on groups |
 
 One identity per file. Runtime and smoke identities use **literal** topic/group
@@ -76,8 +76,9 @@ kubectl apply --filename infra/kafka/users/   # after the cluster exists (S15-37
 bash scripts/check-kafka-users.sh             # static gate: identity set, ACL matrix pin, catalogue cross-check, no credentials
 ```
 
-Out of scope here (later tasks): the smoke topic declaration
-(S15-48), the operator runbook (S15-53). The client wiring landed with S15-44
+Out of scope here (later tasks): the operator runbook (S15-53). The smoke
+topic declaration landed with S15-48 (infra/kafka/topics/smoke-topics.yaml and
+the S15-48 smoke Job). The client wiring landed with S15-44
 (the chart `kafka` block, `scripts/kafka-provision-k8s.sh`, gate
 `scripts/check-helm-kafka.sh`); the listener/authentication
 configuration on the Kafka CR landed with S15-43 (gate
