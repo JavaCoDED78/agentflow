@@ -331,7 +331,8 @@ Strimzi Operator/CRD Ready
   policy, `infra/kafka/security/`); `8443` stays operator-only; no data port (9093/9090/9091)
   is ever open to a monitoring identity.
 - The `agentflow-kafka-lag` alert rule already exists (`S13-17`); dashboards and the rest of the
-  alert set are code-provisioned (`S15-47`) — never a manual UI edit.
+  alert set are code-provisioned (`S15-47` — landed: the `agentflow-kafka-cluster` dashboard +
+  the six rules in `kafka-alerts.yaml`, runbook `kafka-operations.md`) — never a manual UI edit.
 - Metrics carry `cluster`, `broker`, `topic`, `consumer_group` labels per the cardinality
   policy — never `tenantId`, `runId` or `documentId` (invariant 9); the exporter and the metrics
   endpoints are never reachable from outside (ClusterIP-only, no Ingress/NodePort/LB).
@@ -421,7 +422,8 @@ unsupported downgrade).
   the `kafka-network-policy-gate`** ·
   `S15-46` broker/consumer-lag metrics — **landed: the broker javaagent + the built-in Kafka
   Exporter + the in-cluster scraper (`infra/kafka/monitoring/`) and the `kafka-monitoring-gate`** ·
-  `S15-47` dashboards + alerts as code · `S15-48`
+  `S15-47` dashboards + alerts as code — **landed: the `agentflow-kafka-cluster` dashboard + the
+  six rules in `kafka-alerts.yaml` + the `kafka-operations` runbook** · `S15-48`
   provisioning + end-to-end smoke · `S15-49` broker restart / node loss / KRaft failover tests
   (`docs/testing/kafka-kubernetes-failure-tests.md`) · `S15-50` DR/replay policy +
   `docs/runbooks/kafka-recovery.md` · `S15-51` upgrade documentation and checks · `S15-52`

@@ -1,0 +1,478 @@
+# AgentFlow Grafana alert rules — Kafka cluster surface (S15-47).
+#
+# Provisioned alert definitions: a rule here is a rule in Grafana; a rule created
+# in the UI is not a change (infra/AGENTS.md). Every rule carries a `for` guard,
+# a severity label and a runbook_url annotation pointing at docs/runbooks/.
+#
+# Query model: the same stable Grafana 13 expression chain as agentflow-alerts.yaml
+# — A = instant PromQL against the provisioned datasource, B = reduce (last),
+# C = threshold (no classic_conditions). noDataState: OK on every rule: the
+# exporters live in the broker's `messaging`/`full` profiles, so with the
+# `observability` profile alone their targets are honestly unreachable — a
+# missing series must not page; a genuine series that exceeds the threshold is
+# what pages. execErrState: Error everywhere.
+#
+# Honest state (single-node KRaft profile): broker + controller are one combined
+# node — kafka_brokers = 1 is the healthy value, and the brokers-down rule keys
+# on kafka_brokers < 1, never on the exporters' up (the exporters are NOT on
+# the broker lifecycle — measured S13-24, the gap S15-46 closed with
+# kafka_brokers). The replication rules read 0 at RF=1/min-ISR=1 (S15-40) and
+# arm with HA profiles. The lag rule keeps the S13-17 baseline unit on purpose:
+# the S13-24 drill measured a 7-record transient backlog (never alerted); idle
+# groups read 0. Disk/PVC pressure has NO rule — there is no broker-side disk
+# metric (gap recorded in docs/runbooks/kafka-operations.md).
+#
+# These six rules are the broker-side counterpart of the S13-17 app-side set
+# (agentflow-alerts.yaml); the app-side rules (outbox age, processing failures,
+# DLQ, lease expiry, workflow backlog) stay in that file. Runbook for all of
+# them: docs/runbooks/kafka-operations.md. Two further task-listed signals are
+# deliberate honest gaps, not omissions: disk pressure (no broker-side disk
+# metric — manual diagnostics + follow-up task S15-54) and certificate expiry
+# (no cert-expiry metric source on the local stack; the K8s Strimzi cert path
+# is S15-46+ territory — follow-up task S15-54).
+
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: agentflow-kafka-cluster
+    folder: AgentFlow
+    folderUid: agentflow
+    interval: 30s
+    rules:
+      # --- Broker liveness ------------------------------------------------------
+
+      # Broker count below 1 (P0): the cluster has no live broker. Keys on
+      # kafka_brokers (the exporter surface measured in S13-24 to flip 1 -> 0
+      # when the broker stops), never on the exporters' up. The 1m max window
+      # is deliberate (S15-47 live drill): with the broker stopped, danielqsj/
+      # kafka-exporter intermittently drops the kafka_brokers series for a
+      # scrape cycle ("no valid broker" path) — a bare `kafka_brokers < 1`
+      # then evaluates no-data, noDataState: OK resets the pending timer and
+      # the rule never completes its `for` window (observed 2026-12-08: the
+      # pending state reset twice inside a 2.5m broker-down window).
+      # max_over_time keeps the condition true across those gaps; with the
+      # messaging/full profile absent there is no series at all and the rule
+      # stays silent (noDataState: OK) — the honest posture.
+      - uid: agentflow-kafka-brokers-down
+        title: Kafka brokers down
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: max_over_time(kafka_brokers[1m])
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        annotations:
+          summary: "Kafka brokers down: {{ $value }} brokers"
+          description: "kafka_brokers (1m max) stayed below 1 for at least 1m — the cluster has no live broker. Outbox publishing and consumer consumption are stopped; the outbox is durable and idempotent, so nothing is lost and the backlog drains after recovery. Check the broker container (agentflow-kafka) and the exporter scrape (job kafka-exporter). The 1m max window tolerates the exporter's intermittent series drop while the broker is down (see the rule comment); with the messaging/full profile absent there is no series and the rule stays silent (noDataState: OK)."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/kafka-operations.md"
+        labels:
+          severity: critical
+
+      # Monitoring-surface health (S15-47): the exporters themselves. The
+      # exporters are NOT on the broker lifecycle (S13-24 measured: broker
+      # stopped -> the exporter's up stays 1 — that is the brokers-down
+      # rule's job); this rule covers the opposite blind spot — a dead
+      # exporter makes every kafka_* series go stale and the cluster rules
+      # silently stop seeing anything. noDataState: OK stays honest: without
+      # the messaging/full profile the jobs are absent and the rule is silent.
+      - uid: agentflow-kafka-exporter-down
+        title: Kafka monitoring exporter down
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: up{job=~"kafka-exporter|kafka-jmx-exporter"}
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1
+                    type: lt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Kafka monitoring exporter down: {{ $labels.job }}"
+          description: "A scraped Kafka monitoring exporter (kafka-exporter or kafka-jmx-exporter) reports up < 1 for at least 5m — while it is dead, every kafka_* series goes stale and the cluster rules silently stop seeing anything. The exporter's own health is NOT a broker-down signal (S13-24 measured: broker stopped leaves the exporter up — that is the brokers-down rule's job). The targets are static (prometheus.yml): with the messaging/full profile not running they are unreachable (up = 0, DNS failure) and this rule fires — the same honest DOWN posture as agentflow-scrape-target-down (S13-06), which fires for agentflow-api while the app is not running."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/kafka-operations.md"
+        labels:
+          severity: warning
+
+      # --- Replication health ---------------------------------------------------
+
+      # Partitions without an online leader (P0): producers/consumers of those
+      # partitions are affected. Single-node local: an offline partition means
+      # the broker itself is unhealthy.
+      - uid: agentflow-kafka-offline-partitions
+        title: Kafka offline partitions
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: sum(kafka_controller_offlinepartitionscount)
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 2m
+        annotations:
+          summary: "Kafka offline partitions: {{ $value }}"
+          description: "Offline partitions (controller JMX via kafka-jmx-exporter) stayed above 0 for at least 2m — partitions without an online leader; producers and consumers of those partitions are affected. noDataState: OK — the exporter lives in the broker's messaging/full profiles."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/kafka-operations.md"
+        labels:
+          severity: critical
+
+      # Partitions whose ISR is smaller than the replica count (persistent).
+      # The local profile runs RF=1/min-ISR=1 (S15-40) and reads 0; the rule
+      # arms with HA profiles.
+      - uid: agentflow-kafka-under-replicated
+        title: Kafka under-replicated partitions (persistent)
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: sum(kafka_server_replicamanager_underreplicatedpartitions)
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Kafka under-replicated partitions: {{ $value }}"
+          description: "Under-replicated partitions (broker ReplicaManager JMX) stayed above 0 for at least 5m — the ISR is smaller than the replica count. The local single-node profile runs RF=1/min-ISR=1 (S15-40) and reads 0; the rule arms with HA profiles. Do not fix it by editing replication factors by hand. noDataState: OK — the exporter lives in the broker's messaging/full profiles."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/kafka-operations.md"
+        labels:
+          severity: warning
+
+      # --- Consumer lag (broker-side) --------------------------------------------
+
+      # Summed committed-vs-log-end backlog over the agentflow.* consumer
+      # groups. The unit is the S13-17 baseline carried deliberately: the
+      # S13-24 drill measured a 7-record transient backlog (never alerted);
+      # idle groups read 0.
+      - uid: agentflow-kafka-consumer-lag
+        title: Kafka consumer lag (summed)
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: sum(kafka_consumergroup_lag)
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 1000
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 5m
+        annotations:
+          summary: "Kafka consumer lag (summed): {{ $value }} records"
+          description: "The summed committed-vs-log-end lag over the agentflow.* consumer groups stayed above 1000 records for at least 5m. Localize the surface before acting (three-surface model, S13-24): outbox age high = publisher problem; this lag high alone = consumer shortfall; dead_letter dominating = processing errors. The app-side rule agentflow-kafka-lag (S13-17) covers the ingester's own lag gauge. noDataState: OK — the exporter lives in the broker's messaging/full profiles."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/kafka-operations.md"
+        labels:
+          severity: warning
+
+      # --- Data safety -----------------------------------------------------------
+
+      # An unclean election promoted a replica that was NOT in the ISR —
+      # messages may have been lost or rolled back. The increase() window
+      # keeps the condition true for ~5m after the event, so the 1m guard
+      # pages promptly. Do not ack by restarting the broker.
+      - uid: agentflow-kafka-unclean-elections
+        title: Kafka unclean leader elections
+        condition: C
+        data:
+          - refId: A
+            queryType: instant
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: agentflow-prometheus
+            model:
+              editorMode: code
+              expr: sum(increase(kafka_controller_uncleanleaderelectionspersec_total[5m]))
+              instant: true
+              intervalMs: 15000
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: B
+            datasourceUid: "-100"
+            model:
+              conditions: []
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              reducer: last
+              refId: B
+              type: reduce
+          - refId: C
+            datasourceUid: "-100"
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 0
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - B
+                  reducer:
+                    params: []
+                    type: avg
+                  type: query
+              datasource:
+                type: __expr__
+                uid: "-100"
+              expression: B
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: OK
+        execErrState: Error
+        for: 1m
+        annotations:
+          summary: "Kafka unclean leader elections: {{ $value }} in 5m"
+          description: "The unclean-leader-elections counter (controller JMX) increased within 5m — an unclean election promoted a replica that was not in the ISR, so messages may have been lost or rolled back. Investigate the broker logs and the topic configurations (unclean.leader.election.enable, min.insync.replicas) immediately; escalate — this is a data-safety event, not an ack-and-restart incident. noDataState: OK — the exporter lives in the broker's messaging/full profiles."
+          runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/kafka-operations.md"
+        labels:
+          severity: critical

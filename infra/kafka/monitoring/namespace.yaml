@@ -9,10 +9,11 @@
 # a real, Git-deployed workload instead of a documented-only reservation.
 #
 # Scope note: today the namespace carries only the Kafka-path metrics scraper
-# (infra/kafka/monitoring/). The rest of the monitoring stack (dashboards,
-# alert rules, a Grafana datasource for the cluster path) lands with S15-47+
-# and joins this namespace — it is deliberately NOT pre-created here beyond
-# what S15-46 needs.
+# (infra/kafka/monitoring/). The dashboards and alert rules landed with S15-47
+# as Git-provisioned Grafana configuration (infra/observability/ — not in this
+# namespace); the remaining cluster-path Grafana wiring (a datasource for the
+# cluster path) lands with later tasks and joins this namespace — it is
+# deliberately NOT pre-created here beyond what S15-46 needs.
 #
 # Applied before the scraper manifests (the Deployment/RoleBinding reference
 # the namespace). Standard labels; no credential material ever.

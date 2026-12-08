@@ -1,0 +1,1296 @@
+{
+ "annotations": {
+  "list": []
+ },
+ "description": "Kafka cluster dashboard (S15-47): broker availability, KRaft quorum, replication health (offline/under-replicated partitions, ISR shrink, unclean elections), Produce/Fetch latency and queues, throughput and headroom, broker-side consumer lag, the disk/PVC honest gap, and the app-side pre-Kafka backlog row kept separate (three-surface model, S13-24). Bounded labels only \u2014 no identifiers. Provisioned from Git; UI edits are refused.",
+ "editable": false,
+ "links": [
+  {
+   "type": "link",
+   "title": "Logs (Loki)",
+   "tooltip": "Explore logs in Loki",
+   "url": "/explore?orgId=1&left=%7B%22datasource%22%3A%20%22loki%22%2C%20%22queries%22%3A%20%5B%7B%22datasource%22%3A%20%7B%22type%22%3A%20%22loki%22%2C%20%22uid%22%3A%20%22loki%22%7D%2C%20%22expr%22%3A%20%22%7Bservice_name%3D%5C%22agentflow-app%5C%22%7D%22%7D%5D%2C%20%22range%22%3A%20%7B%22from%22%3A%20%22now-1h%22%2C%20%22to%22%3A%20%22now%22%7D%7D",
+   "icon": "external link"
+  }
+ ],
+ "panels": [
+  {
+   "id": 1,
+   "type": "text",
+   "title": "",
+   "description": "Dashboard header (S15-47).",
+   "gridPos": {
+    "h": 6,
+    "w": 24,
+    "x": 0,
+    "y": 0
+   },
+   "options": {},
+   "mode": "markdown",
+   "content": "# Kafka cluster \u2014 broker / quorum / replication / latency / lag (S15-47)\n\nEvery panel is a bounded series from the two local Kafka exporters (`kafka-exporter` :9308 \u2014 client-side broker count and consumer-group lag; `kafka-jmx-exporter` :5556 \u2014 the broker's JMX surface, closed rule set `infra/kafka/monitoring/jmx-exporter-kafka.yaml`) over the dedicated Prometheus (`agentflow-prometheus`). Labels are bounded only (`request`, `quantile`, `consumergroup`, `topic`, `partition`, `outcome`) \u2014 no identifiers, ever (invariant 9).\n\n**Honest state (local single-node KRaft profile):** broker + controller are one combined node \u2014 `kafka_brokers = 1` is the healthy value; RF=1/min-ISR=1 (S15-40), so the replication panels read 0; `election-latency-*` is NaN until the first leader election (a fresh single-node cluster never elects). Disk/PVC utilization has no broker-side series \u2014 see its dedicated panel. Alert rules: `infra/observability/grafana/provisioning/alerting/kafka-alerts.yaml`; runbook: `docs/runbooks/kafka-operations.md`."
+  },
+  {
+   "id": 2,
+   "type": "text",
+   "title": "",
+   "description": "",
+   "gridPos": {
+    "h": 2,
+    "w": 24,
+    "x": 0,
+    "y": 6
+   },
+   "options": {},
+   "mode": "markdown",
+   "content": "## Broker availability & KRaft quorum"
+  },
+  {
+   "id": 3,
+   "type": "timeseries",
+   "title": "Kafka brokers (live set)",
+   "description": "Live broker count from both surfaces: the exporter's kafka_brokers (measured in S13-24 to flip 1 -> 0 when the broker stops \u2014 the broker-down signal) and the broker's own ActiveBrokerCount JMX gauge. The agentflow-kafka-brokers-down alert keys on kafka_brokers < 1, never on the exporter's up.",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 20,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_brokers",
+     "instant": false,
+     "range": true,
+     "legendFormat": "kafka_brokers (exporter)"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_controller_activebrokercount",
+     "instant": false,
+     "range": true,
+     "legendFormat": "activebrokercount (JMX)"
+    }
+   ]
+  },
+  {
+   "id": 4,
+   "type": "timeseries",
+   "title": "KRaft voters / leader / epoch",
+   "description": "The Raft quorum state: voter-set size, current leader node id and current epoch (single combined node: voters = 1).",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 20,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_raft_number_of_voters",
+     "instant": false,
+     "range": true,
+     "legendFormat": "voters"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_raft_current_leader",
+     "instant": false,
+     "range": true,
+     "legendFormat": "leader"
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_raft_current_epoch",
+     "instant": false,
+     "range": true,
+     "legendFormat": "epoch"
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "type": "timeseries",
+   "title": "Raft commit / election latency (ms)",
+   "description": "Raft commit latency avg/max and election latency avg/max. The election-latency series are NaN until the first leader election \u2014 a fresh single-node cluster never elects (documented S13-24 gap, not a defect).",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 8
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ms",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 20,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_raft_commit_latency_avg",
+     "instant": false,
+     "range": true,
+     "legendFormat": "commit avg"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_raft_commit_latency_max",
+     "instant": false,
+     "range": true,
+     "legendFormat": "commit max"
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_raft_election_latency_avg",
+     "instant": false,
+     "range": true,
+     "legendFormat": "election avg (NaN until first election)"
+    },
+    {
+     "refId": "D",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_raft_election_latency_max",
+     "instant": false,
+     "range": true,
+     "legendFormat": "election max (NaN until first election)"
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "type": "text",
+   "title": "",
+   "description": "",
+   "gridPos": {
+    "h": 2,
+    "w": 24,
+    "x": 0,
+    "y": 16
+   },
+   "options": {},
+   "mode": "markdown",
+   "content": "## Replication health"
+  },
+  {
+   "id": 7,
+   "type": "timeseries",
+   "title": "Offline partitions",
+   "description": "Partitions without an online leader \u2014 the headline replication failure. The agentflow-kafka-offline-partitions alert fires on > 0 for 2m.",
+   "gridPos": {
+    "h": 8,
+    "w": 6,
+    "x": 0,
+    "y": 18
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 30,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "none",
+     "placement": "bottom",
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_controller_offlinepartitionscount",
+     "instant": false,
+     "range": true,
+     "legendFormat": "offline partitions"
+    }
+   ]
+  },
+  {
+   "id": 8,
+   "type": "timeseries",
+   "title": "Under-replicated partitions",
+   "description": "Partitions whose ISR is smaller than the replica count. The local profile runs RF=1 / min-ISR=1 (S15-40), so this reads 0; the rule arms with HA profiles. The agentflow-kafka-under-replicated alert fires on > 0 for 5m (persistent).",
+   "gridPos": {
+    "h": 8,
+    "w": 6,
+    "x": 6,
+    "y": 18
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 30,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "none",
+     "placement": "bottom",
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_replicamanager_underreplicatedpartitions",
+     "instant": false,
+     "range": true,
+     "legendFormat": "under-replicated"
+    }
+   ]
+  },
+  {
+   "id": 9,
+   "type": "timeseries",
+   "title": "ISR shrink / expand (rate/s)",
+   "description": "ISR shrink and expand events per second (rates of the cumulative JMX counters).",
+   "gridPos": {
+    "h": 8,
+    "w": 6,
+    "x": 12,
+    "y": 18
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 20,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "rate(kafka_server_replicamanager_isrshrinkspersec_total[5m])",
+     "instant": false,
+     "range": true,
+     "legendFormat": "shrink"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "rate(kafka_server_replicamanager_isrexpandspersec_total[5m])",
+     "instant": false,
+     "range": true,
+     "legendFormat": "expand"
+    }
+   ]
+  },
+  {
+   "id": 10,
+   "type": "timeseries",
+   "title": "Unclean leader elections + partitions led",
+   "description": "Unclean leader elections per second \u2014 any increase is a data-safety event \u2014 and the number of partitions this broker leads.",
+   "gridPos": {
+    "h": 8,
+    "w": 6,
+    "x": 18,
+    "y": 18
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 20,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "rate(kafka_controller_uncleanleaderelectionspersec_total[5m])",
+     "instant": false,
+     "range": true,
+     "legendFormat": "unclean elections/s"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_replicamanager_leadercount",
+     "instant": false,
+     "range": true,
+     "legendFormat": "partitions led"
+    }
+   ]
+  },
+  {
+   "id": 11,
+   "type": "text",
+   "title": "",
+   "description": "",
+   "gridPos": {
+    "h": 2,
+    "w": 24,
+    "x": 0,
+    "y": 26
+   },
+   "options": {},
+   "mode": "markdown",
+   "content": "## Request latency & saturation (Produce/Fetch)"
+  },
+  {
+   "id": 12,
+   "type": "timeseries",
+   "title": "Produce latency p50 / p95 / p99 (ms)",
+   "description": "Produce request TotalTimeMs percentiles (the closed request/quantile label pair of the JMX rule set).",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 28
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ms",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 30,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "none",
+     "placement": "bottom",
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_network_requestmetrics_totaltimems{request=\"Produce\",quantile=~\"0.50|0.95|0.99\"}",
+     "instant": false,
+     "range": true,
+     "legendFormat": "{{quantile}}"
+    }
+   ]
+  },
+  {
+   "id": 13,
+   "type": "timeseries",
+   "title": "Fetch latency p50 / p95 / p99 (ms)",
+   "description": "Fetch request TotalTimeMs percentiles (the closed request/quantile label pair of the JMX rule set).",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 28
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "ms",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 30,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "none",
+     "placement": "bottom",
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_network_requestmetrics_totaltimems{request=\"Fetch\",quantile=~\"0.50|0.95|0.99\"}",
+     "instant": false,
+     "range": true,
+     "legendFormat": "{{quantile}}"
+    }
+   ]
+  },
+  {
+   "id": 14,
+   "type": "timeseries",
+   "title": "Request queue sizes",
+   "description": "Current depth of the request-path queues (request / produce / fetch) \u2014 the saturation signal next to the latency percentiles.",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 28
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 20,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_request_queue_size",
+     "instant": false,
+     "range": true,
+     "legendFormat": "request"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_produce_queue_size",
+     "instant": false,
+     "range": true,
+     "legendFormat": "produce"
+    },
+    {
+     "refId": "C",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_fetch_queue_size",
+     "instant": false,
+     "range": true,
+     "legendFormat": "fetch"
+    }
+   ]
+  },
+  {
+   "id": 15,
+   "type": "text",
+   "title": "",
+   "description": "",
+   "gridPos": {
+    "h": 2,
+    "w": 24,
+    "x": 0,
+    "y": 36
+   },
+   "options": {},
+   "mode": "markdown",
+   "content": "## Throughput & headroom"
+  },
+  {
+   "id": 16,
+   "type": "timeseries",
+   "title": "Bytes in / out (rate/s)",
+   "description": "Broker-wide byte throughput (aggregate MBeans \u2014 no topic label; per-topic volume stays a kafka-exporter/log concern per the rule set's design).",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 38
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "Bps",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 20,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "rate(kafka_server_brokertopicmetrics_bytesinpersec_total[5m])",
+     "instant": false,
+     "range": true,
+     "legendFormat": "in"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "rate(kafka_server_brokertopicmetrics_bytesoutpersec_total[5m])",
+     "instant": false,
+     "range": true,
+     "legendFormat": "out"
+    }
+   ]
+  },
+  {
+   "id": 17,
+   "type": "timeseries",
+   "title": "Messages in (rate/s)",
+   "description": "Broker-wide message ingestion rate (aggregate MBean).",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 38
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 30,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "none",
+     "placement": "bottom",
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "rate(kafka_server_brokertopicmetrics_messagesinpersec_total[5m])",
+     "instant": false,
+     "range": true,
+     "legendFormat": "messages in/s"
+    }
+   ]
+  },
+  {
+   "id": 18,
+   "type": "timeseries",
+   "title": "Network / Raft poll idle (%)",
+   "description": "Headroom: network-processor idle percent and Raft poll idle ratio, both scaled to percent \u2014 near 100% means the request path is not saturated.",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 38
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 20,
+      "showPoints": "never",
+      "stacking": {
+       "mode": "none"
+      }
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_network_socketserver_networkprocessoravgidlepercent * 100",
+     "instant": false,
+     "range": true,
+     "legendFormat": "network processor idle"
+    },
+    {
+     "refId": "B",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_server_raft_poll_idle_ratio_avg * 100",
+     "instant": false,
+     "range": true,
+     "legendFormat": "raft poll idle"
+    }
+   ]
+  },
+  {
+   "id": 19,
+   "type": "text",
+   "title": "",
+   "description": "",
+   "gridPos": {
+    "h": 2,
+    "w": 24,
+    "x": 0,
+    "y": 46
+   },
+   "options": {},
+   "mode": "markdown",
+   "content": "## Consumer lag (broker-side \u2014 kafka-exporter)"
+  },
+  {
+   "id": 20,
+   "type": "timeseries",
+   "title": "Lag by consumer group (records)",
+   "description": "Committed-vs-log-end backlog per agentflow.* consumer group. The agentflow-kafka-consumer-lag alert fires on the summed lag > 1000 for 5m (the S13-17 baseline unit, carried deliberately \u2014 the S13-24 drill measured a 7-record transient backlog; idle groups read 0).",
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 0,
+    "y": 48
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 30,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "none",
+     "placement": "bottom",
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "sum by (consumergroup) (kafka_consumergroup_lag)",
+     "instant": false,
+     "range": true,
+     "legendFormat": "{{consumergroup}}"
+    }
+   ]
+  },
+  {
+   "id": 21,
+   "type": "timeseries",
+   "title": "Lag by group / topic / partition",
+   "description": "Per-partition lag shape. The label space (consumergroup/topic/partition) is bounded by the exporter's ^agentflow\\. filters \u2014 enumerable from Git (S13-24 label discipline).",
+   "gridPos": {
+    "h": 8,
+    "w": 12,
+    "x": 12,
+    "y": 48
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 30,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "none",
+     "placement": "bottom",
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "kafka_consumergroup_lag",
+     "instant": false,
+     "range": true,
+     "legendFormat": "{{consumergroup}}/{{topic}}/{{partition}}"
+    }
+   ]
+  },
+  {
+   "id": 22,
+   "type": "text",
+   "title": "",
+   "description": "",
+   "gridPos": {
+    "h": 2,
+    "w": 24,
+    "x": 0,
+    "y": 56
+   },
+   "options": {},
+   "mode": "markdown",
+   "content": "## Disk / PVC utilization \u2014 honest gap"
+  },
+  {
+   "id": 23,
+   "type": "text",
+   "title": "",
+   "description": "Disk/PVC honest-gap panel (S15-47).",
+   "gridPos": {
+    "h": 7,
+    "w": 24,
+    "x": 0,
+    "y": 58
+   },
+   "options": {},
+   "mode": "markdown",
+   "content": "**No broker-side disk series exists.** Disk/PVC utilization is not a broker JMX metric (documented gap, S13-24/S15-46) \u2014 it stays a host/node-level concern. An automated disk-pressure alert needs a node/PVC metrics source that neither store ships yet (recorded follow-up in the devlog). The storage contract (S15-39) requires the pressure signal to fire before the volume fills: the retention-headroom rule keeps the per-broker volume below ~70% at full retention.\n\nManual diagnostics \u2014 local Compose: `docker system df` and `docker exec agentflow-kafka df -h /var/lib/kafka/data` (the broker log volume); Kubernetes: `kubectl describe pvc -n agentflow-kafka` (capacity envelope: local 10Gi, ha-test 10Gi/node, prod-like controller 10Gi / broker 50Gi \u2014 `infra/kafka/cluster/storage/`). Runbook section: `docs/runbooks/kafka-operations.md`."
+  },
+  {
+   "id": 24,
+   "type": "text",
+   "title": "",
+   "description": "",
+   "gridPos": {
+    "h": 2,
+    "w": 24,
+    "x": 0,
+    "y": 65
+   },
+   "options": {},
+   "mode": "markdown",
+   "content": "## App-side backlog (pre-Kafka) \u2014 kept separate"
+  },
+  {
+   "id": 25,
+   "type": "text",
+   "title": "",
+   "description": "App-side backlog note (S15-47).",
+   "gridPos": {
+    "h": 4,
+    "w": 24,
+    "x": 0,
+    "y": 67
+   },
+   "options": {},
+   "mode": "markdown",
+   "content": "**Three surfaces, never conflated (S13-24).** Outbox pending/age = backlog BEFORE Kafka (the publisher is behind); broker-side lag (section above) = backlog AFTER Kafka (consumers behind the broker); processing failures = consumer-side errors. This row mirrors the app-side gauges so the backlog can be localized without switching dashboards; the full app-side family stays in the Workflow & Kafka dashboard (`agentflow-workflow-kafka`, S13-15). The app is not always running locally \u2014 these panels are honestly empty without a running app/ingester (empty series is the truth)."
+  },
+  {
+   "id": 26,
+   "type": "timeseries",
+   "title": "Outbox: pending events",
+   "description": "Outbox backlog before Kafka (app-side gauge, messaging family S13-12).",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 0,
+    "y": 71
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 30,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "none",
+     "placement": "bottom",
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "agentflow_messaging_outbox_pending_events",
+     "instant": false,
+     "range": true,
+     "legendFormat": "pending events"
+    }
+   ]
+  },
+  {
+   "id": 27,
+   "type": "timeseries",
+   "title": "Outbox: oldest pending age (s)",
+   "description": "Age of the oldest due outbox row (app-side gauge). The agentflow-outbox-age alert (S13-17) fires on > 300s for 5m.",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 8,
+    "y": 71
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "s",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 30,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "none",
+     "placement": "bottom",
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "agentflow_messaging_outbox_oldest_age_seconds",
+     "instant": false,
+     "range": true,
+     "legendFormat": "oldest age"
+    }
+   ]
+  },
+  {
+   "id": 28,
+   "type": "timeseries",
+   "title": "Consumer: processing failures (rate/s)",
+   "description": "Consumer-side processing failures by outcome (app-side counter). dead_letter dominating means processing errors drive any backlog, not a broker shortfall.",
+   "gridPos": {
+    "h": 8,
+    "w": 8,
+    "x": 16,
+    "y": 71
+   },
+   "datasource": {
+    "type": "prometheus",
+    "uid": "agentflow-prometheus"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "none",
+     "min": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineWidth": 2,
+      "fillOpacity": 30,
+      "showPoints": "never"
+     }
+    },
+    "overrides": []
+   },
+   "options": {
+    "legend": {
+     "displayMode": "none",
+     "placement": "bottom",
+     "showLegend": false
+    },
+    "tooltip": {
+     "mode": "single",
+     "sort": "none"
+    }
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "datasource": {
+      "type": "prometheus",
+      "uid": "agentflow-prometheus"
+     },
+     "expr": "sum by (outcome) (rate(agentflow_messaging_consumer_processing_failures_total[5m]))",
+     "instant": false,
+     "range": true,
+     "legendFormat": "{{outcome}}"
+    }
+   ]
+  }
+ ],
+ "refresh": "30s",
+ "schemaVersion": 41,
+ "tags": [
+  "agentflow",
+  "s15-47",
+  "kafka"
+ ],
+ "templating": {
+  "list": []
+ },
+ "time": {
+  "from": "now-6h",
+  "to": "now"
+ },
+ "timezone": "browser",
+ "title": "AgentFlow / Kafka Cluster (S15-47)",
+ "uid": "agentflow-kafka-cluster",
+ "version": 1
+}

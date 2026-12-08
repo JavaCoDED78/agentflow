@@ -35,7 +35,8 @@ CHECK_INTERVAL=5
 VOLUMES=(agentflow-observability agentflow-prometheus agentflow-loki agentflow-tempo)
 DASHBOARD_DIR="infra/observability/grafana/dashboards"
 DATASOURCE_FILE="infra/observability/grafana/provisioning/datasources/agentflow.yaml"
-ALERTS_FILE="infra/observability/grafana/provisioning/alerting/agentflow-alerts.yaml"
+# Every alerting file is expected (S15-47): agentflow-alerts.yaml + kafka-alerts.yaml.
+ALERTS_DIR="infra/observability/grafana/provisioning/alerting"
 
 FAILURES=0
 
@@ -46,7 +47,7 @@ note() { printf '==> %s\n' "$1"; }
 # ---------- expected surfaces, read from Git ----------------------------------
 EXPECTED_DASHBOARDS=($(ls "$DASHBOARD_DIR"/*.json | sed 's/.*\///; s/\.json$//'))
 EXPECTED_DATASOURCES=($(grep -E '^    uid: ' "$DATASOURCE_FILE" | awk '{print $2}'))
-EXPECTED_ALERTS=($(grep -E '^      - uid: ' "$ALERTS_FILE" | awk '{print $3}'))
+EXPECTED_ALERTS=($(grep -hE '^      - uid: ' "$ALERTS_DIR"/*.yaml | awk '{print $3}'))
 
 if [ "${#EXPECTED_DASHBOARDS[@]}" -eq 0 ] || [ "${#EXPECTED_DATASOURCES[@]}" -eq 0 ] || [ "${#EXPECTED_ALERTS[@]}" -eq 0 ]; then
   echo "error: could not read the expected surfaces from the Git files" >&2

@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-47 — Kafka dashboards and alerts as code: the agentflow-kafka-cluster dashboard + six cluster rules + the kafka-operations runbook (P0)](#s15-47--kafka-dashboards-and-alerts-as-code-the-agentflow-kafka-cluster-dashboard--six-cluster-rules--the-kafka-operations-runbook-p0)
 - [S15-46 — Kafka broker/consumer-lag metrics on Kubernetes: javaagent + Kafka Exporter + in-cluster scraper + gate (P0)](#s15-46--kafka-brokerconsumer-lag-metrics-on-kubernetes-javaagent--kafka-exporter--in-cluster-scraper--gate-p0)
 - [S15-45 — Kafka broker NetworkPolicy: bounded ingress, the flow schema and the gate (P0)](#s15-45--kafka-broker-networkpolicy-bounded-ingress-the-flow-schema-and-the-gate-p0)
 - [S15-44 — Spring Kafka client wiring to the Kubernetes Kafka Service (P0)](#s15-44--spring-kafka-client-wiring-to-the-kubernetes-kafka-service-p0)
@@ -2763,3 +2764,48 @@ unchanged — the exporter-image digest pin stays covered by `check-kafka-monito
 `check-kafka-cluster.sh` exit 0 (all seven plantings rejected) + all ten Kafka sibling
 gates exit 0 on the follow-up tree (strimzi-operator, node-pools, cluster, storage,
 durability, topics, users, auth, helm-kafka, monitoring, network-policy).
+
+## S15-47 — Kafka dashboards and alerts as code: the agentflow-kafka-cluster dashboard + six cluster rules + the kafka-operations runbook (P0)
+
+**Task (plan, S15-47):** «создать Kafka dashboards и alerts as code» — the S13-24 broker/cluster exporter family (Compose) and the S15-46 in-cluster scrape path (K8s) finally get their first consumers: a Grafana dashboard and alert rules as code, plus the operations runbook. Thresholds follow the measured baseline, never copied universal numbers.
+
+### What landed
+
+**infra/observability/grafana/dashboards/agentflow-kafka-cluster.json** (new, 28 panels, schemaVersion 41, uid `agentflow-kafka-cluster`) — the first consumer of the broker/cluster exporter family. Text-sectioned rows: broker availability & KRaft quorum (`kafka_brokers`, `kafka_controller_activebrokercount`, voters/leader/epoch, commit/election latency) · replication health (offline/under-replicated partitions, ISR shrink/expand rates, unclean elections) · request latency & saturation (Produce/Fetch totalTime p50/p95/p99, request/produce/fetch queue sizes) · throughput & headroom (bytes/messages in/out rates, network-processor + Raft-poll idle) · broker-side consumer lag (`kafka_consumergroup_lag`, bounded `consumergroup`/`topic`/`partition` labels) · the app-side backlog mirror (outbox pending/oldest-age, processing failures) — the S13-24 three-surface model keeps the pre-Kafka backlog visible next to the broker-side lag so the three are never conflated. All queries run against the `agentflow-prometheus` datasource; no high-cardinality labels (invariant 9).
+
+**infra/observability/grafana/provisioning/alerting/kafka-alerts.yaml** (new, 6 rules) — the exact A→B→C chain of the existing `agentflow-alerts.yaml` (instant PromQL → `reduce` last → `threshold`, no `classic_conditions`); group `agentflow-kafka-cluster`, `interval: 30s`; `noDataState: OK` + `execErrState: Error` on every rule; `for` guard + severity label + `runbook_url` on every rule:
+
+| uid | severity | for | signal |
+|---|---|---|---|
+| `agentflow-kafka-brokers-down` | critical | 1m | `max_over_time(kafka_brokers[1m]) < 1` |
+| `agentflow-kafka-exporter-down` | warning | 5m | `up{job=~"kafka-exporter\|kafka-jmx-exporter"} < 1` |
+| `agentflow-kafka-offline-partitions` | critical | 2m | `sum(kafka_controller_offlinepartitionscount) > 0` |
+| `agentflow-kafka-under-replicated` | warning | 5m | `sum(kafka_server_replicamanager_underreplicatedpartitions) > 0` |
+| `agentflow-kafka-consumer-lag` | warning | 5m | `sum(kafka_consumergroup_lag) > 1000` |
+| `agentflow-kafka-unclean-elections` | critical | 1m | `sum(increase(kafka_controller_uncleanleaderelectionspersec_total[5m])) > 0` |
+
+The lag threshold is the S13-17 baseline unit carried deliberately (the S13-24 drill measured a 7-record transient backlog — never alerted); the replication rules read 0 on the local RF=1/min-ISR=1 profile and arm with HA profiles; `election-latency-*` stays NaN until the first leader election (S15-46 recorded the same).
+
+**docs/runbooks/kafka-operations.md** (new) — per-rule diagnostics for all six rules, the measured detection/resolution latencies, the disk/PVC and certificate-expiry honest gaps, and the recovery checklist. Linked from every rule's `runbook_url`; indexed in `docs/runbooks/README.md`.
+
+**scripts/observability-clean-start-test.sh** (extended) — the expected-uid list is now a glob over every alerting file (`alerting/*.yaml`), so future rule files are picked up automatically (20 rules: 14 app-side + 6 Kafka); the dashboard/datasource reads were already directory-driven.
+
+**Docs sync** — `docs/observability/README.md` (dashboard table +1, alert table +6, counts 6 dashboards / 20 rules, noDataState note), `docs/observability/metrics.md` (conventions bullets + the full first-consumer mapping in Dashboard/alert hooks), `docs/architecture/kafka-kubernetes.md` (§8 monitoring + §11 landing map), `infra/kafka/cluster/storage/README.md` (disk-pressure posture), `infra/kafka/monitoring/README.md` (known gaps), `infra/kafka/monitoring/namespace.yaml` (scope note), `infra/kafka/operator/README.md` (sidecar + runbook lines).
+
+### Live drill (2026-12-08, Compose stack: core + observability + messaging profiles, single-node KRaft)
+
+1. **Clean start** — `bash scripts/observability-clean-start-test.sh` PASS: 6 dashboards (incl. `agentflow-kafka-cluster`), 5 datasources, 20 alert rules all provisioned from Git (`provenance: file`), all evaluating live; the UI-edit attempt on a provisioned dashboard was refused.
+2. **Metrics flow** — with the `messaging` profile up: `up{job=~"kafka-exporter|kafka-jmx-exporter"} = 1` (both), `kafka_brokers = 1`, `kafka_controller_activebrokercount = 1`, offline/under-replicated = 0; consumer lag empty (no app/ingester running — honest).
+3. **Broker-down drill, round 1 — defect found.** Stopped `agentflow-kafka` with an 8s observer: `kafka_brokers` flipped to 0 within ~15s (the S13-24 signal, confirmed), but the bare `kafka_brokers < 1` rule never completed its `for: 1m` — while the broker is down, danielqsj/kafka-exporter intermittently drops the `kafka_brokers` series for a scrape cycle ("no valid broker" path; NOSERIES observed at 20:51:52), and every no-data evaluation resets pending via `noDataState: OK`. The pending timer reset twice inside one 2.5m down window (20:50:54→20:51:44, then 20:52:50→20:53:23) and the rule never fired.
+4. **Fix** — the rule expression became `max_over_time(kafka_brokers[1m]) < 1`: the window tolerates sub-minute series gaps; with the messaging/full profile absent there is no series at all and the rule stays silent (noDataState: OK — honest). The exporter-down annotation was also corrected: the scrape targets are static (`prometheus.yml`), so a stopped `messaging` profile means `up = 0` and the rule fires — the same honest DOWN posture as `agentflow-scrape-target-down` (S13-06, firing for `agentflow-api` while the app is not running) — not the "stays silent" the first draft claimed.
+5. **Broker-down drill, round 2 — fix verified.** Same stop/restart window: pending observed from ~T+90s (20:59:07, broker stopped 20:57:30), **firing at ~T+155s** (observed 21:00:05); three NOSERIES flickers (20:58:51, 20:59:24, 20:59:49) did NOT reset pending; firing held through the broker restart until the exporter re-saw it; resolved to inactive at the next evaluation after `kafka_brokers` returned to 1 (observed 8s, ≤30s group interval). Detection latency ≈2.5m (1m window slide + 1m for-guard + 30s group interval) — documented in the runbook.
+6. **Provisioning hot-reload** — editing an alerting YAML did not propagate within 45s; restarting the Grafana container picked it up. Dev-loop note: after alert-rule edits, restart `agentflow-observability` (or re-run the clean-start test) before trusting live state.
+
+### Honest limits (not done, deliberately)
+
+- **No disk/PVC pressure alert** — there is no broker-side disk metric in the JMX rule set; the gap is documented in the runbook + the storage README (manual diagnostics; an automated rule needs a node/PVC metrics source — follow-up registered as plan task **S15-54**).
+- **No certificate-expiry alert** — no cert-expiry metric source on the local stack; the K8s Strimzi cert path is S15-46+ territory (recorded in the alerts header — follow-up registered as plan task **S15-54**).
+- **No kind live drill** — the dashboard/rules are provisioned through the Compose observability stack; the same Git files are what the cluster path would provision, but no kind drill was run for this task (the S15-46 in-cluster scrape path has its own drill).
+- **The lag threshold is local-baseline calibrated** — 1000 records is the S13-17 unit; re-baseline against real load (S14-16/S16-14 territory).
+- **The Grafana provisioning watcher did not hot-reload the rule edit** — restart required (measured, point 6 above); recorded as a dev-loop fact, not silently fixed.
+- **shellcheck is not available on the host** — the clean-start script change was verified by real execution (the test run above), consistent with the sibling gates.
