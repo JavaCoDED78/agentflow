@@ -154,6 +154,9 @@ All claims below were exercised against the live stack
 - **`election-latency-avg/max` are NaN** until the first leader election
   (a fresh single-node cluster never elects); comparison-based alerts simply
   never fire on NaN — the safe direction.
-- **Kubernetes dashboards and alert rules as code** are S15-47 (thresholds
-  follow the measured baseline, never copied universal numbers). The K8s
+- **Kubernetes dashboards and alert rules as code** landed with **S15-47**: the
+  `agentflow-kafka-cluster` dashboard + the six rules in
+  `infra/observability/grafana/provisioning/alerting/kafka-alerts.yaml`
+  (thresholds follow the measured baseline, never copied universal numbers);
+  runbook `docs/runbooks/kafka-operations.md`. The K8s
   instrumentation/scrape path itself landed with S15-46 (below).
