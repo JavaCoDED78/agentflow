@@ -904,6 +904,45 @@ Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
 runner's `python3` ships it, and a development host whose `python3` lacks it
 falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
 
+## `check-kafka-auth.sh` (S15-43)
+
+The Kafka client authentication gate — the acceptance check for S15-43 (the
+committed listener security surface: TLS + SASL authentication, trust
+distribution and the no-credential-material contract). It is read-only over
+the repository except for its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-kafka-auth.sh
+bash scripts/check-kafka-auth.sh --help
+```
+
+It asserts the committed security surface has landed. Over
+`infra/kafka/cluster/kafka.yaml`: exactly ONE listener with `tls: true`, the
+`authentication` block pinned to `scram-sha-512` carrying exactly the type key
+(no credential-bearing or mechanism-widening fields), the `simple`
+authorization enabler (deny by default) and the User Operator (it generates
+the SCRAM credentials the listener demands). Tree-wide over
+`infra/kafka/**/*.yaml`: no plaintext surface (every Kafka CR listener keeps
+`tls: true` + `type: internal`; no plaintext-named listener) and no credential
+material — credential-shaped keys (`password`/`passwd`/`jaas`), JAAS-config
+values, PEM key material and password assignment shapes fail (invariant 8:
+Secrets only; credentials never through command-line args or ConfigMaps).
+Cross-file: every `KafkaUser` authenticates the way the listener demands
+(`scram-sha-512`). Documentation contract: `kafka-kubernetes.md` §5 carries
+the trust anchor Secret (`agentflow-kafka-cluster-ca-cert`), the `SASL_SSL`
+client protocol and the Keycloak-OIDC-is-not-broker-OAuth statement; the
+cluster README carries the committed authentication + the trust anchor; the
+users README carries the generated-Secret keys + the rotation mechanics.
+Seven self-tests prove the gate fails on a planted plaintext listener, auth
+flip, auth removal, authorizer removal, credential ConfigMap, user `jaas` key
+and a removed trust-anchor token. It is the local S15-43 acceptance check;
+the same gate runs in the CI `kafka-auth-gate` job
+(`.github/workflows/security.yml`).
+
+Interpreter note: same as the sibling gates — the checker needs PyYAML; the CI
+runner's `python3` ships it, and a development host whose `python3` lacks it
+falls back through the same candidates and honours `AGENTFLOW_GATE_PYTHON`.
+
 ## `smoke-storage-k8s.sh` (S15-25)
 
 The live in-cluster storage smoke — the proof that the storage path actually works

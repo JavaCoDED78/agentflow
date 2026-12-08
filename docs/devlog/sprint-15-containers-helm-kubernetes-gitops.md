@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-43 — TLS and SASL authentication for Kafka clients, the auth gate and the live drill (P0)](#s15-43--tls-and-sasl-authentication-for-kafka-clients-the-auth-gate-and-the-live-drill-p0)
 - [S15-42 — KafkaUser identities, the ACL matrix and the users gate (P0)](#s15-42--kafkauser-identities-the-acl-matrix-and-the-users-gate-p0)
 - [S15-41 — Topic catalogue as KafkaTopic CRs, DLQ topics and the topics gate (P0)](#s15-41--topic-catalogue-as-kafkatopic-crs-dlq-topics-and-the-topics-gate-p0)
 - [S15-40 — Broker durability, replication and resource limits (P0)](#s15-40--broker-durability-replication-and-resource-limits-p0)
@@ -2406,3 +2407,57 @@ Interpreter note: same class as the sibling gates — the checker needs PyYAML; 
 - **No client authentication in the drill** — TLS server authentication only (CA truststore); SCRAM-SHA-512 `KafkaUser` identities, ACLs and NetworkPolicy are S15-42/S15-43.
 - **shellcheck is not available on the host** — the gate script follows the proven sibling structure and was verified by real execution + self-tests; CI does not run shellcheck either (consistent with the sibling gates).
 - **No ADR decision changed** — ADR-030 §8 already covered the target; this task lands the CRs, the gate and the verified evidence.
+
+---
+
+## S15-43 — TLS and SASL authentication for Kafka clients, the auth gate and the live drill (P0)
+
+### What changed
+
+**infra/kafka/cluster/kafka.yaml** — the `authentication: *** scram-sha-512}` block on the ONE `tls` listener: the committed client surface is now TLS + SASL (S15-38 landed the listener, S15-42 the identities, this task wires them together). The block carries exactly the `type` key — no mechanism widening, no credential-bearing fields. The internal (replication + KRaft-channel) surface is untouched: Strimzi 1.3.1 encrypts inter-broker traffic by default (verified against the official documentation), and the CR deliberately does not override the operator-managed internal security configuration. Header/listener comments updated: the identity surface (S15-42) and the listener wiring (S15-43) both read as landed.
+
+**scripts/check-kafka-cluster.sh** — the S15-38-era check "the Kafka CR carries NO authentication block (S15-43 boundary)" flipped into the pinned requirement: the `tls` listener must carry `authentication.type: scram-sha-512` (a removal or a flip fails the gate); two new self-test plantings (auth flip to `scram-sha-256`, auth block removal) must be REJECTED; the checker's internal print no longer says "no auth yet".
+
+**scripts/check-kafka-auth.sh** (new) — the Kafka client authentication gate (bash + python3 + PyYAML, `AGENTFLOW_GATE_PYTHON` fallback chain like the siblings), five check groups + self-tests:
+1. **Listener security contract** — exactly one listener with `tls: true`; the `authentication` block pinned to `scram-sha-512` carrying exactly the `type` key; the `simple` authorizer enabler present (deny by default, ADR-030 §7); the User Operator present — it generates the SCRAM credentials the listener demands.
+2. **No plaintext client surface anywhere** under `infra/kafka/` — every listener tree-wide keeps `tls: true` + `type: internal`; no plaintext-named listener.
+3. **No credential material** in any committed YAML under `infra/kafka/` — credential-shaped keys (password/passwd/jaas), JAAS-config values, PEM key material: the plan forbids carrying Kafka credentials through command-line args or ConfigMaps (invariant 8 — Secrets only).
+4. **Cross-file consistency** — every `KafkaUser` authenticates the way the listener demands; the mechanism cannot diverge between the listener and the identities it serves.
+5. **Documentation contract** — `kafka-kubernetes.md` carries the trust-anchor Secret (`agentflow-kafka-cluster-ca-cert`), the `SASL_SSL` client protocol and the Keycloak-OIDC-is-not-broker-OAuth statement; the cluster README carries the committed listener authentication + the trust anchor; the users README carries the generated-Secret keys and the rotation mechanics.
+6. **Self-tests** — seven plantings must be REJECTED: a plaintext listener, an authentication flip to `scram-sha-256`, a removed authentication block, a removed authorization enabler, a ConfigMap carrying JAAS material, a jaas key on a user CR, and a removed trust-anchor token from the matrix document. A gate that cannot fail is not a gate.
+
+**.github/workflows/security.yml** — new `kafka-auth-gate` job ("kafka auth gate (S15-43)"), read-only over the checkout, no `${{ github.event.* }}` input. `actionlint` v1.7.12 passes.
+
+**docs/architecture/kafka-kubernetes.md** — §5 now states the landed client contract: `security.protocol=SASL_SSL` + `sasl.mechanism=SCRAM-SHA-512`, trust via the Strimzi-generated `agentflow-kafka-cluster-ca-cert` Secret (Secret references only), hostname verification against the internal DNS names; the Keycloak statement (OIDC authenticates users at the API — the broker uses SCRAM-SHA-512, NOT OAuth); §11 landing map updated. **infra/kafka/cluster/README.md** — the listener table + the security-surface section (committed `scram-sha-512`, the trust anchor, the gate name). **infra/kafka/users/README.md** — the S15-42 boundary note now reads as landed (the listener-side half landed with S15-43; the rotation mechanics are unchanged). **infra/AGENTS.md**, **scripts/README.md** — the gate sections. **CHANGELOG.md** + this devlog — the entries.
+
+### Why
+
+- ADR-030 §7 + the plan's S15-43: SCRAM-SHA-512 as the MVP client authentication, TLS for the internal client listener, deny-by-default for unknown principals, no published plaintext listener. S15-42 landed the identities + ACLs but the listener carried no `authentication` block (its honest limit) — clients could not present credentials at all; this task completes the wiring.
+- The plan explicitly requires documenting that Keycloak OIDC is user API authentication and does NOT mean the broker uses OAuth — §5 now says it; conflating the two would mislead an operator into expecting OIDC-managed broker access.
+- Trust distribution is Secret references only: the `agentflow-kafka-cluster-ca-cert` Secret carries `ca.crt` (PEM), `ca.p12` (a ready PKCS12 truststore) and `ca.password` (the integrity password of PUBLIC CA material — not a Kafka credential). The drill consumed `ca.p12` directly — the same surface the app roles will consume in S15-44. No values in Git, values, logs or traces.
+- Inter-broker encryption: Strimzi 1.3.1 encrypts replication + KRaft-channel traffic by default (official documentation); overriding the internal security configuration would be a silent divergence from the operator-managed contract, so the CR does not touch it.
+
+### Verification (all run live in this session — ephemeral kind cluster via `scripts/kind-cluster.sh`, Kubernetes v1.37.0, kind v0.33.0, Strimzi operator/chart 1.3.1, digest-pinned broker image, `apache/kafka:4.3.1` client image)
+
+- **Static gates** — `check-kafka-cluster.sh` exit 0 (the flipped auth check + both new plantings rejected); `check-kafka-auth.sh` exit 0 (all SEVEN plantings rejected: plaintext listener, scram-sha-256 flip, auth removal, authorizer removal, JAAS ConfigMap, user jaas key, doc-token removal); the sibling gates (`check-kafka-users.sh`, `check-kafka-topics.sh`, `check-kafka-durability.sh`, `check-kafka-node-pools.sh`, `check-kafka-storage.sh`) exit 0 — no drift from S15-38/39/40/41/42. `actionlint` v1.7.12 on `security.yml`: exit 0.
+- **Install** — the committed `values.yaml`: operator Ready; `kubectl apply --dry-run=server` accepted all 23 committed manifests (node pool + Kafka CR + 16 KafkaTopic + 5 KafkaUser) against the pinned 1.3.1 CRDs; the Kafka CR reached Ready; 16/16 KafkaTopics Ready; 5/5 KafkaUsers Ready; the five user Secrets generated.
+- **Positive matrix** (drill namespace `agentflow-drill`, `apache/kafka:4.3.1` client; trust = `ca.p12` from the ca-cert Secret; per-identity client properties assembled from the generated Secrets INSIDE the pod — values never left the pod): api produce ×2 (`run-requested`, `ingestion-requested`, `acks=all`); workflow-worker consume `run-requested` (marker round trip, own group) + produce `step-ready` (own write scope); operations describe over all 16 catalogued topics (the Read+Describe+DescribeConfigs investigation scope — `kafka-topics --list` itself needs a cluster-level DESCRIBE that no AgentFlow identity holds, the S15-42 ACL comment).
+- **Negative matrix** — every denial evidenced by the exception class in the client output (the console tools exit 0 on auth/authz errors — the assertions check content, not rc):
+  - Unauthenticated (SSL only, NO SASL) produce → denied (default-deny: an unknown principal matches no ACL); the unauth marker did NOT land (the operations read-back proves its absence); unauthenticated consume → denied.
+  - Valid user + WRONG password → `SaslAuthenticationException`; nonexistent user → `SaslAuthenticationException`.
+  - WRONG CA (unrelated self-signed truststore) → the TLS chain validation rejects the handshake (connection terminated during authentication).
+  - **Hostname validation** — bootstrap = the broker Pod IP → rejected: the broker certificates carry DNS SANs only (the bootstrap Service + the per-broker headless names), never IPs.
+- **Certificate validity** — the broker certificate: `O=io.strimzi, CN=agentflow-kafka-kafka`, SAN = DNS names only, validity ~2 years (notAfter 2027-12-08); the CA certificate `CN=cluster-ca v0`. Public material inspected with openssl; the private key was never touched.
+- **Rotation drill** — deleted the generated Secret `agentflow-api` → the User Operator regenerated it inside the first ~2s polling window; the password value changed (in-pod md5 comparison — hashes only, never the value); broker-side: the OLD password was rejected inside a ~5s propagation window (`SaslAuthenticationException` — the SCRAM credential is REPLACED, not additive), the NEW password produced `acks=all`, and the workflow-worker read the rotation-test marker back with its own identity (committed-offset resume — no loss of access). The cluster stayed Ready throughout; the Secret set after rotation is unchanged (5 user + 9 Strimzi-internal). All credential handling stayed in pod files/pipes — values never echoed, never in Git.
+- **Drill tooling notes (for future drills)** — the ca-cert Secret's `ca.p12` IS a ready PKCS12 truststore (consume it directly, no keytool import needed); an OpenSSL-3.x-generated PKCS12 (`pkcs12 -export -nokeys`) is NOT readable by the Java client's PKCS12 parser ("the trustAnchors parameter must be non-empty") — the deterministic path for an unrelated-CA probe is the keytool `trustedCertEntry` route (genkeypair → exportcert → importcert). Kafka 4.x console tools: `--producer.config` prints a deprecation warning (harmless); producer errors are async — assert on the output, not the rc.
+- **Teardown** — the drill namespace was deleted and the kind cluster brought down through the idempotent scripts; the host returned to its pre-task state.
+
+### Honest limits (not done, deliberately)
+
+- **The app is not wired to the broker yet** — no AgentFlow code consumes the generated Secrets or `ca.p12` (S15-44); the drill proved the identity + trust surface with console tools, not the application roles.
+- **Certificate ROTATION is not drilled** — certificate VALIDITY is verified (the ~2-year window, the DNS-SAN-only surface); the operator's renewal cycle was not force-run here (the regeneration caveat — roll-after-recreate — is documented in `infra/kafka/cluster/storage/README.md`, S15-39); the SCRAM credential rotation IS drilled (above).
+- **NetworkPolicy (S15-45)** — the auth surface is proven at the Kafka protocol level; who may REACH the listener at the network layer is a separate task.
+- **Monitoring (S15-46/47), the smoke topic (S15-48), the operations runbook (S15-53)** — separate tasks; the rotation runbook cadence/verification/rollback belongs to S15-53.
+- **The drill ran on the local profile (1 broker)** — the HA profile was not re-run; listener authentication + SCRAM are broker-config-level and profile-agnostic.
+- **shellcheck is not available on the host** — the gate script follows the proven sibling structure and was verified by real execution + self-tests; CI does not run shellcheck either (consistent with the sibling gates).
+- **No ADR decision changed** — ADR-030 §7 already covered the target; this task lands the listener wiring, the gate and the live evidence.

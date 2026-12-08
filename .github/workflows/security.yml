@@ -64,6 +64,12 @@
 # inheritance — spec.replicas and per-topic min.insync.replicas absent,
 # auto topic creation disabled in the Kafka CR, per-topic message cap below
 # the broker cap) is gated by the `kafka-topics-gate` job.
+# S15-43: the committed Kafka client authentication (the tls listener with the
+# scram-sha-512 authentication block + the simple authorizer enabler, no
+# plaintext listener and no credential material under infra/kafka/ — Secrets
+# only, never command-line args or ConfigMaps; listener/identity mechanism
+# consistency; the trust anchor + SASL_SSL documentation contract) is gated
+# by the `kafka-auth-gate` job.
 name: security
 
 on:
@@ -508,6 +514,30 @@ jobs:
         # planted tampering. The gate is the local S15-42 acceptance check;
         # see scripts/check-kafka-users.sh.
         run: bash scripts/check-kafka-users.sh
+
+  kafka-auth-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it).
+    name: kafka auth gate (S15-43)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kafka auth gate
+        # The committed Kafka client authentication surface (S15-43, ADR-030
+        # §7): the tls listener carries authentication pinned to scram-sha-512
+        # (exactly the type key) with the simple authorizer enabler and the
+        # User Operator; no plaintext listener and no credential material
+        # anywhere under infra/kafka/ (credential-shaped keys, JAAS values,
+        # PEM key material and password assignment shapes fail — credentials
+        # travel through Secrets only, never command-line args or ConfigMaps);
+        # every KafkaUser authenticates the way the listener demands; the
+        # documentation contract (trust anchor Secret + SASL_SSL + rotation
+        # mechanics); self-tests prove the gate fails on planted tampering.
+        # The gate is the local S15-43 acceptance check; see
+        # scripts/check-kafka-auth.sh.
+        run: bash scripts/check-kafka-auth.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

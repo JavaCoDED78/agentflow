@@ -16,8 +16,8 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
   storage contract (`storage/` — StorageClass decision, capacity envelope, PVC
   lifecycle with `deleteClaim: false`, expansion procedure, scheduling, S15-39;
   gate `scripts/check-kafka-storage.sh` + CI `kafka-storage-gate`), the
-  `Kafka` CR (cluster identity, version/image pins, the internal TLS listener,
-  entity operators, config baseline — S15-38, `kafka.yaml`; gate
+  `Kafka` CR (cluster identity, version/image pins, the internal TLS + SASL
+  listener, entity operators, config baseline — S15-38, `kafka.yaml`; gate
   `scripts/check-kafka-cluster.sh` + CI `kafka-cluster-gate`) and the broker
   durability split (S15-40 — `ha-durability-overlay.yaml`, a JSON Merge Patch
   putting the HA RF 3 / min-ISR 2 replication keys on top of that baseline; gate
@@ -30,7 +30,10 @@ Infrastructure as code: local run, images, Kubernetes, GitOps and the observabil
   access matrix, the Secret contract and the rotation mechanics in its
   README, S15-42; gate `scripts/check-kafka-users.sh` + CI
   `kafka-users-gate`) — never in
-  the app namespace; the GitOps wiring for the cluster stage is S15-52.
+  the app namespace; the committed client authentication (S15-43 — the
+  listener `scram-sha-512` authentication block, the trust anchor
+  distribution and the rotation drill; gate `scripts/check-kafka-auth.sh` +
+  CI `kafka-auth-gate`); the GitOps wiring for the cluster stage is S15-52.
   `monitoring/` (S13-24)
   holds the broker-side JMX rule set (`jmx-exporter-kafka.yaml`, closed
   bounded-label set) and the README describing both local exporters (client-side

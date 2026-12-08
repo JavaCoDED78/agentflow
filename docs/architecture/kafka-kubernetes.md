@@ -133,15 +133,22 @@ Strimzi Operator/CRD Ready
 
 - **One internal listener with TLS** for client traffic — the `tls` listener on port 9093
   (`infra/kafka/cluster/kafka.yaml`, S15-38; pinned by `scripts/check-kafka-cluster.sh`); no
-  plaintext listener is published. Clients connect through the Strimzi-generated bootstrap
+  plaintext listener is published. Since S15-43 the listener also carries the committed
+  authentication block (`authentication.type: scram-sha-512` — exactly the type key; pinned
+  by `scripts/check-kafka-auth.sh`). Clients connect through the Strimzi-generated bootstrap
   Service `agentflow-kafka-kafka-bootstrap` and reach the per-broker advertised endpoints
   (`agentflow-kafka-<id>.agentflow-kafka-kafka-brokers.<namespace>.svc`) from the API/worker
   pods (`S15-38`); the advertised endpoint templates are deliberately not overridden — the
   default internal-listener DNS names are the client contract.
 - **No external exposure in the MVP**: no external listener, no Ingress/NodePort/LoadBalancer;
   Pod IPs and host networking are excluded from client config.
-- **Client authentication: SCRAM-SHA-512** via `KafkaUser` CRs (`S15-42`, `S15-43`). Keycloak
-  OIDC authenticates users at the API boundary — it does **not** imply OAuth at the broker.
+- **Client authentication: SCRAM-SHA-512** via `KafkaUser` CRs (`S15-42`); the listener-side
+  wiring (`authentication.type: scram-sha-512` on the `tls` listener) landed with `S15-43`
+  (pinned by `scripts/check-kafka-auth.sh`). Clients connect with
+  `security.protocol=SASL_SSL` + `sasl.mechanism=SCRAM-SHA-512`, trusting the Strimzi-generated
+  `agentflow-kafka-cluster-ca-cert` Secret (the cluster CA certificate) with hostname
+  verification against the internal DNS names. Keycloak OIDC authenticates users at the API
+  boundary — it does **not** imply OAuth at the broker.
 - **Authorization:** the `simple` authorizer, deny by default (ADR-030 §7) — least privilege per
   runtime identity. The access matrix (landed with `S15-42`; the CRs live in `infra/kafka/users/`,
   one identity per file; pinned by `scripts/check-kafka-users.sh`; the Secret contract and the
