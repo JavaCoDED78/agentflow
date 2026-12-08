@@ -272,6 +272,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **S15-48 — auth gate credential-shape scan was over-broad for Secret-reference and runtime-expansion idioms (follow-up)** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-48-follow-up--kafka-auth-gate-credential-material-vs-secret-reference-and-runtime-expansion-shapes)
 - **S12-12 — migration-order test expectation was stale (MigrationsTest#all_migrations_apply_in_order)** — [detailed](docs/devlog/sprint-12-usage-metering-cost.md#s12-12--the-controlled-operator-redrive-of-a-held-message)
 - **S08-10 — executor-cap startup validation actually fires** — [detailed](docs/devlog/sprint-08-tool-registry.md#s08-10--the-bounded-tool-executor-per-tool-timeout-and-global--per-tenant-concurrency-caps-s08-10)
 

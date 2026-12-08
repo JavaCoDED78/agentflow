@@ -969,18 +969,29 @@ authorization enabler (deny by default) and the User Operator (it generates
 the SCRAM credentials the listener demands). Tree-wide over
 `infra/kafka/**/*.yaml`: no plaintext surface (every Kafka CR listener keeps
 `tls: true` + `type: internal`; no plaintext-named listener) and no credential
-material — credential-shaped keys (`password`/`passwd`/`jaas`), JAAS-config
-values, PEM key material and password assignment shapes fail (invariant 8:
-Secrets only; credentials never through command-line args or ConfigMaps).
+material — credential-shaped keys (`password`/`passwd`/`jaas`), PEM key
+material and LITERAL password/JAAS-property assignment shapes fail (invariant
+8: Secrets only; credentials never through command-line args or ConfigMaps).
+Structural refinement (S15-48 follow-up): the RHS decides material vs
+runtime — a `$`-prefixed RHS (`password="$(cat secret)"`, `password=${VAR}`)
+is assembly from a mounted Secret file, the Secrets-only idiom the smoke Job
+uses, and a bare `sasl.jaas.config` token without an assignment is a name
+reference (a Secret items key, a mount path, a `$(cat ...)` argument); the
+key name is fixed by the Strimzi User Operator and the client property names
+by the Kafka client API, so neither can be renamed away without evading the
+check. Both are allowed; literals are still rejected tree-wide.
 Cross-file: every `KafkaUser` authenticates the way the listener demands
 (`scram-sha-512`). Documentation contract: `kafka-kubernetes.md` §5 carries
 the trust anchor Secret (`agentflow-kafka-cluster-ca-cert`), the `SASL_SSL`
 client protocol and the Keycloak-OIDC-is-not-broker-OAuth statement; the
 cluster README carries the committed authentication + the trust anchor; the
 users README carries the generated-Secret keys + the rotation mechanics.
-Seven self-tests prove the gate fails on a planted plaintext listener, auth
-flip, auth removal, authorizer removal, credential ConfigMap, user `jaas` key
-and a removed trust-anchor token. It is the local S15-43 acceptance check;
+Nine self-tests prove the gate fails on a planted plaintext listener, auth
+flip, auth removal, authorizer removal, credential ConfigMap, user `jaas`
+key, removed trust-anchor token, quoted literal password assignment and
+literal JAAS-property assignment; a tenth control proves a `$`-expansion
+assignment (runtime assembly from a mounted Secret) is ACCEPTED — the
+refinement must not over-block. It is the local S15-43 acceptance check;
 the same gate runs in the CI `kafka-auth-gate` job
 (`.github/workflows/security.yml`).
 

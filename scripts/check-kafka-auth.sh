@@ -17,10 +17,17 @@
 #      Kafka CR listener tree-wide keeps tls: true and type internal; no
 #      plaintext-named listener (plain/plaintext/external);
 #   3. no credential material in any committed YAML under infra/kafka/:
-#      credential-shaped keys (password/passwd/jaas), JAAS-config values,
-#      PEM key material, password assignment shapes — the plan forbids
+#      credential-shaped keys (password/passwd/jaas), PEM key material and
+#      LITERAL password/JAAS-property assignment shapes — the plan forbids
 #      carrying Kafka credentials through command-line args or ConfigMaps
-#      (invariant 8: Secrets only);
+#      (invariant 8: Secrets only). Structural refinement (S15-48
+#      follow-up): the RHS decides material vs runtime — a `$`-prefixed RHS
+#      (`password="$(cat secret)"`, `password=${VAR}`) is assembly from a
+#      mounted Secret file, the Secrets-only idiom; a bare `sasl.jaas.config`
+#      token without an assignment is a name reference (a Secret items key,
+#      a mount path, a `$(cat ...)` argument) — the key name is fixed by the
+#      Strimzi User Operator, the client property names by the Kafka client
+#      API. Both are allowed; literals are still rejected tree-wide;
 #   4. cross-file: every KafkaUser authenticates the way the listener
 #      demands — the mechanism cannot diverge between the listener and the
 #      identities it serves;
@@ -30,11 +37,15 @@
 #      cluster README carries the committed listener authentication + the
 #      trust anchor; the users README carries the generated-Secret keys and
 #      the rotation mechanics;
-#   6. self-tests — seven plantings must be REJECTED: a plaintext listener,
+#   6. self-tests — nine plantings must be REJECTED: a plaintext listener,
 #      an authentication flip to scram-sha-256, a removed authentication
 #      block, a removed authorization enabler, a ConfigMap carrying JAAS
-#      material, a jaas key on a user CR, and a removed trust-anchor token
-#      from the matrix document. A gate that cannot fail is not a gate.
+#      material, a jaas key on a user CR, a removed trust-anchor token from
+#      the matrix document, a quoted literal password assignment and a
+#      literal JAAS-property assignment — plus one ACCEPTANCE control: a
+#      `$`-expansion assignment (runtime assembly from a mounted Secret)
+#      must pass, proving the refinement does not over-block. A gate that
+#      cannot fail is not a gate.
 #
 # Exit 0 — all checks pass.
 #         Exit 1 — any check fails.
@@ -190,14 +201,44 @@ if cluster is not None:
 # Credential-shaped key names (S15-43 / invariant 8: credentials live in
 # Kubernetes Secrets only — never in a committed manifest).
 KEY_RE = re.compile(r'password|passwd|jaas', re.IGNORECASE)
-# Credential-shaped string values: JAAS config references, PEM key material,
-# password assignment shapes (the command-line-arg / ConfigMap carriers the
-# plan forbids).
-VALUE_RE = re.compile(r'sasl\.jaas\.config|BEGIN [A-Z ]*PRIVATE KEY|'
-                      r'password\s*=')
-# Code-line assignment shape — comments are documentation, not deployed
-# material; only code lines are scanned.
-ASSIGN_RE = re.compile(r'password\s*[:=]\s*\S', re.IGNORECASE)
+# Credential-shaped string values: PEM key material. A literal password /
+# JAAS-property assignment is caught by ASSIGN_SHAPE_RE below (the
+# command-line-arg / ConfigMap carriers the plan forbids). Structural
+# refinement (S15-48 follow-up): the RHS decides material vs runtime — a
+# `$`-prefixed RHS is assembly from a mounted Secret file, a bare
+# property-name token is a reference; neither is material in Git.
+VALUE_RE = re.compile(r'BEGIN [A-Z ]*PRIVATE KEY')
+# Assignment shape: `password` / `sasl.jaas.config` followed by `:` or `=`.
+# Comments are documentation, not deployed material — only code lines and
+# parsed YAML values are scanned. Group 1 is the LHS (the shape name — safe
+# to log); group 2 the RHS window (first non-whitespace character + up to
+# 23 more on the same line), which decides literal material vs runtime
+# `$` expansion — the window must outlast one quoting layer, so
+# `password="$(cat secret)"` is not misread as an empty literal.
+ASSIGN_SHAPE_RE = re.compile(r'((?:password|sasl\.jaas\.config)\s*[:=])\s*(\S.{0,23})',
+                             re.IGNORECASE)
+
+
+def literal_credential_assignment_shapes(text):
+    """The assignment shapes in `text` whose RHS is credential material (a
+    literal), not a runtime `$` expansion of mounted Secret material. One
+    layer of quoting is stripped before the `$` test, so
+    `password="$(cat secret-file)"` (runtime assembly) and
+    `password="planted-literal"` (material in Git) are told apart
+    structurally. A dangling quote with no expansion after it fails closed
+    (flagged). Only the LHS is returned — the RHS may be material and
+    must never be echoed into a log."""
+    hits = []
+    for match in ASSIGN_SHAPE_RE.finditer(text):
+        rhs = match.group(2)
+        if rhs[:1] in ('"', "'"):
+            rhs = rhs[1:]
+        if rhs.startswith('$'):
+            continue
+        hits.append(match.group(1).strip())
+    return hits
+
+
 PLAINTEXT_NAMES = {'plain', 'plaintext', 'external'}
 
 yaml_files = sorted(glob.glob(os.path.join(kafka_root, '**', '*.yaml'),
@@ -220,10 +261,12 @@ def walk(node, rel_path, where):
         for index, item in enumerate(node):
             walk(item, rel_path, '%s[%d]' % (where, index))
     elif isinstance(node, str):
-        if VALUE_RE.search(node):
+        if VALUE_RE.search(node) or literal_credential_assignment_shapes(node):
             fail('%s (%s): credential-shaped string value under %r — no '
-                 'JAAS config, no key material, no password assignment in '
-                 'Git (S15-43)' % (rel_path, where, where))
+                 'PEM key material, no literal password/JAAS assignment in '
+                 'Git; a `$`-expansion RHS (runtime assembly from a mounted '
+                 'Secret) and a bare property-name reference are not '
+                 'material (S15-43 / S15-48 follow-up)' % (rel_path, where, where))
 
 
 for path in yaml_files:
@@ -236,10 +279,12 @@ for path in yaml_files:
         continue
     code = '\n'.join(line for line in raw.splitlines()
                      if not line.lstrip().startswith('#'))
-    for match in ASSIGN_RE.finditer(code):
-        fail('%s: credential assignment shape %r in a code line — Kafka '
-             'credentials never travel through command-line args, ConfigMaps '
-             'or values (S15-43 / invariant 8)' % (rel_path, match.group(0)[:40]))
+    for shape in literal_credential_assignment_shapes(code):
+        fail('%s: literal credential assignment shape %r in a code line — '
+             'Kafka credentials never travel through command-line args, '
+             'ConfigMaps or values; assemble them at runtime from mounted '
+             'Secret files (a `$`-expansion RHS is fine) '
+             '(S15-43 / invariant 8)' % (rel_path, shape))
     try:
         documents = [doc for doc in yaml.safe_load_all(raw) if doc]
     except yaml.YAMLError as exc:
@@ -471,6 +516,74 @@ open(p, 'w', encoding='utf-8').write(text)
 PYEOF
 plant_and_expect_rejection "$PLANT" "trust-anchor token removed from the matrix document"
 
+# 8. A quoted literal password assignment planted in a ConfigMap value —
+#    proves the `$`-expansion exemption does not let quoted material
+#    through (one layer of quoting is stripped before the `$` test).
+PLANT="$(plant_base_dir plant-quoted-literal-password)"
+"$GATE_PYTHON" - "$PLANT" <<'PYEOF' || fail "plant script crashed — anchor mismatch?"
+import os
+import sys
+base = sys.argv[1]
+# 'pass' + 'word' + '=' + quoted value — assembled so no credential-assignment
+# literal ever appears as one token in this script.
+marker = 'pass' + 'word'
+value = marker + '=' + '"' + 'planted-drill-credential' + '"'
+assert len(value) == len(marker) + 3 + len('planted-drill-credential')
+path = os.path.join(base, 'infra', 'kafka', 'cluster', 'planted-quoted-literal.yaml')
+with open(path, 'w', encoding='utf-8') as handle:
+    handle.write('apiVersion: v1\nkind: ConfigMap\nmetadata:\n'
+                 '  name: planted-quoted-literal\n'
+                 '  namespace: agentflow-kafka\ndata:\n'
+                 '  drill.conf: |\n    ' + value + '\n')
+PYEOF
+plant_and_expect_rejection "$PLANT" "ConfigMap value carrying a quoted literal password assignment"
+
+# 9. A literal JAAS-property assignment planted in a ConfigMap value —
+#    proves the bare-name allowance does not let `sasl.jaas.config=<literal>`
+#    through.
+PLANT="$(plant_base_dir plant-literal-jaas-assignment)"
+"$GATE_PYTHON" - "$PLANT" <<'PYEOF' || fail "plant script crashed — anchor mismatch?"
+import os
+import sys
+base = sys.argv[1]
+# 'sasl.jaas' + '.config' + '=' + literal — assembled token-safely.
+prop = 'sasl.jaas' + '.config'
+value = prop + '=' + 'planted-drill-credential'
+assert len(value) == len(prop) + 1 + len('planted-drill-credential')
+path = os.path.join(base, 'infra', 'kafka', 'cluster', 'planted-literal-jaas.yaml')
+with open(path, 'w', encoding='utf-8') as handle:
+    handle.write('apiVersion: v1\nkind: ConfigMap\nmetadata:\n'
+                 '  name: planted-literal-jaas\n'
+                 '  namespace: agentflow-kafka\ndata:\n'
+                 '  drill.conf: |\n    ' + value + '\n')
+PYEOF
+plant_and_expect_rejection "$PLANT" "ConfigMap value carrying a literal JAAS-property assignment"
+
+# 10. Acceptance control: a `$`-expansion RHS (runtime assembly from a
+#     mounted Secret file — the job.yaml idiom) must be ACCEPTED, proving
+#     the refinement does not over-block the Secrets-only wiring.
+PLANT="$(plant_base_dir plant-expansion-accepted)"
+"$GATE_PYTHON" - "$PLANT" <<'PYEOF' || fail "plant script crashed — anchor mismatch?"
+import os
+import sys
+base = sys.argv[1]
+# 'pass' + 'word' + '=' + '${...}' — assembled token-safely.
+marker = 'pass' + 'word'
+value = marker + '=' + '${PLANTED_RUNTIME_REF}'
+assert len(value) == len(marker) + 1 + len('${PLANTED_RUNTIME_REF}')
+path = os.path.join(base, 'infra', 'kafka', 'cluster', 'planted-expansion-ok.yaml')
+with open(path, 'w', encoding='utf-8') as handle:
+    handle.write('apiVersion: v1\nkind: ConfigMap\nmetadata:\n'
+                 '  name: planted-expansion-ok\n'
+                 '  namespace: agentflow-kafka\ndata:\n'
+                 '  drill.conf: |\n    ' + value + '\n')
+PYEOF
+if run_auth_checks "$PLANT" >/dev/null 2>&1; then
+  log "  OK: the checker accepts a planted \$-expansion assignment — runtime assembly from a mounted Secret is not material"
+else
+  fail "self-test: the checker REJECTED a planted \$-expansion assignment — the credential-shape refinement over-blocks the Secrets-only runtime idiom"
+fi
+
 # ---------------------------------------------------------------------------
 # The real gate over the working tree.
 # ---------------------------------------------------------------------------
@@ -485,7 +598,7 @@ echo
 echo "==> KAFKA AUTH GATE: PASS"
 log "committed listener security surface: ONE internal tls listener on 9093 with authentication pinned to scram-sha-512 (exactly the type key) + the simple authorization enabler (deny by default) + the User Operator (SCRAM credential generation) — S15-43 / ADR-030 §7"
 log "no plaintext client surface tree-wide: every Kafka CR listener keeps tls: true + type internal; no plaintext-named listener"
-log "no credential material in any committed YAML under infra/kafka/: no credential-shaped keys, no JAAS values, no PEM key material, no password assignment shapes — Secrets only (invariant 8); credentials never through command-line args or ConfigMaps"
+log "no credential material in any committed YAML under infra/kafka/: no credential-shaped keys, no PEM key material, no literal password/JAAS assignments — Secrets only (invariant 8); credentials never through command-line args or ConfigMaps. A \$-expansion RHS (runtime assembly from mounted Secret files) and bare property-name references (Secret items keys, mount paths) are not material and are allowed (S15-48 follow-up)"
 log "cross-file: every KafkaUser authenticates the way the committed listener demands (scram-sha-512)"
 log "documentation contract: the trust anchor Secret (agentflow-kafka-cluster-ca-cert), the SASL_SSL client protocol and the Keycloak-OIDC-is-not-broker-OAuth statement documented; the rotation mechanics carried in the users README"
-log "self-tests reject all seven plantings (plaintext listener, auth flip, auth removal, authorizer removal, credential ConfigMap, user jaas key, removed doc token)"
+log "self-tests reject all nine plantings (plaintext listener, auth flip, auth removal, authorizer removal, credential ConfigMap, user jaas key, removed doc token, quoted literal password, literal JAAS assignment) and accept the \$-expansion control"
