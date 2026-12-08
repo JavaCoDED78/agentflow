@@ -258,9 +258,9 @@ The primary metrics consumed by the dashboard (`agentflow-postgresql.json`, S13-
 - The **five S13-23 server-side alert rules** (`infra/observability/grafana/provisioning/alerting/agentflow-alerts.yaml`, all `runbook_url` → [`docs/runbooks/postgresql-monitoring.md`](../runbooks/postgresql-monitoring.md)): `agentflow-db-primary-unreachable` (`critical`, `pg_up < 1`, `for: 1m`, `noDataState: Alerting` — a dead series is as alertable as a dead server), `agentflow-db-connection-saturation` (`warning`, `sum(pg_stat_activity_count{datname="agentflow"}) / sum(pg_settings_max_connections) > 0.8`, `for: 5m`), `agentflow-db-database-size` (`warning`, `pg_database_size_bytes{datname="agentflow"} > 1 GiB`, `for: 10m`), `agentflow-db-backup-archive-failure` (`warning`, `increase(pg_stat_archiver_failed_count[5m]) > 0`, `for: 5m`), `agentflow-db-replication-lag` (`warning`, `pg_replication_lag_seconds > 60`, `for: 5m`). The app-side `db-saturation` rule (`agentflow-db-saturation`) stays on the HikariCP pool — the request-path signal; both surfaces coexist deliberately (server side vs request path). A disk/PVC capacity signal is **not** in the local stack by design — the exporter does not carry storage capacity series; the CNPG path (Kubernetes deployment sprint) owns that signal via the built-in metrics endpoint and the backup plugin (see [`docs/architecture/postgresql-kubernetes.md`](../architecture/postgresql-kubernetes.md) §8).
 - The exporter is a **separate service**, not part of the app: it is not in the API's metrics catalogue (`TelemetryCatalogue`) and is not in the machine-checked S13-19 check. Same posture as the Boot-native meters.
 
-## Kafka broker/cluster metrics (`S13-24`)
+## Kafka broker/cluster metrics (`S13-24`, `S15-46`)
 
-- **Owner:** infra (the `kafka-exporter` and `kafka-jmx-exporter` services in the local `messaging`/`full` compose profile — configuration as code under [`infra/kafka/monitoring/`](../../infra/kafka/monitoring/)). These are NOT `agentflow.*` custom metrics — they are the exporters' own bounded series, documented without a catalogue entry (same posture as the Boot-native meters and the PostgreSQL exporter).
+- **Owner:** infra (the `kafka-exporter` and `kafka-jmx-exporter` services in the local `messaging`/`full` compose profile, and the Kubernetes path — the broker javaagent + the built-in Strimzi Kafka Exporter + the in-cluster scraper, S15-46 — configuration as code under [`infra/kafka/monitoring/`](../../infra/kafka/monitoring/)). These are NOT `agentflow.*` custom metrics — they are the exporters' own bounded series, documented without a catalogue entry (same posture as the Boot-native meters and the PostgreSQL exporter).
 - **The split rule (S13-24):** application-level messaging signals live in the `messaging` family above (`agentflow.messaging.*` — the outbox backlog *before* Kafka, the ingester's consumer-lag gauge, the processing failures); broker/cluster signals live here. The acceptance shape: **broker health, KRaft health, replication health and consumer lag are distinguishable from the outbox backlog and the app processing errors** — three different surfaces, never conflated.
 
 ### kafka-exporter — the client-side view (`danielqsj/kafka-exporter` v1.12.0)
@@ -296,11 +296,49 @@ Scrapes the broker's JMX endpoint (`:9997`, internal-only — enabled by `KAFKA_
 | `kafka_server_request_queue_size` / `_produce_queue_size` / `_fetch_queue_size` | Gauge | none | Request-path queue depth — the saturation signal next to the latency percentiles. |
 | `kafka_network_socketserver_networkprocessoravgidlepercent` | Gauge | none | Network-processor idle capacity (0..1). |
 
+### Kubernetes path (S15-46)
+
+The same two signals, shipped for the kind/GitOps store — manifests under
+[`infra/kafka/monitoring/`](../../infra/kafka/monitoring/), drill-verified on kind +
+Strimzi 1.3.1 (2026-12-08):
+
+- **Broker-side:** the Prometheus JMX Exporter **javaagent runs inside the broker
+  container** (`spec.kafka.metricsConfig` — no sidecar), serving the rule set of
+  [`jmx-exporter-configmap.yaml`](../../infra/kafka/monitoring/jmx-exporter-configmap.yaml)
+  on the broker pod's `9404/tcp-prometheus`. The rule set is the Kubernetes twin of the
+  Compose one above — identical rules + `lowercaseOutputName`, verified by the gate — so
+  the same bounded series and the same closed label set apply.
+- **Client-side:** the built-in Strimzi **Kafka Exporter** pod (`spec.kafkaExporter` —
+  SPEC level; the 1.3.1 CRD strict-decodes it there), image pinned to the
+  digest-pinned cluster image — the kafka image ships the danielqsj `kafka_exporter`
+  binary at `/opt/kafka-exporter` (measured **v1.11.0** via `--version`, one minor
+  behind the Compose v1.12.0; the bounded signals' series names/labels verified
+  identical); the operator's own default is a floating tag, deliberately not used.
+  `^agentflow\.` topic/group filters, dialing the bootstrap on `9091` with an
+  operator-generated mTLS client certificate.
+- **Scrape:** the in-cluster Prometheus scraper (`metrics-scraper.yaml`, `monitoring`
+  namespace) — jobs `kafka-jmx-exporter` / `kafka-exporter`, `15s`, pod SD bounded to
+  `strimzi.io/cluster=agentflow-kafka` + the component-type labels, bounded `cluster`/
+  `broker` identity labels (the pod-set name), no `metric_relabel_configs` (series
+  bounded at the source). Least-privilege RBAC: a namespaced Role (`pods` get/list/watch)
+  in the target namespace + a cross-namespace RoleBinding; ClusterIP Service; the same
+  Prometheus digest pin as the Compose store (cross-checked between the two files by the
+  gate).
+- **Network:** the scraper reaches the two `9404` surfaces only (NetworkPolicy —
+  [`infra/kafka/security/`](../../infra/kafka/security/)); the operator's `8443` metrics
+  agent stays operator-only; no data port is ever open to a monitoring identity.
+- **Drill evidence:** both jobs `up` (the broker pod's 9404 via `kafka-jmx-exporter`, the
+  exporter pod's 9404 via `kafka-exporter`); `kafka_consumergroup_lag = 7` on partition 1 of
+  the REAL `agentflow.workflow-worker` group (topic `agentflow.workflow.run-requested.v1`)
+  — a real committed-offset group measured through the scrape pipeline, no synthetic
+  resource; `kafka_controller_activecontrollercount = 1`; JMX rule-mapped series flowing.
+  Gate: `scripts/check-kafka-monitoring.sh` (CI `kafka-monitoring-gate`).
+
 ### Conventions
 
 - Bounded labels only: `request`, `quantile` (JMX side) and `consumergroup`/`topic`/`partition`/`address`/`id` (kafka-exporter, enumerable from Git via the `agentflow.*` filters). No tenant/run/user/document/topic-key/payload identifiers, ever (invariant 9).
 - Deliberate exclusions, verified on 4.3.1 and documented in the rule-set header — not oversights: `RequestsPerSec` (unbounded `version` property), `KafkaRequestHandlerPool`/`Acceptor` idle ratios (4.x exposes only ambiguous Meter-style attributes, no plain Value gauge), per-topic aggregate MBeans (the `topic` label is out of the bounded set).
-- Known honest gaps: `election-latency-*` are NaN until the first leader election (a fresh single-node cluster never elects); disk/PVC utilization is not a broker JMX metric — it stays a host/node-level concern (S15-46/S15-47).
+- Known honest gaps: `election-latency-*` are NaN until the first leader election (a fresh single-node cluster never elects); disk/PVC utilization is not a broker JMX metric — it stays a host/node-level concern (S15-47).
 - No dashboard or alert rules yet: **S15-47** owns the Kafka dashboards and alert rules as code; thresholds follow the measured baseline, never copied universal numbers. The Workflow/Kafka dashboard (S13-15) keeps consuming the app-side `agentflow.messaging.*` family — the broker/cluster family joins a dashboard only via S15-47.
 - The exporters are **separate services**, not part of the app: not in `TelemetryCatalogue`, not in the machine-checked S13-19 check. Same posture as the PostgreSQL exporter. They live in the `messaging`/`full` profiles (the broker's profiles); with the `observability` profile alone the two Prometheus targets are honestly unreachable (DOWN) — the same posture as `agentflow-api` while the app is not running.
 

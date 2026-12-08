@@ -22,9 +22,17 @@
 #         9091 — verified: its STRIMZI_KAFKA_BOOTSTRAP_SERVERS is
 #         <bootstrap>:9091, the mTLS replication listener, NOT the SCRAM client
 #         listener;
-#       - the future monitoring scraper (Prometheus scrape identity) on the
-#         broker metrics endpoint 8443 — matches NOTHING today (no monitoring
-#         stack is installed), documented as a contract, never live state.
+#       - the cluster's Kafka exporter pod (agentflow-kafka, same namespace —
+#         S15-46) on 9091: drill-verified, it dials the bootstrap on the mTLS
+#         replication listener with an operator-generated client certificate
+#         (CN=agentflow-kafka-kafka-exporter);
+#       - the in-cluster metrics scraper (monitoring namespace — S15-46, LIVE)
+#         on the broker pod's 9404: the Prometheus JMX Exporter javaagent
+#         listens INSIDE the broker container (no sidecar). The exporter pod's
+#         own 9404 has a separate policy — exporter-network-policy.yaml.
+#   * The operator's metrics-agent port 8443 stays operator-only: the S15-46
+#     drill decided the scraper consumes the 9404 JMX surface instead (richer,
+#     rule-mapped), so 8443 carries no monitoring identity.
 #   * Everything else — every other namespace, every other pod, the outside
 #     world — is denied. Deny-by-default ingress, fail-closed by construction.
 #
@@ -78,8 +86,9 @@ spec:
     # plaintext listener). Admitted from the three runtime roles that produce
     # or consume Kafka events. The migrations Job carries no Kafka wiring
     # (S15-44) and is deliberately NOT admitted here. The smoke identity
-    # (agentflow-smoke, reserved for S15-48) and the monitoring scraper land
-    # with their own tasks — fail-closed until then.
+    # (agentflow-smoke, reserved for S15-48) lands with its own task —
+    # fail-closed until then. The monitoring scraper NEVER needs 9093: it
+    # reads the 9404 metrics surface only (S15-46).
     # ---------------------------------------------------------------------
     # API role (release namespace) — 9093, the outbox publisher path.
     - from:
@@ -144,13 +153,15 @@ spec:
           port: 9090
     # ---------------------------------------------------------------------
     # Replication listener (9091) — inter-broker replication + the Strimzi
-    # operator components that administer the cluster. Verified live: the
-    # entity operator's bootstrap is <bootstrap>:9091 (the mTLS replication
-    # listener), so it is admitted here — NOT on the SCRAM client listener.
-    # The cluster operator reaches the brokers on 9091 as well. (The exporter
-    # and cruise-control sources the operator-generated policy would carry are
-    # deliberately absent — those components are not deployed; S15-46 extends
-    # this rule when the exporter lands.)
+    # operator components that administer the cluster + the Kafka exporter's
+    # client connection. Verified live: the entity operator's bootstrap is
+    # <bootstrap>:9091 (the mTLS replication listener), so it is admitted here
+    # — NOT on the SCRAM client listener. The cluster operator reaches the
+    # brokers on 9091 as well. The exporter pod dials the same listener with
+    # an operator-generated mTLS client certificate (drill-verified:
+    # CN=agentflow-kafka-kafka-exporter) — S15-46. (Cruise Control is not
+    # deployed; if it ever lands, it gets its own bounded rule, never an
+    # operator-generated allow-all.)
     # ---------------------------------------------------------------------
     - from:
         - podSelector:
@@ -166,19 +177,19 @@ spec:
         - podSelector:
             matchLabels:
               strimzi.io/name: agentflow-kafka-entity-operator
+        - podSelector:
+            matchLabels:
+              strimzi.io/name: agentflow-kafka-kafka-exporter
       ports:
         - protocol: TCP
           port: 9091
     # ---------------------------------------------------------------------
-    # Metrics agent (8443) — two source classes, both documented:
-    #   - the Strimzi cluster operator (Strimzi topology: the operator
-    #     collects broker metrics/health on 8443);
-    #   - the future monitoring scraper (Prometheus scrape identity on the
-    #     metrics endpoint) — the S15-46 contract; matches NOTHING today (no
-    #     monitoring stack), documented, never presented as live state.
-    # The scrape shape itself (jmx-exporter sidecar vs operator vs direct) is
-    # S15-46's decision; it adjusts this rule if the endpoint differs. Data
-    # ports (9093/9090/9091) are NEVER open to a monitoring identity.
+    # Metrics agent (8443) — operator-only. The Strimzi cluster operator
+    # collects broker metrics/health on 8443 (Strimzi topology). The S15-46
+    # drill decided the in-cluster scraper consumes the 9404 JMX surface
+    # instead (richer, rule-mapped — see the 9404 rule below), so 8443
+    # carries NO monitoring identity. Data ports (9093/9090/9091) are NEVER
+    # open to a monitoring identity.
     # ---------------------------------------------------------------------
     - from:
         - namespaceSelector:
@@ -187,6 +198,18 @@ spec:
           podSelector:
             matchLabels:
               strimzi.io/kind: cluster-operator
+      ports:
+        - protocol: TCP
+          port: 8443
+    # ---------------------------------------------------------------------
+    # Metrics surface (9404) — the Prometheus JMX Exporter javaagent listens
+    # INSIDE the broker container (no sidecar), serving rule-mapped broker JMX
+    # on the broker pod's 9404 (tcp-prometheus). Admitted from the in-cluster
+    # metrics scraper (monitoring namespace) only — S15-46, LIVE. The exporter
+    # pod's own 9404 (kafka_exporter) has a separate policy:
+    # exporter-network-policy.yaml.
+    # ---------------------------------------------------------------------
+    - from:
         - namespaceSelector:
             matchLabels:
               kubernetes.io/metadata.name: monitoring
@@ -195,4 +218,4 @@ spec:
               app.kubernetes.io/name: prometheus
       ports:
         - protocol: TCP
-          port: 8443
+          port: 9404

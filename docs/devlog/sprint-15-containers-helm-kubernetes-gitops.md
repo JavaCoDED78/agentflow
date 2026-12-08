@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-46 — Kafka broker/consumer-lag metrics on Kubernetes: javaagent + Kafka Exporter + in-cluster scraper + gate (P0)](#s15-46--kafka-brokerconsumer-lag-metrics-on-kubernetes-javaagent--kafka-exporter--in-cluster-scraper--gate-p0)
 - [S15-45 — Kafka broker NetworkPolicy: bounded ingress, the flow schema and the gate (P0)](#s15-45--kafka-broker-networkpolicy-bounded-ingress-the-flow-schema-and-the-gate-p0)
 - [S15-44 — Spring Kafka client wiring to the Kubernetes Kafka Service (P0)](#s15-44--spring-kafka-client-wiring-to-the-kubernetes-kafka-service-p0)
 - [S15-43 — TLS and SASL authentication for Kafka clients, the auth gate and the live drill (P0)](#s15-43--tls-and-sasl-authentication-for-kafka-clients-the-auth-gate-and-the-live-drill-p0)
@@ -2695,3 +2696,51 @@ bullet, §10 the kindnet honest limit, §11 the landing map), `scripts/README.md
 - **The drill ran on the local profile (1 broker)** — the HA profile was not re-run; listener authentication + SCRAM are broker-config-level and profile-agnostic.
 - **shellcheck is not available on the host** — the gate script follows the proven sibling structure and was verified by real execution + self-tests; CI does not run shellcheck either (consistent with the sibling gates).
 - **No ADR decision changed** — ADR-030 §7 already covered the target; this task lands the listener wiring, the gate and the live evidence.
+
+## S15-46 — Kafka broker/consumer-lag metrics on Kubernetes: javaagent + Kafka Exporter + in-cluster scraper + gate (P0)
+
+**Task (plan, S15-46):** «подключить Kafka broker и consumer lag metrics к Prometheus» — the Kubernetes store (Strimzi 1.3.1, kind) gets the same two-surface monitoring split S13-24 landed for Compose: the broker's JMX surface (controller/KRaft/replication/latency) and consumer-group lag, version-controlled, digest-pinned, least-privilege, with a live drill and a gate. The Compose store stays as it is.
+
+### What landed
+
+**infra/kafka/cluster/kafka.yaml** (extended) — the two surfaces on the `Kafka` CR:
+
+- `spec.kafka.metricsConfig` — the Prometheus JMX Exporter **javaagent in-process** (no sidecar): `type: jmxPrometheusExporter` + the ConfigMap ref `agentflow-kafka-jmx-exporter/jmx-exporter-kafka.yaml`; the agent serves rule-mapped broker JMX on the broker pod's `9404/tcp-prometheus`. The ConfigMap must exist BEFORE the CR reconciles (the operator fails loudly on a missing ConfigMap/key — documented in the apply order).
+- `spec.kafkaExporter` — the built-in Strimzi Kafka Exporter. **SPEC level, NOT `spec.kafka`**: the 1.3.1 CRD strict-decodes it at the spec level — placing it under `spec.kafka` is a hard API-server rejection (`unknown field "spec.kafka.kafkaExporter"`, observed live during the drill). The image is pinned EXPLICITLY to the digest-pinned cluster image: the kafka image ships the danielqsj `kafka_exporter` binary (`/opt/kafka-exporter` — measured **v1.11.0** via `--version`), and the operator's own default is the floating tag `quay.io/strimzi/kafka:1.3.1-kafka-4.3.2` (observed in the drill) — using it would violate the digest-pinning posture (ADR-030 §2); pinning to the cluster image keeps ONE audited image on the node. `topicRegex`/`groupRegex` bounded to `^agentflow\.` (the same bounded namespace as the Compose exporters), `showAllOffsets: true` pinned (the operator default is already true — pinned so a future default change cannot silently hide the lag of a group whose members are all gone), resources pinned for the kind envelope.
+
+**infra/kafka/monitoring/** (new K8s manifests, next to the Compose assets):
+
+- `namespace.yaml` — Namespace `monitoring` (the scraper's home; the SD identity's namespace).
+- `jmx-exporter-configmap.yaml` — ConfigMap `agentflow-kafka-jmx-exporter` (ns `agentflow-kafka` — the operator reads it from the cluster namespace): the JMX rule set as the **Kubernetes twin** of the Compose `jmx-exporter-kafka.yaml` — identical rules + `lowercaseOutputName`, NO `hostPort`/`jmxUrl` (the javaagent runs inside the broker JVM — local MBeanServer; `hostPort` is the standalone sidecar's way of reaching `:9997`).
+- `scrape-config.yaml` — ConfigMap `agentflow-kafka-prometheus-config` (ns `monitoring`): jobs `kafka-jmx-exporter` + `kafka-exporter`, `15s`, pod SD scoped to `agentflow-kafka` ONLY, keep on `strimzi.io/cluster=agentflow-kafka` + the component-type label + the `tcp-prometheus` port name, bounded identity labels (`cluster` fixed to `agentflow-kafka`; `broker` = the pod-set name from `__meta_kubernetes_pod_name`), NO `metric_relabel_configs` — series bounded at the SOURCE (closed rule set + the exporter's own filters).
+- `metrics-scraper.yaml` — the in-cluster Prometheus scraper: ServiceAccount `agentflow-kafka-metrics` + a namespaced **Role in the TARGET namespace** (`pods` get/list/watch only — not a ClusterRole) + the cross-namespace RoleBinding + ClusterIP Service + Deployment (`prom/prometheus@sha256:76947e7e…` — the SAME digest pin as the Compose Prometheus, cross-checked between the two files by the gate; pinned resources, probes, `runAsNonRoot`).
+
+**infra/kafka/security/** (S15-45 extended):
+
+- `network-policy.yaml` — 8443 is **operator-only** (the drill moved the scrape identity to 9404 — richer, rule-mapped); new 9404 rule ← the in-cluster scraper (monitoring ns); the exporter pod joined the 9091 rule (drill-verified: it dials `<bootstrap>:9091` — the mTLS replication listener — with an operator-generated client certificate `CN=agentflow-kafka-kafka-exporter`, NOT the SCRAM client listener). Data ports (9093/9090/9091) are never open to a monitoring identity.
+- `exporter-network-policy.yaml` (new) — the exporter pod's own ingress: 9404 ← the scraper only; Ingress-only posture identical to the broker policy (its egress — the 9091 broker connection — is admitted by the broker policy's 9091 rule).
+
+**scripts/ + CI** — `check-kafka-monitoring.sh` (new gate: surface shape, twin consistency, scrape-config scope, scraper RBAC least privilege + the Compose pin cross-check, credential scan, exposure scan; 13 self-tests — every plant rejected) + `check-kafka-network-policy.sh` extended (the exporter policy + the new broker rules; self-tests extended with exporter plants) + `.github/workflows/security.yml` — the new `kafka-monitoring-gate` job + the updated `kafka-network-policy-gate` description (same job, extended contract).
+
+**Docs** — `infra/kafka/monitoring/README.md` (K8s section + version note), `docs/observability/metrics.md` (the K8s-path subsection), `docs/architecture/kafka-kubernetes.md` (§8 monitoring rewrite, §5 netpol topology, §10 limits, §11 landing map), `infra/kafka/security/README.md` (flow table + drill facts + extension points + honest limits), ADR-030 §11 **implementation note** (the "existing Prometheus stack" assumption does not hold inside kind/CI — the in-cluster scraper is the documented shape; every ADR decision still holds: no Operator CRDs, no external exposure, bounded labels).
+
+### Live drill (2026-12-08, kind + Strimzi 1.3.1, Kafka 4.3.1 — the cluster pin per ADR-030 §2; the operator's default exporter image line is 4.3.2, deliberately not used)
+
+1. **Strict-decoding discovery** — `kafkaExporter` under `spec.kafka` → the API server rejects it (`unknown field "spec.kafka.kafkaExporter"`); moved to spec level → accepted. Recorded in the CR comment + the gate (a key-rename plant must fail).
+2. **Floating-tag discovery** — the operator's default exporter image is the floating tag `quay.io/strimzi/kafka:1.3.1-kafka-4.3.2` (observed on the generated Deployment); the CR pins the cluster digest instead; the gate rejects floating tags anywhere in the CR.
+3. **mTLS path discovery** — the exporter dials `<bootstrap>:9091` (the mTLS replication listener) with the operator-generated certificate `CN=agentflow-kafka-kafka-exporter` (observed env + the broker-side connection); the netpol 9091 rule admits the exporter pod by `strimzi.io/name=agentflow-kafka-kafka-exporter`.
+4. **Scrape pipeline end-to-end** — both Prometheus targets `up` (the broker pod's 9404 via `kafka-jmx-exporter`, the exporter pod's 9404 via `kafka-exporter`); `kafka_consumergroup_lag = 7` on partition 1 of the REAL `agentflow.workflow-worker` group (topic `agentflow.workflow.run-requested.v1`; partitions 0/2 at 0) — a real committed-offset group measured through the scrape pipeline, no synthetic resource; `kafka_controller_activecontrollercount = 1` (labels `cluster=agentflow-kafka`, `broker=agentflow-kafka-dual-role-0`); JMX rule-mapped series flowing from the broker's 9404.
+5. **Twin consistency** — the ConfigMap rule set == the Compose twin's rules (programmatic equality check; the gate enforces it forever).
+6. **Exporter binary** — `kafka_exporter --version` inside the pod → **v1.11.0** (shipped in the kafka image at `/opt/kafka-exporter`; measured, not assumed).
+7. **Gates** — `check-kafka-network-policy.sh` PASS (all self-tests reject their plants) + `check-kafka-monitoring.sh` PASS (13 self-tests reject: floating tag, unbounded regex, metricsConfig type flip, wrong-level/exporter key, twin drift, hostPort plant, SD widening, job mutation, verbs wildcard, planted ClusterRole, scraper image flip, planted credential, planted NodePort).
+
+### Honest limits (not done, deliberately)
+
+- **kindnet does not enforce NetworkPolicy** — the live scrape works regardless of the policy; the policy is the contract for a policy-enforcing CNI (proven at the manifest + gate level). The same honest note as S15-45, in reverse: the working scrape is NOT evidence the policy works.
+- **The app is not deployed on kind** — the 9093 role rules match nothing live (the contract for the S15-48 rollout); the monitoring path needs no app pods (it scrapes the broker + exporter pods).
+- **The in-cluster scraper is a kind/CI-shaped component** — it exists because the Compose Prometheus stack is unreachable from kind and CI cannot port-forward into it; the scrape ConfigMap itself is host-agnostic (ADR-030 §11 implementation note).
+- **Exporter version delta** — v1.11.0 (bundled in the kafka image, measured) vs the Compose store's v1.12.0; the bounded signals' series names/labels verified identical; a bump is a coordinated PR (the pin table + the Compose pin).
+- **Dashboards/alerts are out of scope** — S15-47 owns the Kafka dashboards + alert rules as code (the existing `agentflow-kafka-lag` rule is S13-17's); thresholds follow the measured baseline, never copied universal numbers.
+- **No exactly-once / HA claims** — the single-node local profile; this task lands observability, not a durability guarantee.
+- **shellcheck is not available on the host** — the gate scripts follow the proven sibling structure and were verified by real execution + self-tests (consistent with the sibling gates; CI does not run shellcheck either).
+- **No ADR decision changed** — ADR-030 §11 got an implementation-note paragraph (the environment-driven scrape shape), not a decision change; §7/§2 postures are untouched.

@@ -1,14 +1,18 @@
-# Kafka network surface — AgentFlow (S15-45)
+# Kafka network surface — AgentFlow (S15-45, extended by S15-46)
 
-> **Status:** Landed (S15-45)
-> **Owner:** `messaging` (the Kafka cluster surface) — the policy file is Git-owned
+> **Status:** Landed (S15-45; S15-46 extended the topology — the flow table,
+> the exporter policy and the drill-verified facts below)
+> **Owner:** `messaging` (the Kafka cluster surface) — the policy files are Git-owned
 > infrastructure, applied like every other manifest under `infra/kafka/`.
-> **Contract:** [`network-policy.yaml`](network-policy.yaml) — the single ingress
-> contract on the broker pods. Flow schema below.
+> **Contract:** [`network-policy.yaml`](network-policy.yaml) (broker pods) +
+> [`exporter-network-policy.yaml`](exporter-network-policy.yaml) (the Kafka
+> exporter pod) — the single ingress contracts on the cluster's pods. Flow
+> schema below.
 
-This directory owns the **Kafka network surface** — who may reach the broker at
-the network layer, and on which port. It is the landing of the plan's S15-45 and
-the commitment the operator chart already made
+This directory owns the **Kafka network surface** — who may reach the broker
+(and the exporter pod) at the network layer, and on which port. It is the
+landing of the plan's S15-45 (extended by S15-46) and the commitment the
+operator chart already made
 (`infra/kafka/operator/values.yaml`: *"the real Kafka network surface is owned by
 S15-45 (infra/kafka/security/), not by this chart"*).
 
@@ -28,9 +32,11 @@ observed facts.
 | Kafka pods (this cluster) | Kafka pods | **9091** | TCP | replication: inter-broker replica fetch |
 | Strimzi cluster operator (`strimzi-system`) | broker pod | **9090** | TCP | KafkaRoller addresses the controllers directly |
 | Strimzi cluster operator (`strimzi-system`) | broker pod | **9091** | TCP | the operator administers the brokers on the replication listener |
-| Strimzi cluster operator (`strimzi-system`) | broker pod | **8443** | TCP | the operator collects broker metrics/health on the metrics agent |
+| Strimzi cluster operator (`strimzi-system`) | broker pod | **8443** | TCP | the operator collects broker metrics/health on the metrics agent — **operator-only since S15-46** (the drill moved the scrape identity to 9404) |
 | entity operator (`agentflow-kafka`, same ns) | broker pod | **9091** | TCP | **verified:** `STRIMZI_KAFKA_BOOTSTRAP_SERVERS = <bootstrap>:9091` — the mTLS replication listener, NOT the SCRAM client listener |
-| Prometheus scrape identity (`monitoring` ns) | broker pod | **8443** | TCP | the S15-46 monitoring contract — **matches nothing today** (no monitoring stack), documented, never live state |
+| Kafka exporter pod (`agentflow-kafka`, same ns — S15-46) | broker pod | **9091** | TCP | **drill-verified:** the exporter dials `<bootstrap>:9091` with an operator-generated client certificate (`CN=agentflow-kafka-kafka-exporter`) — mTLS, no SCRAM |
+| in-cluster metrics scraper (`monitoring` ns — S15-46, **LIVE**) | broker pod | **9404** | TCP | the Prometheus JMX Exporter javaagent listens INSIDE the broker container (`tcp-prometheus`); rule-mapped broker JMX — richer than the operator's 8443 agent |
+| in-cluster metrics scraper (`monitoring` ns — S15-46, **LIVE**) | exporter pod | **9404** | TCP | the `kafka_exporter` HTTP endpoint (consumer lag) — bounded by [`exporter-network-policy.yaml`](exporter-network-policy.yaml) |
 
 **Denied by construction:** every other namespace, every other pod, the whole
 outside world. There is no Ingress, NodePort or LoadBalancer anywhere in
@@ -55,6 +61,18 @@ is no external path to the broker at all.
   `strimzi.io/name=agentflow-kafka-entity-operator`; its Kafka bootstrap is
   `agentflow-kafka-kafka-bootstrap:9091` (observed env).
 - Cluster operator pod (`strimzi-system`): `strimzi.io/kind=cluster-operator`.
+- Kafka exporter pod (S15-46 drill): `strimzi.io/name=agentflow-kafka-kafka-exporter`,
+  `strimzi.io/component-type=kafka-exporter`; env
+  `KAFKA_EXPORTER_KAFKA_SERVER=agentflow-kafka-kafka-bootstrap:9091` (the mTLS
+  replication listener) + `KAFKA_EXPORTER_TOPIC_REGEX=^agentflow\.` /
+  `KAFKA_EXPORTER_GROUP_REGEX=^agentflow\.` (the bounded namespace); listens on
+  `9404/tcp` only (`kafka_exporter "Listening on HTTP :9404"`); its client
+  certificate is operator-generated (`CN=agentflow-kafka-kafka-exporter`,
+  signed by the cluster CA).
+- Broker container metrics port (S15-46): `9404/tcp-prometheus` — the
+  Prometheus JMX Exporter **javaagent runs inside the broker container**
+  (`spec.kafka.metricsConfig`, no sidecar); `8443` stays the operator's own
+  metrics agent.
 
 ## Why the operator must NOT generate this policy
 
@@ -101,7 +119,14 @@ touches nothing but the two orphaned generated resources.
 ```bash
 kubectl apply -f infra/kafka/cluster/namespace.yaml      # the namespace exists first
 kubectl apply -f infra/kafka/security/network-policy.yaml
+kubectl apply -f infra/kafka/security/exporter-network-policy.yaml
 ```
+
+The monitoring manifests (namespace `monitoring`, the JMX ConfigMap, the
+scrape config and the scraper Deployment) are applied from
+`infra/kafka/monitoring/` — see that directory's README (S15-46 section) for
+the order; the JMX ConfigMap lands in the `agentflow-kafka` namespace (the
+operator reads it from there) before the broker rollout that mounts it.
 
 The policy is `Ingress`-only (`policyTypes: [Ingress]`) — broker egress is
 deliberately unrestricted (the broker dials out to nothing the app side governs).
@@ -111,10 +136,13 @@ block and is checked by `scripts/check-helm-network-policies.sh`.
 
 ## Extension points (future tasks, fail-closed until they land)
 
-- **S15-46 (monitoring):** the scrape shape (jmx-exporter sidecar vs operator vs
-  direct broker scrape) decides the final metrics endpoint; if it differs from
-  8443, S15-46 adjusts the monitoring rule. Data ports are never opened to a
-  monitoring identity.
+- **S15-46 (monitoring) — LANDED:** the drill decided the scrape shape: the
+  broker-side javaagent (in-process, `9404/tcp-prometheus`, rule-mapped via the
+  `agentflow-kafka-jmx-exporter` ConfigMap) + the built-in Strimzi Kafka
+  Exporter pod (`9404`, bounded `^agentflow\.` filters). The scraper consumes
+  the 9404 surfaces only — **8443 stays operator-only**, and no data port
+  (9093/9090/9091) is ever opened to a monitoring identity. The exporter pod's
+  own 9404 is bounded by `exporter-network-policy.yaml`.
 - **S15-48 (smoke):** the `agentflow-smoke` identity (reserved KafkaUser) gets a
   9093 rule when the in-cluster smoke workload lands; the reserved correlation
   topic stays fail-closed until then.
@@ -135,6 +163,14 @@ block and is checked by `scripts/check-helm-network-policies.sh`.
 - **The app is not deployed on kind** (only the Kafka cluster is), so the 9093
   app-role rules match nothing live today; they are the contract for the app
   rollout (S15-48 and the full-stack deploy).
+- **The monitoring path IS live on kind** (S15-46 drill: the in-cluster scraper
+  scrapes both 9404 surfaces, `kafka_consumergroup_lag` flows end-to-end) — but
+  note the same kindnet caveat applies in reverse: because kindnet does not
+  enforce NetworkPolicy, the live scrape works *regardless* of the policy. The
+  policy is the contract for a policy-enforcing CNI; on kind it is proven at the
+  manifest + gate level only.
 - **No ADR decision changed** — ADR-030 §7 already covered the target (no
   plaintext listener, deny-by-default); this task lands the network-layer
-  restriction.
+  restriction. The S15-46 monitoring shape (in-cluster scraper) is recorded as
+  an implementation note in ADR-030 §11 (the "existing Prometheus stack"
+  assumption does not hold inside kind/CI — see the note).

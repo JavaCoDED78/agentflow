@@ -178,19 +178,24 @@ Strimzi Operator/CRD Ready
   runtime identity holds topic-creation or mutation operations, and broker-side
   `auto.create.topics.enable: false` (S15-41) makes a write to an undeclared topic fail with
   `UNKNOWN_TOPIC_OR_PARTITION` instead of creating one.
-- **NetworkPolicy (S15-45, landed)**: the broker ingress contract is the Git-owned manifest
-  `infra/kafka/security/network-policy.yaml` (flow schema: `infra/kafka/security/README.md`) —
-  deny-by-default, matched to the **observed** Strimzi 1.3.1 topology: 9093 (client TLS) only
-  from the three runtime-role pods (api, workflow-worker, ingestion-worker — the migrations
-  role carries no Kafka wiring and is not admitted; the smoke/monitoring identities get their
-  own rules with S15-46/S15-48, fail-closed until then), 9090 (control-plane) from the Kafka
-  pods + the cluster operator, 9091 (replication) from the Kafka pods + the cluster operator +
-  the entity operator (its bootstrap is `<bootstrap>:9091` — the mTLS replication listener,
-  verified live), 8443 (metrics agent) from the cluster operator + the monitoring scrape
-  identity. No ipBlock/wildcard/external namespace; no Ingress/NodePort/LoadBalancer anywhere
-  (ClusterIP-only by construction). The policy is Ingress-only — broker egress is deliberately
-  unrestricted; the **app-side** egress contract (DNS 53 + the declared dependency ports) lives
-  in the chart's `networkPolicy` block (S15-13, `scripts/check-helm-network-policies.sh`).
+- **NetworkPolicy (S15-45, landed; extended by S15-46)**: the broker ingress contract is the
+  Git-owned manifest `infra/kafka/security/network-policy.yaml` (flow schema:
+  `infra/kafka/security/README.md`) — deny-by-default, matched to the **observed** Strimzi
+  1.3.1 topology: 9093 (client TLS) only from the three runtime-role pods (api,
+  workflow-worker, ingestion-worker — the migrations role carries no Kafka wiring and is not
+  admitted; the smoke identity gets its own rule with S15-48, fail-closed until then), 9090
+  (control-plane) from the Kafka pods + the cluster operator, 9091 (replication) from the Kafka
+  pods + the cluster operator + the entity operator + the Kafka exporter pod (its bootstrap is
+  `<bootstrap>:9091` — the mTLS replication listener, verified live; the exporter dials the same
+  listener with an operator-generated client certificate, `CN=agentflow-kafka-kafka-exporter` —
+  drill-verified), 8443 (metrics agent) from the cluster operator **only** (the S15-46 drill
+  moved the scrape identity to 9404), 9404 (metrics surface — the in-process JMX javaagent) from
+  the in-cluster metrics scraper (monitoring ns); the exporter pod's own 9404 is bounded by
+  `exporter-network-policy.yaml`. No ipBlock/wildcard/external namespace; no
+  Ingress/NodePort/LoadBalancer anywhere (ClusterIP-only by construction). The policy is
+  Ingress-only — broker egress is deliberately unrestricted; the **app-side** egress contract
+  (DNS 53 + the declared dependency ports) lives in the chart's `networkPolicy` block (S15-13,
+  `scripts/check-helm-network-policies.sh`).
   **Operator generation is OFF** (`infra/kafka/operator/values.yaml`:
   `generateNetworkPolicy: false`) — with the chart default the operator generates a listener
   policy whose 9093 rule carries no `from:` (allow-all), which would void every bounded rule
@@ -301,17 +306,49 @@ Strimzi Operator/CRD Ready
 
 ---
 
-## 8. Monitoring
+## 8. Monitoring (S15-46, landed)
 
-- Strimzi/Kafka **JMX metrics** plus a **Kafka Exporter** for consumer-group lag, scraped by the
-  existing Prometheus stack through explicitly declared internal Service/Pod endpoints — the
-  scrape does **not** assume Prometheus Operator/ServiceMonitor CRDs (`S13-24`, `S15-46`); the
-  exporter image/version is pinned in `S15-46`.
+- **Broker-side:** the Prometheus JMX Exporter **javaagent runs inside the broker
+  container** (`spec.kafka.metricsConfig` — no sidecar), serving the rule set of the
+  `agentflow-kafka-jmx-exporter` ConfigMap (the Kubernetes twin of the Compose rule set —
+  identical rules + `lowercaseOutputName`, verified by the gate) on the broker pod's
+  `9404/tcp-prometheus`.
+- **Client-side:** the built-in Strimzi **Kafka Exporter** pod (`spec.kafkaExporter` —
+  SPEC level: the 1.3.1 CRD strict-decodes it there, NOT under `spec.kafka`), image
+  pinned to the digest-pinned cluster image (the kafka image ships the danielqsj
+  `kafka_exporter` binary — measured v1.11.0; the operator's floating-tag default is
+  deliberately not used), `^agentflow\.` topic/group filters, dialing the bootstrap on
+  `9091` with an operator-generated mTLS client certificate (drill-verified), serving
+  `kafka_exporter` on its pod's `9404`.
+- **Scrape:** an in-cluster Prometheus scraper Deployment (`monitoring` namespace —
+  `infra/kafka/monitoring/`) discovers the two surfaces via pod SD bounded to
+  `strimzi.io/cluster=agentflow-kafka` + the component-type labels, relabels to the bounded
+  `cluster`/`broker` identity (the pod-set name) and scrapes at `15s`. The scrape assumes
+  **no Prometheus Operator/ServiceMonitor CRDs** (`S13-24`, `S15-46`); the "existing stack"
+  shape is an implementation note in ADR-030 §11 (the Compose stack is unreachable from
+  kind/CI).
+- **Network:** the scraper reaches the two `9404` surfaces only (broker policy + exporter
+  policy, `infra/kafka/security/`); `8443` stays operator-only; no data port (9093/9090/9091)
+  is ever open to a monitoring identity.
 - The `agentflow-kafka-lag` alert rule already exists (`S13-17`); dashboards and the rest of the
   alert set are code-provisioned (`S15-47`) — never a manual UI edit.
 - Metrics carry `cluster`, `broker`, `topic`, `consumer_group` labels per the cardinality
   policy — never `tenantId`, `runId` or `documentId` (invariant 9); the exporter and the metrics
-  endpoints are never reachable from outside.
+  endpoints are never reachable from outside (ClusterIP-only, no Ingress/NodePort/LB).
+- **Drill evidence (2026-12-08, kind + Strimzi 1.3.1, Kafka 4.3.1 — the cluster pin; the
+  operator's default exporter image line is 4.3.2, deliberately not used, ADR-030 §2/§8.8):**
+  both Prometheus jobs
+  `up` (the broker pod's 9404 via `kafka-jmx-exporter`, the exporter pod's 9404 via
+  `kafka-exporter`); `kafka_consumergroup_lag = 7` on partition 1 of the REAL
+  `agentflow.workflow-worker` group (topic `agentflow.workflow.run-requested.v1`; partitions
+  0/2 at 0) — a real committed-offset group measured through the scrape pipeline, no
+  synthetic resource; `kafka_controller_activecontrollercount = 1` (labels
+  `cluster=agentflow-kafka`, `broker=agentflow-kafka-dual-role-0`); JMX rule-mapped series
+  flowing from the broker's 9404.
+- **Gate:** `scripts/check-kafka-monitoring.sh` (CI `kafka-monitoring-gate`) — surface shape
+  (metricsConfig + spec-level kafkaExporter, digest pins, bounded filters), twin consistency,
+  scrape-config scope, scraper RBAC least privilege, the Compose pin cross-check, no credential
+  material, no exposure kinds, and self-tests against planted tampering.
 
 ---
 
@@ -351,6 +388,17 @@ unsupported downgrade).
   same Kafka version, a different build; a bump touches both pins in one PR.
 - The scrape shape assumes no Prometheus Operator CRDs; if ServiceMonitors ever appear, that is
   a documented change, not an assumption.
+- The K8s Kafka Exporter binary (danielqsj `kafka_exporter` **v1.11.0** — measured via
+  `--version`) ships inside the Strimzi kafka image (`/opt/kafka-exporter`) and the CR
+  pins the exporter image to the digest-pinned cluster image — the operator's own
+  default is a floating tag, deliberately not used (ADR-030 §2). v1.11.0 is one minor
+  behind the Compose store's v1.12.0 — the drill verified the bounded signals' series
+  names/labels are identical (lag/offsets/members); a version bump is a coordinated PR
+  (the pin table + the Compose pin).
+- The in-cluster scraper is a **kind/CI-shaped** component: it exists because the Compose
+  Prometheus stack is unreachable from kind and CI cannot port-forward into it; the scrape
+  ConfigMap itself is host-agnostic (any Prometheus that loads it can use the same bounded
+  jobs). See ADR-030 §11's implementation note.
 - The broker NetworkPolicy contract is **not enforceable on kind** (kindnet does not enforce
   NetworkPolicy): the deny is proven at the manifest + gate level and the topology at the
   Strimzi level, not by packet-level observation on kind; enforcement needs a policy-enforcing
@@ -371,7 +419,9 @@ unsupported downgrade).
   `kafka` block, the mirror provisioning script and the `helm-kafka-gate`** · `S15-45` NetworkPolicy —
   **landed: the broker ingress contract (`infra/kafka/security/`), operator generation OFF and
   the `kafka-network-policy-gate`** ·
-  `S15-46` broker/consumer-lag metrics · `S15-47` dashboards + alerts as code · `S15-48`
+  `S15-46` broker/consumer-lag metrics — **landed: the broker javaagent + the built-in Kafka
+  Exporter + the in-cluster scraper (`infra/kafka/monitoring/`) and the `kafka-monitoring-gate`** ·
+  `S15-47` dashboards + alerts as code · `S15-48`
   provisioning + end-to-end smoke · `S15-49` broker restart / node loss / KRaft failover tests
   (`docs/testing/kafka-kubernetes-failure-tests.md`) · `S15-50` DR/replay policy +
   `docs/runbooks/kafka-recovery.md` · `S15-51` upgrade documentation and checks · `S15-52`
