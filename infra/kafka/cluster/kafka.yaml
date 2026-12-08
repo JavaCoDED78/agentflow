@@ -64,6 +64,40 @@
 #   (../users/README.md); the committed rotation verification landed with
 #   S15-43 (Sprint 15 devlog).
 #
+# Monitoring surface (S15-46, ADR-030 §11) — the two-surface split of S13-24,
+# Kubernetes shape:
+# - spec.kafka.metricsConfig: type jmxPrometheusExporter — the broker runs the
+#   Prometheus JMX Exporter javaagent in-process (no sidecar) with the bounded
+#   rule set from the agentflow-kafka-jmx-exporter ConfigMap
+#   (../monitoring/jmx-exporter-configmap.yaml, the K8s twin of the Compose
+#   rule set — the gate cross-checks the two); the agent serves the mapped
+#   series on the broker pod's metrics port 9404 (tcp-prometheus). The
+#   ConfigMap must exist BEFORE this CR reconciles (the operator fails loudly
+#   on a missing ConfigMap/key). The broker-side view answers controller/KRaft
+#   quorum, replication health, latency, throughput, request-queue saturation.
+# - spec.kafkaExporter: the built-in Strimzi Kafka Exporter (its own Deployment
+#   + ClusterIP Service in this namespace) — the client-side view: consumer-group
+#   lag, topic offsets, replication shape. Bounded to the agentflow.* topic/group
+#   namespace by the exporter's own filters (the same bounded namespace as the
+#   Compose exporters — docs/architecture/kafka-topics.md), showAllOffsets true
+#   so a group with committed offsets but no active members still reports its
+#   lag (the "consumer died with a backlog" signal). It dials the bootstrap
+#   Service on the mTLS replication listener 9091 (verified against the pinned
+#   operator source: KAFKA_EXPORTER_KAFKA_SERVER = <bootstrap>:9091) with an
+#   operator-generated client certificate — the NetworkPolicy admits it on 9091
+#   (../security/network-policy.yaml, S15-46). Its metrics are served on the
+#   exporter pod's port 9404 and scraped by the in-cluster metrics scraper
+#   (../monitoring/metrics-scraper.yaml). Image: pinned EXPLICITLY to the
+#   digest-pinned cluster image — the operator's own default is a floating
+#   tag (quay.io/strimzi/kafka:<chart>-kafka-<version>, observed in the
+#   drill), which would break the digest-pinning posture (ADR-030 §2); the
+#   kafka image ships the exporter (/opt/kafka-exporter — verified in the
+#   drill), so the pin costs nothing and keeps one audited image per node.
+#   The two surfaces deliberately do not overlap: JMX carries no lag data, the
+#   exporter carries no broker-health MBeans (S13-24 split rule).
+# - The scrape side (jobs, interval, relabeling, the monitoring identity) lives
+#   in ../monitoring/ — this CR only declares the endpoints.
+#
 # Entity operators (the task's "entity/topic/user operators"): the 1.3.1
 # schema has no `enabled` switch — presence IS the enablement;
 # `topicOperator: {}` + `userOperator: {}` is the official 1.3.1 example
@@ -170,6 +204,47 @@ spec:
       # defaults, pinned explicitly so the envelope is visible and stable.
       num.network.threads: 3
       num.io.threads: 8
+    # --- Broker-side JMX view (S15-46, ADR-030 §11) — see the header ---
+    # spec.kafka.metricsConfig: the javaagent config ConfigMap (apply it
+    # FIRST — the operator fails the reconciliation loudly when it is missing).
+    metricsConfig:
+      type: jmxPrometheusExporter
+      valueFrom:
+        configMapKeyRef:
+          name: agentflow-kafka-jmx-exporter
+          key: jmx-exporter-kafka.yaml
+  # --- Client-side view (S15-46): the built-in Strimzi Kafka Exporter ---
+  # spec.kafkaExporter — SPEC level, not spec.kafka (verified against the
+  # 1.3.1 CRD schema; the API server strict-decodes it there). Bounded to the
+  # agentflow.* topic/group namespace by the exporter's own filters (the
+  # Compose exporters run the same bounded namespace — S13-24); quoted
+  # regexes keep the backslash literal. showAllOffsets: the operator's
+  # default is already true — pinned so a future default change cannot
+  # silently hide the lag of a group whose members are all gone. Resources
+  # pinned for the kind envelope (a metrics-only workload sharing the node
+  # with the broker, the operator and the scraper).
+  #
+  # Image: pinned EXPLICITLY to the digest-pinned cluster image above — the
+  # operator's own default is the floating tag quay.io/strimzi/kafka:<chart>-
+  # kafka-<kafka-version> (observed in the drill: 1.3.1-kafka-4.3.2, a
+  # different build than the broker's digest), which would violate the
+  # digest-pinning posture (ADR-030 §2). The kafka image ships the exporter
+  # (/opt/kafka-exporter: danielqsj kafka_exporter — verified in the drill,
+  # including in this exact digest), so pinning to the cluster image keeps
+  # ONE audited image on the node and never a floating tag. The exporter
+  # binary version follows the image pin, not the operator default.
+  kafkaExporter:
+    image: quay.io/strimzi/kafka@sha256:3d3bd43298d606299a2ede84ffe926606d8f1ef90f32982429e0a32a8e91d85a
+    topicRegex: '^agentflow\.'
+    groupRegex: '^agentflow\.'
+    showAllOffsets: true
+    resources:
+      requests:
+        cpu: 100m
+        memory: 128Mi
+      limits:
+        cpu: 500m
+        memory: 384Mi
   # Entity topic/user operators — pinned enabled (official example shape; the
   # 1.3.1 schema has no enabled key). S15-41/S15-42 depend on them.
   entityOperator:

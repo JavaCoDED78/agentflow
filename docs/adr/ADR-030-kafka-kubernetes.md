@@ -187,6 +187,21 @@ Prometheus scrape only to the metrics endpoints; nothing exposed through
 Ingress/NodePort/LoadBalancer (`S15-45`, `S15-13`). Metric labels carry no tenant/run/document
 ids (invariant 9).
 
+**Implementation note (S15-46, 2026-12-08).** The landing shaped the scrape differently from
+this section's wording, for an environment reason: the "existing Prometheus stack" (the
+Compose observability profile) is unreachable from a kind cluster, and CI cannot port-forward
+into it. S15-46 therefore lands an **in-cluster Prometheus scraper**
+(`infra/kafka/monitoring/`: Namespace `monitoring`, least-privilege pod SD bounded to the
+Kafka cluster, ClusterIP Service, digest-pinned image — the same pin as the Compose Prometheus,
+cross-checked between the two files by `scripts/check-kafka-monitoring.sh`) plus the two `9404`
+surfaces: the broker-side JMX **javaagent (in-process**, rule set identical to the Compose
+twin — the operator's 8443 metrics agent stays operator-only) and the built-in Strimzi **Kafka
+Exporter** (bounded `^agentflow\.` filters, mTLS client connection to the bootstrap on 9091).
+Every decision this section made still holds: **no Prometheus Operator/ServiceMonitor CRDs**,
+explicitly declared scrape endpoints, nothing exposed through Ingress/NodePort/LoadBalancer, no
+tenant/run/document ids in metric labels. The `agentflow-kafka-lag` alert rule stays S13-17's;
+dashboards and the remaining alert set as code stay S15-47.
+
 **12. DR and replay policy.**
 
 Kafka is the transport and a bounded event log — never the source of truth (`ADR-002`). The MVP

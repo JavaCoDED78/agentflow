@@ -78,10 +78,19 @@
 # gated by the `helm-kafka-gate` job.
 # S15-45: the Kafka broker ingress NetworkPolicy (bounded per-port ingress from
 # the observed Strimzi identities — the three runtime roles on 9093 with no
-# migrations role and no allow-all, the operators on the internal ports, the
-# monitoring scrape identity on 8443; operator generation pinned OFF; no
-# ipBlock/host/CIDR/wildcard/external; no Ingress/NodePort/LoadBalancer; no
-# credential material) is gated by the `kafka-network-policy-gate` job.
+# migrations role and no allow-all, the operators on the internal ports;
+# operator generation pinned OFF; no ipBlock/host/CIDR/wildcard/external; no
+# Ingress/NodePort/LoadBalancer; no credential material) is gated by the
+# `kafka-network-policy-gate` job. S15-46 extends the same contract: the Kafka
+# exporter pod joins 9091, the monitoring scraper lands on the 9404 metrics
+# surface (8443 stays operator-only), and the exporter pod gets its own
+# bounded policy — same job, extended self-tests.
+# S15-46: the Kafka monitoring surface (the kafka.yaml metricsConfig javaagent +
+# the SPEC-level kafkaExporter with digest-pinned image and bounded filters, the
+# JMX twin consistency against the Compose rule set, the scrape config job set /
+# SD scope / bounded relabeling, the scraper workload's least-privilege RBAC +
+# the Compose Prometheus digest cross-check, no credential material, no
+# external exposure) is gated by the `kafka-monitoring-gate` job.
 name: security
 
 on:
@@ -594,17 +603,21 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Kafka network policy gate
-        # The committed broker ingress contract (S15-45, ADR-030 §11; §6 — no
-        # external exposure): the
+        # The committed broker + exporter ingress contracts (S15-45, extended
+        # by S15-46; ADR-030 §11; §6 — no external exposure): the
         # agentflow-kafka NetworkPolicy is a bounded ingress contract matching
         # the OBSERVED Strimzi 1.3.1 topology — 9093 (client TLS) from the
         # three runtime roles only (api, workflow-worker, ingestion-worker;
         # NO migrations role, which carries no Kafka wiring, and NO allow-all
         # rule), 9090 (control-plane) from the Kafka pods + the cluster
-        # operator, 9091 (replication + entity-operator bootstrap) from the
-        # Kafka pods + the cluster operator + the entity operator, 8443
-        # (metrics agent) from the cluster operator + the monitoring scrape
-        # identity; no ipBlock/host/CIDR/wildcard selector/external namespace,
+        # operator, 9091 (replication + entity-operator bootstrap + the Kafka
+        # exporter's drill-verified mTLS client connection) from the Kafka pods
+        # + the cluster operator + the entity operator + the exporter pod,
+        # 8443 (metrics agent) from the cluster operator ONLY (the S15-46
+        # drill moved the scrape identity to 9404), 9404 (metrics surface)
+        # from the monitoring scrape identity; the agentflow-kafka-exporter
+        # policy bounds the exporter pod's own 9404 to the same identity; no
+        # ipBlock/host/CIDR/wildcard selector/external namespace,
         # policyTypes [Ingress] only (broker egress deliberately unrestricted);
         # the operator generation is pinned OFF (generateNetworkPolicy: false —
         # the chart default would generate an allow-all 9093 listener policy
@@ -613,9 +626,41 @@ jobs:
         # LoadBalancer anywhere under infra/kafka/ (ClusterIP-only by
         # construction); and self-tests prove the gate fails on planted
         # tampering (ipBlock, wildcard, external namespace, port flip,
-        # migrations role, allow-all, generation flip). The gate is the local
-        # S15-45 acceptance check; see scripts/check-kafka-network-policy.sh.
+        # migrations role, allow-all, generation flip, exporter allow-all/
+        # wildcard/port flip/foreign source). The gate is the local
+        # S15-45/S15-46 acceptance check; see
+        # scripts/check-kafka-network-policy.sh.
         run: bash scripts/check-kafka-network-policy.sh
+
+  kafka-monitoring-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it, and the gate falls back through candidate interpreters with an
+    # AGENTFLOW_GATE_PYTHON override for hosts whose python3 lacks PyYAML).
+    name: kafka monitoring gate (S15-46)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kafka monitoring gate
+        # The committed Kubernetes metrics path (S15-46, ADR-030 §11): the
+        # kafka.yaml monitoring surface (spec.kafka.metricsConfig javaagent +
+        # the SPEC-level kafkaExporter — digest-pinned image, topic/group
+        # filters bounded to ^agentflow., showAllOffsets pinned, resources
+        # pinned; no floating tag anywhere in the CR), the JMX twin consistency
+        # (the ConfigMap rule set identical to the Compose twin, no hostPort in
+        # the in-process javaagent shape), the scrape config (job set exactly
+        # {kafka-jmx-exporter, kafka-exporter}, 15s, SD role: pod scoped to
+        # agentflow-kafka only, bounded relabeling, no metric_relabel_configs —
+        # series bounded at the source), the scraper workload (Namespace
+        # monitoring, least-privilege pods get/list/watch Role in the target
+        # namespace, cross-namespace RoleBinding, ClusterIP Service, the SAME
+        # Prometheus digest pin as the Compose store cross-checked between the
+        # two files, pinned resources/probes/runAsNonRoot, no ClusterRole, no
+        # Ingress/NodePort/LoadBalancer), no credential material, and
+        # self-tests prove the gate fails on planted tampering. The gate is the
+        # local S15-46 acceptance check; see scripts/check-kafka-monitoring.sh.
+        run: bash scripts/check-kafka-monitoring.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)

@@ -1,0 +1,114 @@
+# AgentFlow — the Kubernetes-path Kafka scrape configuration (S15-46).
+#
+# ConfigMap agentflow-kafka-prometheus-config, mounted into the in-cluster
+# metrics scraper (metrics-scraper.yaml in this directory) as
+# /etc/prometheus/prometheus.yml. This is the Prometheus configuration for
+# the TWO Kafka metrics surfaces declared by ../cluster/kafka.yaml (S15-46),
+# mirroring the S13-24 contract that the Compose store already serves
+# (infra/observability/prometheus/prometheus.yml, jobs kafka-exporter +
+# kafka-jmx-exporter — same job names, same bounded series; the K8s path is
+# a separate store, so the names never collide):
+#
+# - job kafka-jmx-exporter — the broker-side view: the Prometheus JMX Exporter
+#   javaagent runs in-process on the broker pods and serves the mapped series
+#   on the broker pod's metrics port 9404 (tcp-prometheus). Bounded rule set:
+#   the ConfigMap jmx-exporter-configmap.yaml (K8s twin of
+#   jmx-exporter-kafka.yaml — the gate cross-checks the two; closed
+#   enumeration, bounded labels only).
+# - job kafka-exporter — the client-side view: the built-in Strimzi Kafka
+#   Exporter pod, also on port 9404 (tcp-prometheus). Its own filters bound
+#   the topic/group namespace to ^agentflow\. (kafka.yaml), so only AgentFlow
+#   topics and consumer groups are reported.
+#
+# Service discovery (task: "внутри кластера", profile-independent): role: pod
+# scoped to the agentflow-kafka namespace, filtered by the Strimzi pod labels
+# (strimzi.io/cluster + strimzi.io/component-type) and by the metrics
+# container port name (tcp-prometheus — the port name the operator pins on
+# both surfaces). No static pod/DNS fan-out: the same config works for the
+# single-node local profile and for multi-broker pools (the headless broker
+# Service has no 9404 port, so endpoints-based discovery cannot see the
+# broker surface). The scraper's ServiceAccount (metrics-scraper.yaml)
+# holds the matching least-privilege Role: pods get/list/watch in
+# agentflow-kafka only.
+#
+# Labels stay bounded (docs/observability/standards.md; no tenantId/userId/
+# runId/documentId/prompt in labels): the fixed cluster label, the broker
+# label (the Strimzi pod-set pod name — enumerable from Git), plus the
+# exporters' own bounded labels (topic / consumer_group / request / quantile).
+# The pod IP in the automatic `instance` label is bounded by the replica
+# count. Series are bounded at the SOURCE (closed rule set + exporter
+# filters), so no metric_relabel_configs dropping is needed.
+#
+# 15s interval: one repo-wide convention with the Compose store (S13-05);
+# environment=local external label mirrors the Compose scrape config.
+#
+# No bearer tokens, no TLS material, no per-tenant data — this file is
+# configuration only. The gate (scripts/check-kafka-monitoring.sh) pins the
+# job set, the interval, the SD scope and the bounded relabeling.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentflow-kafka-prometheus-config
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka-monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+      external_labels:
+        environment: local
+
+    scrape_configs:
+      # --- Broker-side JMX view (javaagent on the broker pods, :9404) -----
+      - job_name: kafka-jmx-exporter
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - agentflow-kafka
+        relabel_configs:
+          # Keep only THIS cluster's Kafka broker pods (strimzi.io/cluster +
+          # strimzi.io/component-type=kafka; the exporter pod is component-type
+          # kafka-exporter and belongs to the job below).
+          - source_labels: [__meta_kubernetes_pod_label_strimzi_io_cluster]
+            regex: agentflow-kafka
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_label_strimzi_io_component_type]
+            regex: kafka
+            action: keep
+          # Keep only the metrics container port (tcp-prometheus = 9404, the
+          # name the operator pins on the broker's metrics endpoint).
+          - source_labels: [__meta_kubernetes_pod_container_port_name]
+            regex: tcp-prometheus
+            action: keep
+          # Bounded identity labels (cluster is fixed; broker = the Strimzi
+          # pod-set pod name, enumerable from Git).
+          - target_label: cluster
+            replacement: agentflow-kafka
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: broker
+      # --- Client-side view (built-in Strimzi Kafka Exporter, :9404) ------
+      - job_name: kafka-exporter
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - agentflow-kafka
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_strimzi_io_cluster]
+            regex: agentflow-kafka
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_label_strimzi_io_component_type]
+            regex: kafka-exporter
+            action: keep
+          - source_labels: [__meta_kubernetes_pod_container_port_name]
+            regex: tcp-prometheus
+            action: keep
+          - target_label: cluster
+            replacement: agentflow-kafka
+          - source_labels: [__meta_kubernetes_pod_name]
+            target_label: broker

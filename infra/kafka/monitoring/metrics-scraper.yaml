@@ -1,0 +1,190 @@
+# AgentFlow — the in-cluster Kafka metrics scraper (S15-46, ADR-030 §11).
+#
+# The Prometheus that makes "the K8s path collects inside the cluster" true
+# (the task's "собрать метрики Prometheus внутри кластера"): a single-replica
+# Deployment in the dedicated `monitoring` namespace, running under the
+# identity the S15-45 NetworkPolicy contract reserves for monitoring
+# (`app.kubernetes.io/name: prometheus` — infra/kafka/security/network-policy.yaml;
+# the broker policy admits this pod on the metrics port 9404 and nothing else
+# new). It scrapes the two Kafka surfaces declared by ../cluster/kafka.yaml
+# with the config in scrape-config.yaml (ConfigMap
+# agentflow-kafka-prometheus-config): job kafka-jmx-exporter (broker javaagent,
+# :9404) + job kafka-exporter (built-in exporter pod, :9404).
+#
+# Image: the SAME digest pin as the Compose Prometheus (infra/compose/
+# docker-compose.yml — prom/prometheus@sha256:76947e7e…); the gate
+# (scripts/check-kafka-monitoring.sh) cross-checks the pin between the two
+# files so the two stores never drift onto different Prometheus versions.
+#
+# This is a LOCAL/DRILL scraper for the Kafka path — not the production
+# monitoring stack (that composes its own config across targets with S15-47+;
+# this manifest's job set is deliberately Kafka-only, matching the ownership
+# of infra/kafka/monitoring/). It exposes only a ClusterIP Service — never a
+# NodePort/LoadBalancer/Ingress (the gate rejects exposure kinds in this
+# directory): the "outside access is excluded" rule of the task.
+#
+# Storage: emptyDir + 7d/2GB retention flags — identical store contract to
+# the Compose Prometheus (retention lives in startup flags, not the config
+# file). Losing the scraper loses no durable data: every series here is
+# re-derivable from the brokers (PostgreSQL remains the source of truth for
+# workflow state — invariant 2; this is metrics only).
+#
+# RBAC (service discovery, least privilege): the scraper's ServiceAccount
+# gets a Role in agentflow-kafka ONLY — pods get/list/watch (the role: pod
+# SD in scrape-config.yaml). No ClusterRole/ClusterRoleBinding, no
+# secrets/configmaps access, no other namespace (the gate rejects
+# cluster-scoped bindings planted in this directory). The SA token is mounted
+# (SD needs it) — unlike the application workloads, whose tokens are never
+# auto-mounted (the app chart's policy); this SA can do nothing but list pods.
+#
+# Apply order: namespace.yaml → this file (after the cluster exists, so the
+# targets are real; the scraper starts fine without targets and reports them
+# as they appear).
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: agentflow-kafka-metrics
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka-monitoring
+---
+# The SD Role lives in the TARGET namespace (agentflow-kafka), bound to the
+# scraper SA in `monitoring` — cross-namespace subject, least privilege:
+# read-only pod discovery, nothing else, nowhere else.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: agentflow-kafka-metrics-discovery
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka-monitoring
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: agentflow-kafka-metrics-discovery
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka-monitoring
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: agentflow-kafka-metrics-discovery
+subjects:
+  - kind: ServiceAccount
+    name: agentflow-kafka-metrics
+    namespace: monitoring
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentflow-kafka-metrics
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka-monitoring
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: agentflow
+  ports:
+    - name: http-metrics
+      port: 9090
+      targetPort: http-metrics
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentflow-kafka-metrics
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka-monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: prometheus
+      app.kubernetes.io/part-of: agentflow
+  template:
+    metadata:
+      labels:
+        # The NetworkPolicy contract identity (S15-45): the broker policy's
+        # 9404 rule admits exactly `namespace: monitoring` + this label.
+        app.kubernetes.io/name: prometheus
+        app.kubernetes.io/part-of: agentflow
+        agentflow.io/component: kafka-monitoring
+    spec:
+      serviceAccountName: agentflow-kafka-metrics
+      securityContext:
+        # The prom/prometheus image runs as nobody (65534) by default; pinned
+        # explicitly. The emptyDir volume is world-writable, so no fsGroup.
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: prometheus
+          # Same digest pin as the Compose Prometheus (cross-checked by the
+          # gate); never a floating tag (ADR-030 §2 posture).
+          image: prom/prometheus@sha256:76947e7ef22f8a698fc638f706685909be425dbe09bd7a2cd7aca849f79b5f64
+          args:
+            - --config.file=/etc/prometheus/prometheus.yml
+            - --storage.tsdb.path=/prometheus
+            - --storage.tsdb.retention.time=7d
+            - --storage.tsdb.retention.size=2GB
+          ports:
+            - name: http-metrics
+              containerPort: 9090
+          volumeMounts:
+            - name: config
+              mountPath: /etc/prometheus
+              readOnly: true
+            - name: data
+              mountPath: /prometheus
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http-metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /-/healthy
+              port: http-metrics
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: config
+          configMap:
+            name: agentflow-kafka-prometheus-config
+            items:
+              - key: prometheus.yml
+                path: prometheus.yml
+        - name: data
+          emptyDir: {}

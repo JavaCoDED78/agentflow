@@ -1,0 +1,61 @@
+# AgentFlow Kafka exporter NetworkPolicy — the exporter pod's ingress (S15-46).
+#
+# The Strimzi Kafka Exporter pod (kafka_exporter, danielqsj) serves its HTTP
+# metrics endpoint on 9404 and dials the broker's replication listener 9091.
+# This policy bounds its INGRESS to the one identity that legitimately reaches
+# it: the in-cluster metrics scraper (monitoring namespace). Its egress (the
+# broker connection on 9091, DNS) is deliberately unrestricted — policyTypes
+# carries Ingress only, the same posture as the broker policy
+# (network-policy.yaml): the ingress side is the security-critical direction,
+# and the broker-side 9091 rule is what admits the exporter's connection.
+#
+# Verified against the ACTUAL Strimzi 1.3.1 topology (live drill 2026-12-08):
+#   * the exporter pod carries strimzi.io/name: agentflow-kafka-kafka-exporter
+#     (plus strimzi.io/cluster, strimzi.io/component-type: kafka-exporter);
+#     the selector below pins the exact workload name;
+#   * the exporter pod listens on 9404/tcp only (observed: kafka_exporter
+#     "Listening on HTTP :9404"); no other port is served;
+#   * the scrape path (monitoring ns -> exporter pod 9404) is live: the
+#     in-cluster Prometheus scrapes it and kafka_consumergroup_lag series
+#     flow (drill: lag=7 end-to-end through the scrape pipeline).
+#
+# No ipBlock, no host, no CIDR, no wildcard selector, no external namespace,
+# no port outside 9404 — the boundary is (namespace + pod identity), not a
+# range. The broker-side counterpart (exporter -> broker 9091) lives in
+# network-policy.yaml's 9091 rule.
+#
+# Applied via `kubectl apply -f` — the same Git-owned convention as the broker
+# policy. Never `kubectl edit`.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: agentflow-kafka-exporter
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka-exporter
+    agentflow.io/security: network-policy
+spec:
+  # The Kafka exporter pod of THIS cluster (exact workload name).
+  podSelector:
+    matchLabels:
+      strimzi.io/name: agentflow-kafka-kafka-exporter
+  policyTypes:
+    - Ingress
+  ingress:
+    # ---------------------------------------------------------------------
+    # Metrics surface (9404) — the kafka_exporter HTTP endpoint. Admitted
+    # from the in-cluster metrics scraper (monitoring namespace, the same
+    # pod label the broker policy's 9404 rule uses) only. The exporter pod
+    # listens on nothing else, so no other rule exists — fail-closed.
+    # ---------------------------------------------------------------------
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: prometheus
+      ports:
+        - protocol: TCP
+          port: 9404
