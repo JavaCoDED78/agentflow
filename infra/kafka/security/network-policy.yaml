@@ -84,11 +84,10 @@ spec:
     # ---------------------------------------------------------------------
     # Client TLS listener (9093) — the ONLY client surface (ADR-030 §7: no
     # plaintext listener). Admitted from the three runtime roles that produce
-    # or consume Kafka events. The migrations Job carries no Kafka wiring
-    # (S15-44) and is deliberately NOT admitted here. The smoke identity
-    # (agentflow-smoke, reserved for S15-48) lands with its own task —
-    # fail-closed until then. The monitoring scraper NEVER needs 9093: it
-    # reads the 9404 metrics surface only (S15-46).
+    # or consume Kafka events, plus the S15-48 smoke Job (below). The
+    # migrations Job carries no Kafka wiring (S15-44) and is deliberately NOT
+    # admitted here. The monitoring scraper NEVER needs 9093: it reads the
+    # 9404 metrics surface only (S15-46).
     # ---------------------------------------------------------------------
     # API role (release namespace) — 9093, the outbox publisher path.
     - from:
@@ -126,6 +125,22 @@ spec:
               app.kubernetes.io/name: agentflow
               app.kubernetes.io/instance: agentflow
               app.kubernetes.io/role: ingestion-worker
+      ports:
+        - protocol: TCP
+          port: 9093
+    # Kafka smoke Job (agentflow-kafka namespace, S15-48) — 9093. The
+    # correlation round-trip probe (infra/kafka/smoke/job.yaml) is the ONLY
+    # non-runtime client admitted on the client listener; its agentflow-smoke
+    # ACLs confine it to the dedicated smoke topic, so admitting it on 9093
+    # cannot widen the data surface. Same-namespace podSelector (no
+    # namespaceSelector — this netpol and the Job both live in agentflow-kafka);
+    # classified as 'smoke' by scripts/check-kafka-network-policy.sh. kindnet
+    # does not enforce NetworkPolicy, so this rule is validated by that static
+    # gate, never asserted live.
+    - from:
+        - podSelector:
+            matchLabels:
+              agentflow.io/component: kafka-smoke
       ports:
         - protocol: TCP
           port: 9093

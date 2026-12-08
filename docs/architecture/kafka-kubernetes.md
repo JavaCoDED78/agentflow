@@ -159,7 +159,7 @@ Strimzi Operator/CRD Ready
 | `agentflow-api` | API / outbox publisher | — | workflow `run-requested`, `run-cancelled`; document `ingestion-requested` | — (the API role never consumes) |
 | `agentflow-workflow-worker` | workflow execution worker | workflow `run-requested`, `run-cancelled`, `step-ready`, `run-finished` | workflow `step-ready`, `run-finished`, `run-resumed`, `run-rejected` | `agentflow.workflow-worker` |
 | `agentflow-ingestion-worker` | ingestion worker | document `ingestion-requested` | document `indexed` | `agentflow.ingestion-worker` |
-| `agentflow-smoke` | smoke role (reserved for S15-48) | the reserved `agentflow.smoke.correlation.v1` (+ `Describe`) | the reserved `agentflow.smoke.correlation.v1` | `agentflow.smoke` |
+| `agentflow-smoke` | smoke role (S15-48) | the smoke topic `agentflow.smoke.correlation.v1` (+ `Describe`) | the smoke topic `agentflow.smoke.correlation.v1` | `agentflow.smoke` |
 | `agentflow-operations` | operators (not a runtime role) | everything under `agentflow.` (prefix: `Read`, `Describe`, `DescribeConfigs`) | — | everything under `agentflow.` (prefix) |
 
   `DescribeConfigs` on the operations topic prefix is part of the investigation scope, not a
@@ -173,8 +173,10 @@ Strimzi Operator/CRD Ready
   `agentflow-operations` holds a pattern, pinned to the namespace-bounded `agentflow.` prefix; each
   consumer role is scoped to its own group; failure events go to the `dlq_messages` DB path (no
   failure topic exists, so no runtime identity has DLQ access — the `.dlq` topics are the
-  operations identity's bounded investigation scope); the smoke topic is not declared yet —
-  fail-closed until S15-48 declares `agentflow.smoke.correlation.v1` under this exact name; no
+  operations identity's bounded investigation scope); the smoke topic is declared by
+  S15-48 (`agentflow.smoke.correlation.v1` — single partition, short retention, no DLQ
+  mirror; the catalogue's "Smoke / diagnostic topic" section) and the smoke Job reads/writes
+  only that topic under the `agentflow-smoke` identity; no
   runtime identity holds topic-creation or mutation operations, and broker-side
   `auto.create.topics.enable: false` (S15-41) makes a write to an undeclared topic fail with
   `UNKNOWN_TOPIC_OR_PARTITION` instead of creating one.
@@ -183,7 +185,8 @@ Strimzi Operator/CRD Ready
   `infra/kafka/security/README.md`) — deny-by-default, matched to the **observed** Strimzi
   1.3.1 topology: 9093 (client TLS) only from the three runtime-role pods (api,
   workflow-worker, ingestion-worker — the migrations role carries no Kafka wiring and is not
-  admitted; the smoke identity gets its own rule with S15-48, fail-closed until then), 9090
+  admitted) plus the S15-48 in-cluster smoke Job pod (same namespace, bounded by its own
+  `agentflow.io/component: kafka-smoke` rule), 9090
   (control-plane) from the Kafka pods + the cluster operator, 9091 (replication) from the Kafka
   pods + the cluster operator + the entity operator + the Kafka exporter pod (its bootstrap is
   `<bootstrap>:9091` — the mTLS replication listener, verified live; the exporter dials the same
@@ -205,7 +208,9 @@ Strimzi Operator/CRD Ready
   kind — the contract is proven at the manifest + gate level and the topology at the Strimzi
   level; enforcement needs a policy-enforcing CNI (Cilium/Calico) in a real cluster. The app
   is not deployed on kind, so the 9093 role rules match nothing live today (the contract for
-  the app rollout).
+  the app rollout). The S15-48 smoke Job's 9093 rule is the same story on kind: the Job runs
+  and round-trips (kindnet does not enforce the policy), so the rule is proven at the manifest
+  + gate level, not as a live deny.
 - **Secrets**: SCRAM passwords and certificates live in Kubernetes Secret references only —
   never in Git, values, logs or traces (invariant 8). The `KafkaUser` CRs carry no credentials:
   the User Operator generates them into the Secret named after the user (landed with `S15-42`).
@@ -424,7 +429,8 @@ unsupported downgrade).
   Exporter + the in-cluster scraper (`infra/kafka/monitoring/`) and the `kafka-monitoring-gate`** ·
   `S15-47` dashboards + alerts as code — **landed: the `agentflow-kafka-cluster` dashboard + the
   six rules in `kafka-alerts.yaml` + the `kafka-operations` runbook** · `S15-48`
-  provisioning + end-to-end smoke · `S15-49` broker restart / node loss / KRaft failover tests
+  provisioning + end-to-end smoke — **landed: the smoke topic CR, the correlation smoke Job
+  (`infra/kafka/smoke/job.yaml`) + `scripts/k8s/kafka-smoke.sh` and the `kafka-smoke-gate`** · `S15-49` broker restart / node loss / KRaft failover tests
   (`docs/testing/kafka-kubernetes-failure-tests.md`) · `S15-50` DR/replay policy +
   `docs/runbooks/kafka-recovery.md` · `S15-51` upgrade documentation and checks · `S15-52`
   Argo CD GitOps lifecycle · `S15-53` the operations guide + `kafka-operations`/`kafka-upgrade`

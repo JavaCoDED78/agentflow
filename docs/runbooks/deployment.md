@@ -55,6 +55,11 @@ never-do list below.
   mirror leaves the pod in `CreateContainerConfigError`), provisioned idempotently by
   `scripts/kafka-provision-k8s.sh` before the deploy (S15-44; the contract lives in
   [`docs/deployment/configuration.md`](../deployment/configuration.md) "Kafka client wiring").
+  On a cluster that carries the Strimzi Kafka stack, the Kafka-side promotion gate is
+  `bash scripts/k8s/kafka-smoke.sh` (S15-48) — provisioning readiness (CRD/operator/Kafka
+  CR/pools/bootstrap/TLS-SASL/topics/users/PVCs) plus the publish/consume correlation Job
+  under the restricted smoke identity; a Kafka-dependent release must not be promoted while
+  it fails (exit 1 = block, with redacted diagnostics).
 - The smoke gate is present and executable: `bash scripts/smoke-k8s.sh --help`.
 
 ## Image update (the normal upgrade path)
@@ -249,11 +254,12 @@ the app in an incompatible state with an already-migrated schema.
   (operations and upgrades), [`postgresql-upgrade.md`](postgresql-upgrade.md) and
   [`postgresql-backup-restore.md`](postgresql-backup-restore.md): the data plane this
   chart never owns — escalate there, never delete data to "fix" a release.
-- Kafka — [`kafka-lag.md`](kafka-lag.md) (consumer lag today). The Strimzi operator
-  landed with S15-36 — its install/verify contract lives in
-  [`infra/kafka/operator/README.md`](../../infra/kafka/operator/README.md); the
-  upgrade order, CR reconciliation, broker rolling restart and topic/user-change
-  procedures are owned by the Kafka documentation tasks (`kafka-upgrade.md` /
-  `kafka-operations.md` / `kafka-recovery.md` — S15-51 / S15-53) and are deliberately
-  not described here until the Kafka cluster lands (S15-37/S15-38) — an operator
-  procedure for a cluster that does not exist yet is speculation, not a runbook.
+- Kafka — [`kafka-lag.md`](kafka-lag.md) (consumer lag today) and
+  [`kafka-operations.md`](kafka-operations.md) (broker/cluster health and the S15-47
+  alert diagnostics). The Strimzi operator landed with S15-36 — its install/verify
+  contract lives in [`infra/kafka/operator/README.md`](../../infra/kafka/operator/README.md);
+  the Kafka-side promotion gate is `scripts/k8s/kafka-smoke.sh` (S15-48 — readiness +
+  the publish/consume correlation Job). The upgrade order and recovery procedures
+  (`kafka-upgrade.md` / `kafka-recovery.md`) remain owned by S15-51 / S15-53 — a live
+  Strimzi cluster has not been deployed on the local kind node yet, so live-only
+  procedures stay out of this runbook until that drill lands.

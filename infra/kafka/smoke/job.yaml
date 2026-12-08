@@ -1,0 +1,185 @@
+# AgentFlow Kafka smoke Job (S15-48).
+#
+# The publish/consume proof for a Kubernetes Kafka deployment: a bounded Job that
+# runs INSIDE the cluster namespace (agentflow-kafka — where the generated
+# credentials live, so nothing is mirrored out), connects to the broker over the
+# ONLY client surface (TLS+SASL listener 9093, ADR-030 §7 — no plaintext), and
+# round-trips a single unique correlation marker on the DEDICATED smoke topic
+# `agentflow.smoke.correlation.v1`. It proves, on a clean cluster, that three
+# things hold together:
+#
+#   1. the broker's TLS+SASL listener answers a SCRAM-SHA-512 client;
+#   2. the restricted `agentflow-smoke` identity's ACLs admit exactly this
+#      round-trip (Write+Read+Describe on the smoke topic, Read on its group);
+#   3. the KRaft quorum accepts the produce and serves the consume back.
+#
+# WHY a dedicated identity + topic (the S15-42 reservation, declared here):
+#   - the `agentflow-smoke` KafkaUser holds the narrowest possible ACLs — one
+#     topic, one group, no runtime topic, no DLQ, no cluster mutation. A smoke
+#     failure therefore can never touch production data or broaden access;
+#   - the smoke topic is declared with 1 partition, a 1-day retention and
+#     cleanup.policy=delete (infra/kafka/topics/smoke-topics.yaml) and NO .dlq
+#     mirror — a failed marker is not domain data;
+#   - the Job reads/writes ONLY the smoke topic. It never touches a production
+#     topic, and the ACLs make that a hard guarantee, not a convention.
+#
+# SAFE marking + cleanup (the task's "удалять/маркировать тестовые сообщения
+# безопасно"): the marker is unique per run (timestamp+pid+random), so it is
+# individually identifiable; the topic's 1-day retention with delete cleanup
+# expires every probe automatically — no manual deletion, no production impact.
+# The Job object itself is garbage-collected via ttlSecondsAfterFinished.
+#
+# CREDENTIALS: the SCRAM JAAS config is mounted read-only from the generated
+# `agentflow-smoke` Secret (key `sasl.jaas.config`); the PKCS12 truststore is the
+# PUBLIC cluster CA (`agentflow-kafka-cluster-ca-cert`, keys ca.p12 + ca.password).
+# Nothing is decoded, echoed or carried on a command line — the client config is
+# assembled in a tmpfs file the script deletes at exit. The generated `password`
+# key is never mounted (the ready-made JAAS config already carries it).
+#
+# IMAGE: the same digest-pinned Strimzi Kafka image the brokers run
+# (infra/kafka/cluster/kafka.yaml) — it ships the Kafka console tooling, so the
+# cluster never pulls a second, unpinned image for the probe.
+#
+# Applied on demand by scripts/k8s/kafka-smoke.sh (NOT GitOps-managed — a smoke
+# probe is run, not reconciled). The script deletes any previous run first, so
+# re-running is safe. Exit 0 = marker round-tripped; non-zero = the gate blocks.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agentflow-kafka-smoke
+  namespace: agentflow-kafka
+  labels:
+    app.kubernetes.io/name: agentflow
+    app.kubernetes.io/part-of: agentflow
+    app.kubernetes.io/component: messaging
+    agentflow.io/component: kafka-smoke
+spec:
+  # Bounded: one retry, a hard wall-clock ceiling, and self-cleanup afterwards.
+  backoffLimit: 1
+  activeDeadlineSeconds: 240
+  ttlSecondsAfterFinished: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: agentflow
+        app.kubernetes.io/part-of: agentflow
+        app.kubernetes.io/component: messaging
+        # The identity the broker NetworkPolicy admits on 9093 (S15-48 rule in
+        # infra/kafka/security/network-policy.yaml; classified by
+        # scripts/check-kafka-network-policy.sh).
+        agentflow.io/component: kafka-smoke
+    spec:
+      restartPolicy: Never
+      # No special RBAC: the Job only mounts Secret volumes (the kubelet reads
+      # them); it never calls the Kubernetes API.
+      containers:
+        - name: kafka-smoke
+          image: quay.io/strimzi/kafka@sha256:3d3bd43298d606299a2ede84ffe926606d8f1ef90f32982429e0a32a8e91d85a
+          command:
+            - /bin/bash
+            - -c
+            - |
+              set -euo pipefail
+              # The image's default PATH does NOT include /opt/kafka/bin (verified in
+              # the live kind drill, 2026-12-08 — bare-name invocation failed with
+              # "command not found"); the console tools are called by bare name below.
+              export PATH="/opt/kafka/bin:$PATH"
+              # --- assemble the client config from mounted material (never printed) ---
+              JAAS_CONFIG="$(cat /etc/agentflow-smoke/sasl.jaas.config)"
+              TRUSTSTORE_PASSWORD="$(cat /etc/agentflow-smoke/ca/ca.password)"
+              CONFIG="$(mktemp /tmp/smoke.XXXXXX.properties)"
+              cleanup() { rm -f "$CONFIG" /tmp/smoke-consumed.txt /tmp/smoke-consume.err; }
+              trap cleanup EXIT
+              cat > "$CONFIG" <<EOF
+              security.protocol=SASL_SSL
+              sasl.mechanism=SCRAM-SHA-512
+              sasl.jaas.config=${JAAS_CONFIG}
+              ssl.truststore.location=/etc/agentflow-smoke/ca/ca.p12
+              ssl.truststore.type=PKCS12
+              ssl.truststore.password=${TRUSTSTORE_PASSWORD}
+              EOF
+              # --- the unique correlation marker (safe marking: individually identifiable) ---
+              MARKER="smoke-correlation-$(date +%s)-$$-${RANDOM}"
+              echo "smoke: producing correlation marker to topic ${SMOKE_TOPIC} (bootstrap ${BOOTSTRAP})"
+              printf '%s\n' "$MARKER" \
+                | kafka-console-producer.sh \
+                    --bootstrap-server "$BOOTSTRAP" \
+                    --topic "$SMOKE_TOPIC" \
+                    --command-config "$CONFIG" \
+                    --request-required-acks all \
+                    --request-timeout-ms 30000
+              echo "smoke: consuming round-trip (group ${SMOKE_GROUP}, bounded window)"
+              # --from-beginning is the first-run fallback; on re-runs the group's
+              # committed offset resumes and the freshly produced marker is read.
+              # The outer timeout guards against a hung consumer stream.
+              timeout 90 kafka-console-consumer.sh \
+                --bootstrap-server "$BOOTSTRAP" \
+                --topic "$SMOKE_TOPIC" \
+                --group "$SMOKE_GROUP" \
+                --from-beginning \
+                --timeout-ms 30000 \
+                --command-config "$CONFIG" \
+                > /tmp/smoke-consumed.txt 2> /tmp/smoke-consume.err || true
+              if grep -qF "$MARKER" /tmp/smoke-consumed.txt; then
+                echo "SMOKE OK: correlation marker ${MARKER} round-tripped on ${SMOKE_TOPIC}"
+                echo "smoke: probe self-expires via the topic's 1-day retention (cleanup.policy=delete); no production topic was read"
+                exit 0
+              fi
+              echo "SMOKE FAIL: correlation marker was not observed on ${SMOKE_TOPIC}" >&2
+              echo "--- consumer stderr (tail 20) ---" >&2
+              tail -20 /tmp/smoke-consume.err >&2 || true
+              exit 1
+          env:
+            - name: BOOTSTRAP
+              value: agentflow-kafka-kafka-bootstrap.agentflow-kafka.svc:9093
+            - name: SMOKE_TOPIC
+              value: agentflow.smoke.correlation.v1
+            - name: SMOKE_GROUP
+              value: agentflow.smoke
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: smoke-credentials
+              mountPath: /etc/agentflow-smoke
+              readOnly: true
+            - name: kafka-ca
+              mountPath: /etc/agentflow-smoke/ca
+              readOnly: true
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+      volumes:
+        - name: smoke-credentials
+          secret:
+            secretName: agentflow-smoke
+            # 0444 (not 0400): the container runs as the non-root strimzi user
+            # (1001), but a Secret volume is root-owned, so owner-only mode would
+            # be unreadable. The JAAS config (which carries the SCRAM password) is
+            # world-readable INSIDE this single-purpose, ephemeral smoke pod only —
+            # no other workload shares the namespace mount, and the pod is gone
+            # after ttlSecondsAfterFinished. The value is never printed or logged.
+            defaultMode: 0444
+            items:
+              - key: sasl.jaas.config
+                path: sasl.jaas.config
+        - name: kafka-ca
+          secret:
+            secretName: agentflow-kafka-cluster-ca-cert
+            defaultMode: 0444
+            items:
+              - key: ca.p12
+                path: ca.p12
+              - key: ca.password
+                path: ca.password

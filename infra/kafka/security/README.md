@@ -1,7 +1,8 @@
-# Kafka network surface — AgentFlow (S15-45, extended by S15-46)
+# Kafka network surface — AgentFlow (S15-45, extended by S15-46 and S15-48)
 
 > **Status:** Landed (S15-45; S15-46 extended the topology — the flow table,
-> the exporter policy and the drill-verified facts below)
+> the exporter policy and the drill-verified facts below; S15-48 added the
+> in-cluster smoke Job's 9093 rule)
 > **Owner:** `messaging` (the Kafka cluster surface) — the policy files are Git-owned
 > infrastructure, applied like every other manifest under `infra/kafka/`.
 > **Contract:** [`network-policy.yaml`](network-policy.yaml) (broker pods) +
@@ -28,6 +29,7 @@ observed facts.
 | `api` role pod (release ns `agentflow-local`) | broker pod | **9093** | TCP | the outbox publisher — the client TLS listener (`tls`, ADR-030 §7) |
 | `workflow-worker` role pod (release ns) | broker pod | **9093** | TCP | consumes the workflow topics, produces the engine events |
 | `ingestion-worker` role pod (release ns) | broker pod | **9093** | TCP | consumes `ingestion-requested`, produces `indexed` |
+| Kafka smoke Job pod (`agentflow-kafka`, same ns — S15-48) | broker pod | **9093** | TCP | the correlation round-trip probe (`infra/kafka/smoke/job.yaml`) — TLS+SASL publish/consume on the dedicated smoke topic under the restricted `agentflow-smoke` identity |
 | Kafka pods (this cluster) | Kafka pods | **9090** | TCP | KRaft control-plane: controller quorum + broker→controller |
 | Kafka pods (this cluster) | Kafka pods | **9091** | TCP | replication: inter-broker replica fetch |
 | Strimzi cluster operator (`strimzi-system`) | broker pod | **9090** | TCP | KafkaRoller addresses the controllers directly |
@@ -143,9 +145,12 @@ block and is checked by `scripts/check-helm-network-policies.sh`.
   the 9404 surfaces only — **8443 stays operator-only**, and no data port
   (9093/9090/9091) is ever opened to a monitoring identity. The exporter pod's
   own 9404 is bounded by `exporter-network-policy.yaml`.
-- **S15-48 (smoke):** the `agentflow-smoke` identity (reserved KafkaUser) gets a
-  9093 rule when the in-cluster smoke workload lands; the reserved correlation
-  topic stays fail-closed until then.
+- **S15-48 (smoke) — LANDED:** the `agentflow-smoke` identity (KafkaUser) has its
+  9093 rule via the same-namespace `agentflow.io/component: kafka-smoke` podSelector
+  — the in-cluster smoke Job (`infra/kafka/smoke/job.yaml`) round-trips a unique
+  correlation marker on the dedicated `agentflow.smoke.correlation.v1` topic. Its
+  ACLs confine it to that one topic + group, so admitting it on 9093 cannot widen
+  the data surface; it is the only non-runtime client on the client listener.
 - **HA / prod-like topology:** the committed policy targets the local profile
   (`agentflow-kafka`, combined pool). A split controller/broker topology in a
   separate namespace extends the kafka-pod source with that namespace's selector —
@@ -162,7 +167,9 @@ block and is checked by `scripts/check-helm-network-policies.sh`.
   enforcement requires a policy-enforcing CNI (Cilium/Calico) in a real cluster.
 - **The app is not deployed on kind** (only the Kafka cluster is), so the 9093
   app-role rules match nothing live today; they are the contract for the app
-  rollout (S15-48 and the full-stack deploy).
+  rollout (the full-stack deploy). The S15-48 smoke Job's 9093 rule is the same
+  story on kind: the Job runs and round-trips (kindnet does not enforce the
+  policy), so the rule is proven at the manifest + gate level, not as a live deny.
 - **The monitoring path IS live on kind** (S15-46 drill: the in-cluster scraper
   scrapes both 9404 surfaces, `kafka_consumergroup_lag` flows end-to-end) — but
   note the same kindnet caveat applies in reverse: because kindnet does not
