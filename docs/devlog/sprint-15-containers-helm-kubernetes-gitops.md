@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-45 — Kafka broker NetworkPolicy: bounded ingress, the flow schema and the gate (P0)](#s15-45--kafka-broker-networkpolicy-bounded-ingress-the-flow-schema-and-the-gate-p0)
 - [S15-44 — Spring Kafka client wiring to the Kubernetes Kafka Service (P0)](#s15-44--spring-kafka-client-wiring-to-the-kubernetes-kafka-service-p0)
 - [S15-43 — TLS and SASL authentication for Kafka clients, the auth gate and the live drill (P0)](#s15-43--tls-and-sasl-authentication-for-kafka-clients-the-auth-gate-and-the-live-drill-p0)
 - [S15-42 — KafkaUser identities, the ACL matrix and the users gate (P0)](#s15-42--kafkauser-identities-the-acl-matrix-and-the-users-gate-p0)
@@ -2410,6 +2411,180 @@ Interpreter note: same class as the sibling gates — the checker needs PyYAML; 
 - **No ADR decision changed** — ADR-030 §8 already covered the target; this task lands the CRs, the gate and the verified evidence.
 
 ---
+
+## S15-45 — Kafka broker NetworkPolicy: bounded ingress, the flow schema and the gate (P0)
+
+### What changed
+
+**infra/kafka/security/ (new — the Kafka network surface)**:
+
+- **network-policy.yaml** (new) — the single Git-gated ingress contract on the
+  broker pods (`agentflow-kafka`, namespace `agentflow-kafka`), matched to the
+  **observed** Strimzi 1.3.1 topology (live drill 2026-12-08, not a generic
+  document): podSelector `strimzi.io/cluster: agentflow-kafka` +
+  `strimzi.io/component-type: kafka` (the pool-agnostic Kafka-pod pair — broker
+  and controller pods both carry it, the entity operator is not selected);
+  `policyTypes: [Ingress]` only. Rules: **9093** (client TLS, ADR-030 §7) only
+  from the three runtime-role pods (api / workflow-worker / ingestion-worker —
+  the release namespace + the chart identity labels; the migrations role
+  carries no Kafka wiring and is deliberately NOT admitted); **9090**
+  (control-plane) from the Kafka pods + the `strimzi-system` cluster operator
+  (KafkaRoller addresses the controllers); **9091** (replication) from the
+  Kafka pods + the cluster operator + the entity operator — verified live: its
+  `STRIMZI_KAFKA_BOOTSTRAP_SERVERS` is `<bootstrap>:9091`, the mTLS
+  replication listener, NOT the SCRAM client listener; **8443** (metrics
+  agent) from the cluster operator + the monitoring scrape identity (the
+  S15-46 contract — matches NOTHING today, documented, never live state).
+  No ipBlock, no CIDR, no wildcard selector, no external namespace, no
+  `from:`-less rule. No egress rule: broker egress is deliberately
+  unrestricted — the app-side egress contract (DNS 53 + the declared
+  dependency ports, kafka pinned to `agentflow-kafka`) is the chart's
+  `networkPolicy` block (S15-13, the 9093 pin from S15-44), checked by
+  `check-helm-network-policies.sh`. The smoke identity (S15-48) and the
+  monitoring scraper (S15-46) land as their own rules — fail-closed until then.
+- **README.md** (new) — the flow schema (схема потоков): the (source, port,
+  protocol, why) table behind the rules, the observed Strimzi 1.3.1 facts
+  (pod labels, container ports 8443/9090/9091/9093, ClusterIP-only Services,
+  the entity-operator bootstrap env), the generation-off rationale, the
+  migration note (one-time cleanup of the orphaned generated policies on
+  pre-S15-45 clusters, incl. why deleting both is posture-neutral), the apply
+  order, the extension points (S15-46/48, HA topology) and the honest limits.
+
+**infra/kafka/operator/values.yaml** — `generateNetworkPolicy: false` (the
+chart default is `true`). Verified against the pinned 1.3.1 chart on the live
+cluster: with the default the operator generates a listener policy whose 9093
+rule carries **no `from:` clause** — an allow-all ingress that every pod in
+every namespace matches. Network Policies are **additive**: that single rule
+would silently void every bounded rule of the repo-owned manifest. The switch
+is the supported chart option ("can be disabled if the cluster uses an
+alternative network security mechanism"); it changes no reconciliation
+behaviour, only the additive resources the operator creates. A cluster
+installed BEFORE the switch keeps the orphaned generated policies until a
+one-time `kubectl delete` (the migration note in the security README); a
+fresh install never generates them.
+
+**scripts/check-kafka-network-policy.sh** (new) — the S15-45 gate, six gates +
+eight self-test plantings (bash + python3 + PyYAML, the sibling
+`AGENTFLOW_GATE_PYTHON` fallback chain): (1) manifest shape (namespace, name,
+broker pod selector, `[Ingress]` only); (2) bounded ingress — every rule a
+(source identity, port) pair from the observed topology table, no
+ipBlock/wildcard/external namespace/allow-all, no port outside {9090, 9091,
+9093, 8443}, every observed surface port must carry a rule; (3)
+`generateNetworkPolicy: false` pinned; (4) no credential material in the
+security tree; (5) no Ingress/NodePort/LoadBalancer anywhere under
+`infra/kafka/`; (6) self-tests — planted ipBlock, wildcard, external
+namespace, port flip 9093→9092, migrations role on 9093, allow-all 9093,
+generation flip and planted Ingress/NodePort must ALL be rejected (in memory,
+never a file edit).
+
+**.github/workflows/security.yml** — the `kafka-network-policy-gate` job
+("kafka network policy gate (S15-45)"), read-only over the checkout, no
+`${{ github.event.* }}` input + the header comment line. `actionlint`
+v1.7.12 passes.
+
+**Docs** — `docs/architecture/kafka-kubernetes.md` (§5 the landed NetworkPolicy
+bullet, §10 the kindnet honest limit, §11 the landing map), `scripts/README.md`
+(the new gate section), `CHANGELOG.md` + this devlog.
+
+### Why
+
+- The plan's S15-45: ingress to the Kafka client listener only from the API /
+  workflow-worker / ingestion-worker (+ the permitted smoke/monitoring
+  identities), the controller/broker internal ports only between the Kafka
+  pods and the operator components **according to the actual Strimzi
+  topology**, Prometheus scrape only on the metrics endpoints, no Kafka
+  through Ingress/NodePort/LoadBalancer, a negative test with an arbitrary
+  pod. The deliverable: `infra/kafka/security/network-policy.yaml` + the flow
+  schema.
+- ADR-030 §11 already described the intended policy (client-listener ingress
+  from the API roles, internal ports for the operators, monitoring on the
+  metrics endpoint) — this task lands exactly that commitment; §7 (no
+  plaintext listener) fixes 9093 as the only client surface. No ADR decision
+  changed.
+- The additive semantics of Network Policies is the reason the operator
+  generation must be OFF: one allow-all rule (the generated 9093 shape) beats
+  every bounded rule. The repo-owned manifest is then the single ingress
+  contract on the broker pods.
+- The entity operator lands on 9091, not 9093 — verified live from its env
+  (`STRIMZI_KAFKA_BOOTSTRAP_SERVERS = <bootstrap>:9091`): the operator
+  administers the cluster over the mTLS replication listener; admitting it on
+  the SCRAM client listener would have been a topology mistake.
+- The app-side egress half of the plan ("ограничить egress app pods до
+  bootstrap/broker DNS/ports и необходимых зависимостей; проверить DNS
+  egress") is already owned by the chart's `networkPolicy` block (S15-13 —
+  deny-all + bounded namespace+port egress incl. DNS 53; the kafka 9093 pin
+  landed with S15-44). This task is the broker-side ingress boundary; the two
+  halves meet at the 9093 client listener.
+- Fail-closed for the identities that do not exist yet: the smoke identity
+  (S15-48) and the monitoring scraper (S15-46) get their own rules when their
+  workloads land — until then nothing matches them.
+
+### Verification (all run live in this session)
+
+- **Static gates** — `check-kafka-network-policy.sh` exit 0 (six gates; all
+  EIGHT plantings REJECTED: ipBlock, wildcard, external namespace, port flip,
+  migrations role, allow-all 9093, generation flip, planted Ingress/NodePort).
+  The sibling gates exit 0 — `check-strimzi-operator.sh`,
+  `check-kafka-node-pools.sh`, `check-kafka-cluster.sh`,
+  `check-kafka-storage.sh`, `check-kafka-durability.sh`,
+  `check-kafka-topics.sh`, `check-kafka-users.sh`, `check-kafka-auth.sh`,
+  `check-helm-network-policies.sh`, `check-helm-kafka.sh` — no drift from
+  S15-13/36/37/38/39/40/41/42/43/44.
+- **CI shape** — `actionlint` v1.7.12 on `security.yml`: exit 0; the workflow
+  YAML parses.
+- **Live topology (the evidence behind the flow table)** — on the pinned
+  1.3.1 operator (ephemeral kind cluster): the broker pod labels
+  (`strimzi.io/cluster`, `component-type: kafka`, `kind: Kafka`,
+  `name=agentflow-kafka-kafka`, `pool-name=dual-role`); the container ports
+  8443 (metrics) / 9090 (control-plane) / 9091 (replication) / 9093 (client
+  TLS); the Services ClusterIP-only (bootstrap 9091+9093, brokers headless) —
+  no Ingress/NodePort/LB exists; the entity-operator bootstrap
+  `<bootstrap>:9091`; the cluster-operator label `strimzi.io/kind=cluster-operator`
+  in `strimzi-system`. The chart-default generation was observed to produce
+  the allow-all 9093 rule (no `from:`) — the evidence for the generation-off
+  pin.
+- **Live policy application** — `kubectl apply -f infra/kafka/security/network-policy.yaml`:
+  the policy is the only NetworkPolicy selecting the broker pods; the cluster
+  stays Ready (broker + entity-operator); no regeneration after the orphan
+  cleanup; the operator logs stay clean.
+- **Negative probe (the plan's "arbitrary pod" test)** — a probe pod in the
+  `default` namespace (no app labels) against the bootstrap Service: the
+  Service-level boundary holds (the bootstrap does not expose 9090 — the
+  probe's 9090 timeout is the Service topology, not the policy). The
+  packet-level deny CANNOT be observed on kind: kindnet does not enforce
+  NetworkPolicy (the honest limit below, the same note as CNPG S15-33 and
+  Garage S15-25). The contract is proven at the manifest + gate level and the
+  topology at the Strimzi level.
+
+### Honest limits (not done, deliberately)
+
+- **kindnet does not enforce NetworkPolicy** — the plan's acceptance "policy
+  проверена на используемом CNI" is met honestly, not optimistically: the CNI
+  in use on the local kind cluster cannot demonstrate the deny at the packet
+  level. Enforcement requires a policy-enforcing CNI (Cilium/Calico) in a
+  real cluster; the manifest + gate + observed topology are the proof
+  available here.
+- **The app is not deployed on kind** (only the Kafka cluster is) — the 9093
+  app-role rules match nothing live today; they are the contract for the app
+  rollout (S15-48 and the full-stack deploy).
+- **The monitoring rule matches nothing** — the 8443 ← prometheus source is
+  the S15-46 contract; the scrape-shape decision (jmx-exporter sidecar vs
+  operator vs direct) may adjust the endpoint. Data ports are never opened to
+  a monitoring identity.
+- **The smoke identity is fail-closed** — the `agentflow-smoke` 9093 rule
+  lands with S15-48's in-cluster smoke workload.
+- **The policy targets the local profile** — a split controller/broker
+  topology in a separate namespace extends the kafka-pod source (documented
+  in the security README); the pool-agnostic `component-type: kafka` selector
+  already covers split pools within one namespace.
+- **Pre-S15-45 clusters keep the orphaned generated policies** until the
+  one-time cleanup (the migration note) — the operator does not delete what
+  it generated earlier when generation is switched off.
+- **shellcheck is not available on the host** — the gate script follows the
+  proven sibling structure and was verified by real execution + self-tests;
+  CI does not run shellcheck either (consistent with the sibling gates).
+- **No ADR decision changed** — ADR-030 §7/§11 already covered the target;
+  this task lands the network-layer restriction.
 
 ## S15-44 — Spring Kafka client wiring to the Kubernetes Kafka Service (P0)
 

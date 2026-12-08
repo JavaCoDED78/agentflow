@@ -178,11 +178,29 @@ Strimzi Operator/CRD Ready
   runtime identity holds topic-creation or mutation operations, and broker-side
   `auto.create.topics.enable: false` (S15-41) makes a write to an undeclared topic fail with
   `UNKNOWN_TOPIC_OR_PARTITION` instead of creating one.
-- **NetworkPolicy** (`S15-45`, `S15-13`): client-listener ingress only from the API,
-  workflow-worker and ingestion-worker pods (plus the bounded smoke/monitoring identities);
-  controller/broker internal ports only between Kafka pods and the operator components;
-  Prometheus scrape only to the metrics endpoints; DNS egress permitted; a negative test with an
-  arbitrary pod proves the deny.
+- **NetworkPolicy (S15-45, landed)**: the broker ingress contract is the Git-owned manifest
+  `infra/kafka/security/network-policy.yaml` (flow schema: `infra/kafka/security/README.md`) —
+  deny-by-default, matched to the **observed** Strimzi 1.3.1 topology: 9093 (client TLS) only
+  from the three runtime-role pods (api, workflow-worker, ingestion-worker — the migrations
+  role carries no Kafka wiring and is not admitted; the smoke/monitoring identities get their
+  own rules with S15-46/S15-48, fail-closed until then), 9090 (control-plane) from the Kafka
+  pods + the cluster operator, 9091 (replication) from the Kafka pods + the cluster operator +
+  the entity operator (its bootstrap is `<bootstrap>:9091` — the mTLS replication listener,
+  verified live), 8443 (metrics agent) from the cluster operator + the monitoring scrape
+  identity. No ipBlock/wildcard/external namespace; no Ingress/NodePort/LoadBalancer anywhere
+  (ClusterIP-only by construction). The policy is Ingress-only — broker egress is deliberately
+  unrestricted; the **app-side** egress contract (DNS 53 + the declared dependency ports) lives
+  in the chart's `networkPolicy` block (S15-13, `scripts/check-helm-network-policies.sh`).
+  **Operator generation is OFF** (`infra/kafka/operator/values.yaml`:
+  `generateNetworkPolicy: false`) — with the chart default the operator generates a listener
+  policy whose 9093 rule carries no `from:` (allow-all), which would void every bounded rule
+  (Network Policies are additive). Gate: `scripts/check-kafka-network-policy.sh` (CI
+  `kafka-network-policy-gate`), with self-tests against planted tampering. **Honest limits:**
+  kind's CNI (kindnet) does not enforce NetworkPolicy, so a live deny cannot be observed on
+  kind — the contract is proven at the manifest + gate level and the topology at the Strimzi
+  level; enforcement needs a policy-enforcing CNI (Cilium/Calico) in a real cluster. The app
+  is not deployed on kind, so the 9093 role rules match nothing live today (the contract for
+  the app rollout).
 - **Secrets**: SCRAM passwords and certificates live in Kubernetes Secret references only —
   never in Git, values, logs or traces (invariant 8). The `KafkaUser` CRs carry no credentials:
   the User Operator generates them into the Secret named after the user (landed with `S15-42`).
@@ -333,6 +351,10 @@ unsupported downgrade).
   same Kafka version, a different build; a bump touches both pins in one PR.
 - The scrape shape assumes no Prometheus Operator CRDs; if ServiceMonitors ever appear, that is
   a documented change, not an assumption.
+- The broker NetworkPolicy contract is **not enforceable on kind** (kindnet does not enforce
+  NetworkPolicy): the deny is proven at the manifest + gate level and the topology at the
+  Strimzi level, not by packet-level observation on kind; enforcement needs a policy-enforcing
+  CNI (Cilium/Calico) (`S15-45`, `infra/kafka/security/README.md`).
 
 ---
 
@@ -346,7 +368,9 @@ unsupported downgrade).
   `S15-40` durability/replication/resources · `S15-41` `KafkaTopic` CRs · `S15-42`
   `KafkaUser` identities + ACL — **landed: the access matrix is §5 of this document** ·
   `S15-43` TLS/SASL + rotation · `S15-44` Spring Kafka client wiring — **landed: the chart
-  `kafka` block, the mirror provisioning script and the `helm-kafka-gate`** · `S15-45` NetworkPolicy ·
+  `kafka` block, the mirror provisioning script and the `helm-kafka-gate`** · `S15-45` NetworkPolicy —
+  **landed: the broker ingress contract (`infra/kafka/security/`), operator generation OFF and
+  the `kafka-network-policy-gate`** ·
   `S15-46` broker/consumer-lag metrics · `S15-47` dashboards + alerts as code · `S15-48`
   provisioning + end-to-end smoke · `S15-49` broker restart / node loss / KRaft failover tests
   (`docs/testing/kafka-kubernetes-failure-tests.md`) · `S15-50` DR/replay policy +

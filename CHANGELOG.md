@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-45 — Kafka broker NetworkPolicy: bounded ingress, the flow schema and the gate** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-45--kafka-broker-networkpolicy-bounded-ingress-the-flow-schema-and-the-gate-p0)
 - **S15-44 — Spring Kafka client wiring to the Kubernetes Kafka Service** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-44--spring-kafka-client-wiring-to-the-kubernetes-kafka-service-p0)
 - **S15-43 — TLS and SASL authentication for Kafka clients, the auth gate and the live drill** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-43--tls-and-sasl-authentication-for-kafka-clients-the-auth-gate-and-the-live-drill-p0)
 - **S15-42 — KafkaUser identities, the ACL matrix and the users gate** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-42--kafkauser-identities-the-acl-matrix-and-the-users-gate-p0)

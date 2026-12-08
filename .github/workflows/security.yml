@@ -76,6 +76,12 @@
 # renders + the publisher-OFF contract; the kubernetes-profile env contract with
 # no hardcoded broker address; the idempotent mirror provisioning script) is
 # gated by the `helm-kafka-gate` job.
+# S15-45: the Kafka broker ingress NetworkPolicy (bounded per-port ingress from
+# the observed Strimzi identities — the three runtime roles on 9093 with no
+# migrations role and no allow-all, the operators on the internal ports, the
+# monitoring scrape identity on 8443; operator generation pinned OFF; no
+# ipBlock/host/CIDR/wildcard/external; no Ingress/NodePort/LoadBalancer; no
+# credential material) is gated by the `kafka-network-policy-gate` job.
 name: security
 
 on:
@@ -576,6 +582,40 @@ jobs:
         # self-tests prove the gate fails on planted tampering. The gate is
         # the local S15-44 acceptance check; see scripts/check-helm-kafka.sh.
         run: bash scripts/check-helm-kafka.sh
+
+  kafka-network-policy-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it, and the gate falls back through candidate interpreters with an
+    # AGENTFLOW_GATE_PYTHON override for hosts whose python3 lacks PyYAML).
+    name: kafka network policy gate (S15-45)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Kafka network policy gate
+        # The committed broker ingress contract (S15-45, ADR-030 §11; §6 — no
+        # external exposure): the
+        # agentflow-kafka NetworkPolicy is a bounded ingress contract matching
+        # the OBSERVED Strimzi 1.3.1 topology — 9093 (client TLS) from the
+        # three runtime roles only (api, workflow-worker, ingestion-worker;
+        # NO migrations role, which carries no Kafka wiring, and NO allow-all
+        # rule), 9090 (control-plane) from the Kafka pods + the cluster
+        # operator, 9091 (replication + entity-operator bootstrap) from the
+        # Kafka pods + the cluster operator + the entity operator, 8443
+        # (metrics agent) from the cluster operator + the monitoring scrape
+        # identity; no ipBlock/host/CIDR/wildcard selector/external namespace,
+        # policyTypes [Ingress] only (broker egress deliberately unrestricted);
+        # the operator generation is pinned OFF (generateNetworkPolicy: false —
+        # the chart default would generate an allow-all 9093 listener policy
+        # that voids every bounded rule, Network Policies being additive); no
+        # credential material in the security tree; no Ingress/NodePort/
+        # LoadBalancer anywhere under infra/kafka/ (ClusterIP-only by
+        # construction); and self-tests prove the gate fails on planted
+        # tampering (ipBlock, wildcard, external namespace, port flip,
+        # migrations role, allow-all, generation flip). The gate is the local
+        # S15-45 acceptance check; see scripts/check-kafka-network-policy.sh.
+        run: bash scripts/check-kafka-network-policy.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)
