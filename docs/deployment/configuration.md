@@ -36,7 +36,7 @@ the schema makes `configMap.data` an object of string values and the default is 
 | `AGENTFLOW_KEYCLOAK_ISSUER_URI` | (absent — the kubernetes profile renders it via the overlay, or nowhere) | `http://localhost:8083/realms/agentflow` | **yes — no default in the kubernetes profile** | The realm URL that signs tokens; missing → **boot fails loudly**, for every deployment, not just the local demo |
 | `AGENTFLOW_KAFKA_PRODUCER_ENABLED` | (absent — the kubernetes profile defaults the producer to `true`) | `"false"` | no | Relaxed binding on the typed `agentflow.kafka.producer.enabled` — the local demo has no broker, so the overlay disables the publisher bean; **a real deployment never sets this** |
 
-Secrets never ride in a ConfigMap. They arrive via `envFrom` secretRef (see [Secrets](#secrets-envfrom-secretref--name-only)).
+Secrets never ride in a ConfigMap. They arrive via `envFrom` secretRef (see [Secrets](#secrets-envfrom-secretref--name-only)). When `kafka.enabled=true` the ConfigMap additionally renders four non-secret Kafka wiring keys (`AGENTFLOW_KAFKA_BOOTSTRAP` / `_SECURITY_PROTOCOL` / `_SASL_MECHANISM` / `_SSL_TRUSTSTORE_LOCATION`) — see [Kafka client wiring](#kafka-client-wiring--the-chart--app-connection-s15-44).
 
 ### Secrets (envFrom secretRef — name only)
 
@@ -46,6 +46,7 @@ The chart wires secrets **name-only** — no credential field is ever committed,
 |---|---|---|---|
 | `roles.<role>.secretRefs[]` | each role Deployment's `envFrom` | `AGENTFLOW_REDIS_PASSWORD` (required — no default), and anything else the role needs | values, ConfigMap, Git, logs, metrics, traces |
 | `migrations.secretRef` | the migration Job's `envFrom` | `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` — all three required by the Job | same |
+| `kafka.security.secrets.*` (when `kafka.enabled`) | each role Deployment's `envFrom` (REQUIRED refs — a missing mirror leaves the pod in `CreateContainerConfigError`) | the per-role `AGENTFLOW_KAFKA_SASL_JAAS_CONFIG` (the mirrored KafkaUser credential) + the shared `AGENTFLOW_KAFKA_TRUSTSTORE_PASSWORD` — see [Kafka client wiring](#kafka-client-wiring--the-chart--app-connection-s15-44) | same |
 
 The local overlay renders `agentflow-local-secrets` into **every** role — the local-only demo idiom;
 a production profile gives each role its **own** secret (name only), never a shared one. A role that
@@ -102,6 +103,7 @@ runtime check: the chart knows nothing about your values at `helm lint` time.
 | `migrations` | see [above](#migrations-job--the-kubernetes-contract) | `enabled: true` | The migration Job block |
 | `ingress` | optional | `enabled: true` (`className: kubernetes.io/ingress-nginx`, placeholder host, TLS disabled) | One Ingress — API only — `enabled`, `className`, `annotations`, `hosts[]` (required), `tls` (`enabled` + `secret` — name only) |
 | `networkPolicy` | optional | `enabled: true`; `dns: true` (a single flat DNS egress block); `ingress.allowedFrom: null` (deny-all ingress); `egress.destinations[]` (additive — default: postgres + redis + kafka + keycloak) | `enabled`, `dns` (boolean), `ingress.allowedFrom` (null = deny-all ingress; a `{namespaceSelector, podSelector}` pair to permit), `egress.destinations[]` (`{name, ports, roles, podSelector?}` — additive) |
+| `kafka` | optional | `enabled: false`; `bootstrapServers: ""`; `security.protocol: "SASL_SSL"`, `security.mechanism: "SCRAM-SHA-512"` (schema-pinned — a plaintext or foreign-mechanism render is refused); `security.secrets.{credentialsSecretPrefix, truststoreSecretRef, truststorePasswordSecretRef}` (names only) | The Kafka client wiring — see [Kafka client wiring](#kafka-client-wiring--the-chart--app-connection-s15-44). `enabled: true` requires a non-empty `bootstrapServers` (the internal bootstrap Service DNS — never a hardcoded broker address) |
 | `emptyDirSizeLimit` | optional | `"200Mi"` | The bounded `/app/tmp` tmpfs — never unbounded |
 | `nodeSelector` / `tolerations` / `affinity` | optional | `{}` / `[]` / `{}` | Per-role scheduling — never secrets, never node pinning in values |
 | `podSecurityContext.fsGroup` / `runAsUser` | optional | — | Carried from the pod template — never mutating the default |
@@ -520,18 +522,99 @@ Liveness stays process-level; the database contributor is added to the readiness
 by `DatabaseReadinessGroupPostProcessor` — a short database outage removes the pod from readiness
 without restarting it.
 
+## Kafka client wiring — the chart → app connection (S15-44)
+
+The cluster lives in the dedicated `agentflow-kafka` namespace (Strimzi, ADR-030 §7 — the
+architecture view is
+[`kafka-kubernetes.md`](../architecture/kafka-kubernetes.md)); the app chart renders the
+**client** side only. The chart carries the wiring in a dedicated `kafka` block
+(`values.yaml`):
+
+```yaml
+kafka:
+  enabled: false             # the default render leaves the Kafka wiring off
+  bootstrapServers: ""       # required when enabled: true — the internal bootstrap
+                             # Service DNS, never a hardcoded broker address or Pod IP
+  security:
+    protocol: "SASL_SSL"          # schema-pinned — a plaintext render is refused
+    mechanism: "SCRAM-SHA-512"    # schema-pinned — a foreign mechanism is refused
+    secrets:                      # names only — never values (invariant 8)
+      credentialsSecretPrefix: "agentflow-kafka"
+      truststoreSecretRef: "agentflow-kafka-truststore"
+      truststorePasswordSecretRef: "agentflow-kafka-truststore-password"
+```
+
+When `enabled: true`, for every runtime role the chart renders:
+
+| Surface | What it carries |
+|---|---|
+| ConfigMap | the four non-secret keys the kubernetes profile reads: `AGENTFLOW_KAFKA_BOOTSTRAP`, `AGENTFLOW_KAFKA_SECURITY_PROTOCOL`, `AGENTFLOW_KAFKA_SASL_MECHANISM`, `AGENTFLOW_KAFKA_SSL_TRUSTSTORE_LOCATION` (`/etc/agentflow/kafka-ca/ca.p12`) |
+| Deployment `env` | `AGENTFLOW_KAFKA_CLIENT_ID` = `agentflow-<role>` — the KafkaUser identity name, per role, never shared (broker-side attribution matches the SCRAM identity and the audit trail) |
+| Deployment `envFrom` | two REQUIRED name-only refs per role: `<credentialsSecretPrefix>-<role>-credentials` (the mirrored KafkaUser Secret — key `AGENTFLOW_KAFKA_SASL_JAAS_CONFIG`, the ready-made SCRAM JAAS config) and `truststorePasswordSecretRef` (the truststore integrity password — public CA material, not a Kafka credential) |
+| Deployment `volumes` | `kafka-ca` — the `truststoreSecretRef` Secret projected read-only (`ca.p12` → `/etc/agentflow/kafka-ca/ca.p12`); only the file is projected, the password arrives via `envFrom` |
+
+The mirrors are created in the release namespace by
+[`kafka-provision-k8s.sh`](../../scripts/kafka-provision-k8s.sh) (the S15-29 mirror pattern —
+names and keys only, values never decoded or printed):
+
+```bash
+bash scripts/kafka-provision-k8s.sh --namespace <release>   # idempotent mirror provisioning
+```
+
+The script mirrors only the three runtime roles (never the operations/smoke
+identities), never decodes a value (the base64 payload is copied verbatim — rename
+only), and FOLLOWS the source on rotation drift (a frozen mirror would lock the app
+out after a SCRAM rotation — the drift is then completed by a rollout restart).
+
+`enabled: true` means the mirrors exist — the refs are REQUIRED, so a missing mirror leaves the
+pod in `CreateContainerConfigError` (the fail-loud posture for a persistent config error, never
+a silent fallback). The local overlay (`values-local.yaml`) keeps `kafka.enabled: false` — the
+local kind demo render proves the probes and the pod contract, never a live message flow (the
+publisher bean stays off).
+
+The app-side contract (`application-kubernetes.yml`, bound onto the typed
+`agentflow.kafka.*`):
+
+| Env var | Default in the profile | Notes |
+|---|---|---|
+| `AGENTFLOW_KAFKA_CLIENT_ID` | (empty) | the per-role client identity; empty leaves the id to the broker |
+| `AGENTFLOW_KAFKA_SECURITY_PROTOCOL` | `PLAINTEXT` | the development posture (the local overlay / dev box boots without credentials); the cluster rendering is `SASL_SSL` |
+| `AGENTFLOW_KAFKA_SASL_MECHANISM` | `SCRAM-SHA-512` | the only mechanism the cluster's listener accepts |
+| `AGENTFLOW_KAFKA_SASL_JAAS_CONFIG` | (empty) | the mirrored credential — arrives via `envFrom`, never a value in Git/values/logs |
+| `AGENTFLOW_KAFKA_SSL_TRUSTSTORE_LOCATION` / `_TYPE` / `_PASSWORD` | `/etc/agentflow/kafka-ca/ca.p12` / `PKCS12` / (empty) | the truststore file is projected read-only; the password is integrity material for the public CA |
+| `AGENTFLOW_KAFKA_MAX_POLL_INTERVAL_MS` / `_SESSION_TIMEOUT_MS` / `_HEARTBEAT_INTERVAL_MS` | `300000` / `45000` / `3000` | the consumer group-protocol tuning; the ingestion worker checks its long-poll timeout against `max.poll.interval.ms` at construction |
+| `AGENTFLOW_KAFKA_BOOTSTRAP` | **none — no default on purpose** | a cluster deploy without the variable binds an empty value and the enabled producer fails loudly at construction instead of dialling a placeholder |
+
+An incomplete credential or truststore wiring fails the startup loudly (`validate()` before the
+client is built); a broker-rejected credential (SASL/SCRAM `AuthenticationException`) is
+classified **permanent** — the event is held terminal for the DLQ (visible, never dropped)
+instead of burning the publisher's bounded retries on a secret that can never succeed.
+
+The gate is [`check-helm-kafka.sh`](../../scripts/check-helm-kafka.sh) (CI `helm-kafka-gate`):
+the schema negatives (enabled without a bootstrap server, a PLAINTEXT protocol, a foreign
+mechanism, a credential-shaped key and an unknown key inside `kafka.security.secrets`), the
+default/local renders carry zero Kafka wiring (the local overlay keeps the publisher OFF), the
+enabled render carries exactly the keys and name-only refs above, every rendered env key is
+bound in the kubernetes profile (no hardcoded broker address), the provisioning script matches
+the chart's names without decoding a value — plus self-tests against planted tampering (a
+planted PLAINTEXT protocol, a planted JAAS credential value, a shared client id).
+
 ## Required vs optional — the summary
 
 | Surface | Required at boot | Required at migrate | Optional (with a safe default) |
 |---|---|---|---|
-| Kubernetes (chart) | `image.repository`, `image.tag` (or `image.digest`); `SPRING_PROFILES_ACTIVE`, `AGENTFLOW_DEPLOYMENT_ENVIRONMENT`; `AGENTFLOW_KEYCLOAK_ISSUER_URI` (no default — every deployment) | `migrations.secretRef` + `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` in the referenced Secret; the runtime Secret + its two credential keys (when storage is enabled — see the storage wiring below) | `image.digest`, `image.pullSecrets`, `image.pullPolicy`; `service*`; `probes`; `networkPolicy`; `ingress`; `emptyDirSizeLimit`; `nodeSelector`/`tolerations`/`affinity`; `podAnnotations`; the `storage` block (default: off — the three storage roles need it when storage is enabled) |
+| Kubernetes (chart) | `image.repository`, `image.tag` (or `image.digest`); `SPRING_PROFILES_ACTIVE`, `AGENTFLOW_DEPLOYMENT_ENVIRONMENT`; `AGENTFLOW_KEYCLOAK_ISSUER_URI` (no default — every deployment); the Kafka mirrors + truststore (when `kafka.enabled` — REQUIRED refs, see the Kafka client wiring above) | `migrations.secretRef` + `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` in the referenced Secret; the runtime Secret + its two credential keys (when storage is enabled — see the storage wiring below) | `image.digest`, `image.pullSecrets`, `image.pullPolicy`; `service*`; `probes`; `networkPolicy`; `ingress`; `emptyDirSizeLimit`; `nodeSelector`/`tolerations`/`affinity`; `podAnnotations`; the `storage` block (default: off — the three storage roles need it when storage is enabled); the `kafka` block (default: off) |
 | Local (bootRun + Compose) | `SPRING_PROFILES_ACTIVE`; `AGENTFLOW_DB_*` | (none — Flyway is never run by bootRun) | `AGENTFLOW_KEYCLOAK_ISSUER_URI`, `AGENTFLOW_KAFKA_BOOTSTRAP`, `AGENTFLOW_REDIS_*`, `AGENTFLOW_OBJECT_STORAGE_*`, `AGENTFLOW_OTLP_ENDPOINT`, `agentflow.ai.provider` + `agentflow.ai.provider.openai.*` |
 
 > **Never committed:** `FLYWAY_PASSWORD`, `AGENTFLOW_REDIS_PASSWORD`, `AGENTFLOW_SERVICE_CLIENT_SECRET`,
-> `AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `..._SECRET_KEY`, Keycloak realm credentials, any
+> `AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `..._SECRET_KEY`, the Kafka SCRAM JAAS config
+> (`AGENTFLOW_KAFKA_SASL_JAAS_CONFIG` — the mirrored KafkaUser credential) and the truststore
+> integrity password, Keycloak realm credentials, any
 > Garage/Keycloak/admin credentials. The chart renders secret references by name only; a secret
 > that is missing is a **runtime**, not a **render**, failure — the Pod is created with no
 > `envFrom` and fails with the exact missing-key message, never booting against a missing database.
+> (The Kafka refs are REQUIRED when `kafka.enabled` — a missing mirror leaves the pod in
+> `CreateContainerConfigError`, the fail-loud posture.)
 
 ## References
 
@@ -546,3 +629,4 @@ without restarting it.
 - `infra/postgresql/cluster/README.md` — the PostgreSQL Cluster contract (S15-27/S15-28): explicit PVC/StorageClass/accessMode/size, capacity threshold, memory budget, reclaim/retention
 - `postgresql.md` — the app-side connection contract (S15-30): read-write Service DNS, TLS verify-full, the pool budget, liveness/readiness split, reconnect behavior
 - `docs/architecture/postgresql-kubernetes.md` — the CNPG architecture view (operator, topology, versions, storage/resources §9)
+- [`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) — the Kafka architecture view (Strimzi, the `tls` listener + SCRAM-SHA-512, the ACL matrix, the client wiring §5)

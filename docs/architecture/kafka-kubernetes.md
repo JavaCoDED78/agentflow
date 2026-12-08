@@ -190,6 +190,23 @@ Strimzi Operator/CRD Ready
   updates the broker-side SCRAM credentials, then the affected roles roll out; no manual
   credential copying, and the full runbook lands with `S15-53` (`kafka-operations.md`). The
   mechanics are documented in `infra/kafka/users/README.md`.
+- **Client wiring in the app chart (S15-44, landed)**: the chart's `kafka` block (default
+  `enabled: false`) renders the non-secret client configuration only — the bootstrap Service DNS
+  (`AGENTFLOW_KAFKA_BOOTSTRAP`, the cluster's internal `agentflow-kafka-kafka-bootstrap`
+  Service on the `tls` listener 9093 — never a hardcoded broker address or a Pod IP), the
+  `SASL_SSL` / `SCRAM-SHA-512` contract keys and the per-runtime-role client id
+  `agentflow-<role>` (the KafkaUser identity name, so broker-side attribution matches the SCRAM
+  identity and the audit trail). Credentials are name-only Secret references: per-role
+  `<credentialsSecretPrefix>-<role>-credentials` mirrors of the generated KafkaUser Secrets
+  (the `AGENTFLOW_KAFKA_SASL_JAAS_CONFIG` key), the shared `agentflow-kafka-truststore` mirror
+  (`ca.p12` — the PKCS12 truststore built from the PUBLIC cluster CA, projected read-only at
+  `/etc/agentflow/kafka-ca/ca.p12`) and its integrity-password mirror. The mirrors are created in
+  the release namespace by `scripts/kafka-provision-k8s.sh` (the S15-29 mirror pattern — names
+  and keys only, values never decoded); `enabled: true` means the mirrors exist — a missing
+  mirror leaves the pod in `CreateContainerConfigError` (the fail-loud posture for a persistent
+  config error). The local kind overlay keeps the publisher OFF (no broker in the demo render).
+  Gate: `scripts/check-helm-kafka.sh` (CI `helm-kafka-gate`); the app-side contract lives in
+  `docs/deployment/configuration.md` ("Kafka client wiring").
 
 ---
 
@@ -222,8 +239,9 @@ Strimzi Operator/CRD Ready
 | Retention (DLQ topics) | 30 days (catalogue default) | 30 days (catalogue default) |
 
 - Producers use `acks=all` + idempotence + bounded retries — the outbox publisher already does
-  (`S06-09`, [`kafka-topics.md`](./kafka-topics.md)); the Spring Kafka client wiring lands with
-  `S15-44`. JVM heap is sized inside the pod memory limit (`S15-40`).
+  (`S06-09`, [`kafka-topics.md`](./kafka-topics.md)); the Spring Kafka client wiring landed with
+  `S15-44` (the chart `kafka` block + `scripts/check-helm-kafka.sh`, §5). JVM heap is sized
+  inside the pod memory limit (`S15-40`).
 - A profile never promises durability it does not have the brokers/replicas for: `local` is a
   development profile, full stop.
 - The durability configuration has landed as versioned manifests and is gate-enforced: the
@@ -327,7 +345,8 @@ unsupported downgrade).
   profiles · `S15-38` Cluster CR + internal listeners · `S15-39` persistent storage ·
   `S15-40` durability/replication/resources · `S15-41` `KafkaTopic` CRs · `S15-42`
   `KafkaUser` identities + ACL — **landed: the access matrix is §5 of this document** ·
-  `S15-43` TLS/SASL + rotation · `S15-44` Spring Kafka client wiring · `S15-45` NetworkPolicy ·
+  `S15-43` TLS/SASL + rotation · `S15-44` Spring Kafka client wiring — **landed: the chart
+  `kafka` block, the mirror provisioning script and the `helm-kafka-gate`** · `S15-45` NetworkPolicy ·
   `S15-46` broker/consumer-lag metrics · `S15-47` dashboards + alerts as code · `S15-48`
   provisioning + end-to-end smoke · `S15-49` broker restart / node loss / KRaft failover tests
   (`docs/testing/kafka-kubernetes-failure-tests.md`) · `S15-50` DR/replay policy +

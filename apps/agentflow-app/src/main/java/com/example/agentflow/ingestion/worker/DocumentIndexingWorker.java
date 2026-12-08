@@ -80,6 +80,17 @@ import org.springframework.transaction.support.TransactionTemplate;
  * when a {@link DataSource} exists, so the {@code api} role and the DB-less skeleton never
  * construct a consumer.
  *
+ * <p><b>Client contract (S15-44).</b> The consumer carries the same {@code
+ * agentflow.kafka.security} contract as every other client (TLS + SCRAM on the cluster; PLAINTEXT
+ * for development), the per-runtime-role {@code agentflow.kafka.client-id} (the chart renders
+ * {@code agentflow-<role>}), and the {@code agentflow.kafka.consumer} group-protocol tuning ({@code
+ * max.poll.interval.ms}, {@code session.timeout.ms}, {@code heartbeat.interval.ms}). The long-poll
+ * timeout ({@code agentflow.worker.ingestion-poll-timeout-ms}) must stay under {@code
+ * max.poll.interval.ms} — one poll pass must fit the group-protocol budget; the pair is checked at
+ * construction so a misaligned pair fails the startup loudly instead of surfacing as spurious
+ * rebalances under load. Graceful shutdown is the lifecycle's bounded drain ({@code wakeup}
+ * interrupts the long poll, the in-flight record finishes, the consumer closes).
+ *
  * <p><b>S13-12 instrumentation.</b> {@code agentflow.messaging.consumer.lag.count} is a gauge over
  * the live consumer, re-read after every poll pass (the retained-but-unprocessed record count
  * across the assigned partitions, in records; no labels). Consumer-side failures are counted by the
@@ -409,12 +420,31 @@ public class DocumentIndexingWorker {
     consumer.close();
   }
 
-  /** The consumer client properties: one cluster, the documented group, manual commits. */
-  private static Properties consumerProps(AgentFlowProperties properties) {
+  /**
+   * The consumer client properties: one cluster, the documented group, manual commits, the {@code
+   * agentflow.kafka.consumer} group-protocol tuning (S15-44), the per-runtime-role client id and
+   * the shared TLS/SCRAM security contract (S15-44, ADR-030 §7 — validated first, so an incomplete
+   * credential or truststore wiring fails the startup loudly). The worker's long-poll timeout must
+   * stay under {@code max.poll.interval.ms}: one poll pass must fit the group-protocol budget, else
+   * the member is evicted mid-pass (S15-44) — the pair is checked here, at construction.
+   * Package-private for the unit test (the {@code propsFrom} precedent).
+   */
+  static Properties consumerProps(AgentFlowProperties properties) {
+    var kafka = properties.getKafka();
+    var consumerTuning = kafka.getConsumer();
+    consumerTuning.validate();
+    long pollTimeoutMs = properties.getWorker().getIngestionPollTimeoutMs();
+    if (pollTimeoutMs >= consumerTuning.maxPollIntervalMs()) {
+      throw new IllegalStateException(
+          "agentflow.worker.ingestion-poll-timeout-ms ("
+              + pollTimeoutMs
+              + ") must stay under agentflow.kafka.consumer.max-poll-interval-ms ("
+              + consumerTuning.maxPollIntervalMs()
+              + ") — one poll pass must fit the group-protocol budget, else the member is evicted"
+              + " mid-pass (S15-44)");
+    }
     Properties props = new Properties();
-    props.put(
-        ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG,
-        properties.getKafka().getProducer().getBootstrapServers());
+    props.put(ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getProducer().getBootstrapServers());
     props.put(ConsumerConfig.GROUP_ID_CONFIG, CONSUMER_NAME);
     props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
     // A fresh group replays from the earliest retained record: every step of the pipeline is
@@ -423,6 +453,20 @@ public class DocumentIndexingWorker {
     props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest");
     props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
     props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
+    // Group-protocol tuning (S15-44): the poll-pass bound and the liveness pair, validated above.
+    props.put(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, consumerTuning.maxPollIntervalMs());
+    props.put(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, consumerTuning.sessionTimeoutMs());
+    props.put(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, consumerTuning.heartbeatIntervalMs());
+    // The per-runtime-role client identity (S15-44): the chart renders agentflow-<role> per role,
+    // so broker-side attribution matches the role; empty (unset) leaves the client id to the
+    // broker.
+    String clientId = kafka.getClientId();
+    if (clientId != null && !clientId.isBlank()) {
+      props.put(ConsumerConfig.CLIENT_ID_CONFIG, clientId);
+    }
+    // The shared TLS/SCRAM security contract (S15-44, ADR-030 §7): validated by the deliverer's
+    // propsFrom path too — the same contract on every client, credentials from Secret references.
+    props.putAll(kafka.getSecurity().clientProperties());
     return props;
   }
 

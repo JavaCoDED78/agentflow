@@ -17,7 +17,8 @@
 #   5. Bounded egress — every egress rule is a namespace+port rule: `to:` entries carry
 #      only namespaceSelector with kubernetes.io/metadata.name in {kube-system, the
 #      release namespace}; `ports:` rules carry only the ports declared by the default
-#      destinations (5432/6379/9092/8080/3900) plus DNS; there is no ipBlock, no
+#      destinations (5432/6379/9093/8080/3900 — 9093 is the cluster's TLS
+#      listener, ADR-030 §7) plus DNS; there is no ipBlock, no
 #      external host, no host port, and the api role's egress carries exactly the
 #      declared role-allowlist ports while the workers carry none of keycloak's 8080.
 #   6. The allowedFrom render — a prod-like render (networkPolicy.ingress.allowedFrom set)
@@ -191,7 +192,7 @@ render = open(sys.argv[1], encoding='utf-8').read()
 docs = re.findall(r'---\n# Source: ([^\n]+)\n(.*?)(?=\n---\n# Source: |\Z)', render, flags=re.DOTALL)
 
 allowed_ns = {'kube-system', 'default'}
-allowed_ports = {53, 5432, 6379, 9092, 8080, 3900}
+allowed_ports = {53, 5432, 6379, 9093, 8080, 3900}
 
 for src, body in docs:
     if 'networkpolicy.yaml' not in src or 'kind: NetworkPolicy' not in body:
@@ -214,11 +215,11 @@ for src, body in docs:
         print(f'FAIL: the {role!r} policy carries unexpected ports {sorted(unexpected_ports)} (allowed: {sorted(allowed_ports)})', file=sys.stderr); sys.exit(1)
 
     if role == 'api':
-        for p in (5432, 6379, 9092, 8080, 3900):
+        for p in (5432, 6379, 9093, 8080, 3900):
             if p not in ports:
                 print(f'FAIL: the api policy is missing port {p}', file=sys.stderr); sys.exit(1)
     elif role == 'migrations':
-        for p in (6379, 9092, 8080, 3900):
+        for p in (6379, 9093, 8080, 3900):
             if p in ports:
                 print(f'FAIL: the migrations policy carries port {p} (only 5432+53 expected)', file=sys.stderr); sys.exit(1)
         if 5432 not in ports:
@@ -226,7 +227,7 @@ for src, body in docs:
     else:
         if 8080 in ports:
             print(f'FAIL: the {role!r} policy carries port 8080 (keycloak, api-only)', file=sys.stderr); sys.exit(1)
-        for p in (5432, 6379, 9092, 3900):
+        for p in (5432, 6379, 9093, 3900):
             if p not in ports:
                 print(f'FAIL: the {role!r} policy is missing port {p}', file=sys.stderr); sys.exit(1)
 

@@ -117,6 +117,12 @@ SAFE_KEYS = {  # keys whose VALUE is a name by design — never scanned for a sh
     # the Secret holding the operator-generated CA certificate, never the
     # certificate bytes themselves (never read into Git).
     'casecretref', 'ca_secret_ref', 'ca-secret-ref',
+    # the Kafka client-wiring name-only references (S15-44) — every value is by
+    # design a Secret NAME (or a name prefix), never credential material: the
+    # SCRAM JAAS config and the truststore password arrive via envFrom secretRef
+    # from the mirrors scripts/kafka-provision-k8s.sh creates (invariant 8).
+    'secrets', 'credentialssecretprefix', 'truststoresecretref',
+    'truststorepasswordsecretref',
     # the bare k8s volume `secret:` field (S15-30) — structural, k8s-manifest-level —
     # its value is a map (secretName + items), structurally equivalent to a `name:`
     # reference, never credential material. The gate's value-shape scan still sees

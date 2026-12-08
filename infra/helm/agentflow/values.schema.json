@@ -5,7 +5,7 @@
   "description": "Values for the AgentFlow chart. Checked by helm lint; a typo fails the gate loudly. The chart renders the three role Deployments (api / workflow-worker / ingestion-worker) from one image — with one least-privilege ServiceAccount per role (S15-12), no RBAC, no cluster-admin. The NetworkPolicy block (S15-13) bounds each workload's ingress and egress to the declared destinations. No setting anywhere in this file carries credential material — Secret references are names only.",
   "type": "object",
   "additionalProperties": false,
-  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "probes", "migrations", "ingress", "networkPolicy", "redis", "keycloak", "storage", "postgresql"],
+  "required": ["roles", "image", "service", "serviceAccount", "podSecurityContext", "containerSecurityContext", "configMap", "probes", "migrations", "ingress", "networkPolicy", "redis", "keycloak", "storage", "postgresql", "kafka"],
   "properties": {
     "roles": {
       "type": "object",
@@ -387,6 +387,69 @@
         {
           "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
           "then": { "required": ["host"] }
+        }
+      ]
+    },
+    "kafka": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "security"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "bootstrapServers": {
+          "type": "string",
+          "description": "The cluster's internal bootstrap Service DNS (host:port, comma-separated for several). Required when enabled=true — the kubernetes profile has no default bootstrap; never a hardcoded broker address or Pod IP (S15-44)."
+        },
+        "security": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["protocol", "mechanism", "secrets"],
+          "properties": {
+            "protocol": {
+              "type": "string",
+              "enum": ["SASL_SSL"],
+              "description": "The cluster's only client surface (ADR-030 §7): TLS + SCRAM-SHA-512. A plaintext or foreign-mechanism render is refused."
+            },
+            "mechanism": {
+              "type": "string",
+              "enum": ["SCRAM-SHA-512"],
+              "description": "The mechanism the cluster's KafkaUsers are generated with (S15-42)."
+            },
+            "secrets": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["credentialsSecretPrefix", "truststoreSecretRef", "truststorePasswordSecretRef"],
+              "properties": {
+                "credentialsSecretPrefix": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "description": "Name-only prefix of the per-role credential mirrors: <prefix>-<role>-credentials (scripts/kafka-provision-k8s.sh). Never a value."
+                },
+                "truststoreSecretRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "description": "Name-only reference to the mirrored ca.p12 truststore Secret (built from the PUBLIC cluster CA). Never a value."
+                },
+                "truststorePasswordSecretRef": {
+                  "type": "string",
+                  "minLength": 1,
+                  "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+                  "description": "Name-only reference to the mirrored truststore-integrity-password Secret (public CA material, not a Kafka credential). Never a value."
+                }
+              }
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "enabled": { "const": true } }, "required": ["enabled"] },
+          "then": {
+            "required": ["bootstrapServers"],
+            "properties": { "bootstrapServers": { "type": "string", "minLength": 1 } }
+          }
         }
       ]
     }

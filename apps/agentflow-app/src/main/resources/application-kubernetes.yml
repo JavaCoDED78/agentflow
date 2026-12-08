@@ -32,14 +32,43 @@ agentflow:
     # overridable via AGENTFLOW_SECURITY_AUDIENCE so a prod-like profile can pin its own audience.
     issuer-uri: ${AGENTFLOW_KEYCLOAK_ISSUER_URI}
     audience: ${AGENTFLOW_SECURITY_AUDIENCE:agentflow-api}
-  # Kafka outbound producer (S06-09). Enabled in Kubernetes; bootstrap-servers come from the
-  # AGENTFLOW_KAFKA_BOOTSTRAP Secret (the kafka service DNS). The reliability settings match
-  # AgentFlowProperties.Kafka.Producer. The producer is disabled in the base/test profiles so the
-  # skeleton boots without Kafka (S01-02).
+  # Kafka clients (S06-09, S15-44). The producer is enabled in Kubernetes; the bootstrap servers
+  # come from AGENTFLOW_KAFKA_BOOTSTRAP — the chart renders the internal Kafka bootstrap Service
+  # DNS there (never a hardcoded broker address: S15-44 acceptance). No default on purpose: a
+  # cluster deploy without the variable binds an empty value, and the enabled producer then fails
+  # loudly at construction instead of silently dialling a placeholder.
+  #
+  # Security contract (S15-44, ADR-030 §7): the cluster's only client surface is TLS with
+  # SCRAM-SHA-512 (SASL_SSL). The chart renders AGENTFLOW_KAFKA_SECURITY_PROTOCOL=SASL_SSL and the
+  # credential/trust wiring from Secret references (envFrom secretRef — never a value, invariant 8:
+  # the JAAS config carries the SCRAM password, the truststore password is integrity material for
+  # the public CA; neither is ever logged). The PLAINTEXT default here is the development posture
+  # (the local overlay / dev box boots without credentials); the cluster rendering is the
+  # deployment contract, checked by scripts/check-helm-kafka.sh.
+  #
+  # The reliability settings match AgentFlowProperties.Kafka.Producer; idempotence is explicit
+  # (the kafka-clients 4.x default, set by the deliverer) and the compatibility contract holds:
+  # acks=all, bounded retries, delivery-timeout above linger.ms + request.timeout.ms.
   kafka:
+    # The per-runtime-role Kafka client identity (S15-44): the chart renders agentflow-<role> per
+    # role, so broker-side attribution matches the role; empty leaves the id to the broker.
+    client-id: ${AGENTFLOW_KAFKA_CLIENT_ID:}
+    security:
+      security-protocol: ${AGENTFLOW_KAFKA_SECURITY_PROTOCOL:PLAINTEXT}
+      sasl-mechanism: ${AGENTFLOW_KAFKA_SASL_MECHANISM:SCRAM-SHA-512}
+      sasl-jaas-config: ${AGENTFLOW_KAFKA_SASL_JAAS_CONFIG:}
+      ssl-truststore-location: ${AGENTFLOW_KAFKA_SSL_TRUSTSTORE_LOCATION:/etc/agentflow/kafka-ca/ca.p12}
+      ssl-truststore-type: PKCS12
+      ssl-truststore-password: ${AGENTFLOW_KAFKA_TRUSTSTORE_PASSWORD:}
+    # Group-protocol tuning (S15-44): the poll-pass bound and the liveness pair; the ingestion
+    # worker checks its long-poll timeout against max-poll-interval-ms at construction.
+    consumer:
+      max-poll-interval-ms: ${AGENTFLOW_KAFKA_MAX_POLL_INTERVAL_MS:300000}
+      session-timeout-ms: ${AGENTFLOW_KAFKA_SESSION_TIMEOUT_MS:45000}
+      heartbeat-interval-ms: ${AGENTFLOW_KAFKA_HEARTBEAT_INTERVAL_MS:3000}
     producer:
       enabled: true
-      bootstrap-servers: ${AGENTFLOW_KAFKA_BOOTSTRAP:kafka:9092}
+      bootstrap-servers: ${AGENTFLOW_KAFKA_BOOTSTRAP:}
       acks: all
       # delivery.timeout.ms must exceed linger.ms + request.timeout.ms (Kafka's default
       # request.timeout.ms is 30s, linger.ms 5); 60s keeps a comfortable margin. Setting 30s

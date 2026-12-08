@@ -1,7 +1,8 @@
 package com.example.agentflow.messaging.worker;
 
 import com.example.agentflow.config.AgentFlowProperties;
-import com.example.agentflow.config.props.KafkaProducerProps;
+import com.example.agentflow.config.props.KafkaProps;
+import com.example.agentflow.config.props.KafkaSecurityProps;
 import com.example.agentflow.messaging.application.CorrelationHeaders;
 import com.example.agentflow.messaging.application.MessageDeliverer;
 import com.example.agentflow.messaging.application.MessagingTracing;
@@ -23,6 +24,7 @@ import org.apache.kafka.clients.producer.KafkaProducer;
 import org.apache.kafka.clients.producer.ProducerConfig;
 import org.apache.kafka.clients.producer.ProducerRecord;
 import org.apache.kafka.clients.producer.RecordMetadata;
+import org.apache.kafka.common.errors.AuthenticationException;
 import org.apache.kafka.common.errors.NotEnoughReplicasException;
 import org.apache.kafka.common.header.internals.RecordHeader;
 import org.apache.kafka.common.header.internals.RecordHeaders;
@@ -62,14 +64,25 @@ import org.springframework.stereotype.Service;
  * ordering, docs/architecture/kafka-topics.md) and {@code outbox_events.headers} as correlation
  * headers, the payload as the value.
  *
- * <p><b>Not a substitute for the overall PostgreSQL/Kafka transaction (invariant 3).</b> Kafka
- * transactions or {@code enable.idempotence} are deliberately <i>not</i> used as the end-to-end
- * safety net: delivery is at-least-once, and correctness comes from the transactional outbox
- * (ADR-004) plus the consumer-side inbox dedup (S06-10), never from exactly-once Kafka processing.
+ * <p><b>Idempotence is enabled, but it is not the end-to-end safety net (invariant 3).</b> The
+ * producer runs with {@code enable.idempotence=true} (the kafka-clients 4.x default, made explicit
+ * by S15-44): the broker deduplicates the producer's internal retries, so a retried envelope cannot
+ * land twice on one partition. Delivery stays at-least-once — correctness comes from the
+ * transactional outbox (ADR-004) plus the consumer-side inbox dedup (S06-10), never from
+ * exactly-once Kafka processing; Kafka transactions are not used.
+ *
+ * <p><b>Security (S15-44, ADR-030 §7).</b> Every client shares the {@code agentflow.kafka.security}
+ * contract: the Kubernetes cluster's only client surface is TLS with SCRAM-SHA-512 ({@code
+ * SASL_SSL}). The JAAS config and the truststore password arrive from Secret references (never from
+ * configuration or logs); an incomplete wiring fails the startup loudly ({@code validate()}), and a
+ * rejected credential is classified {@link DeliverResult#PERMANENT_FAILURE} — retrying the same
+ * secret never succeeds, so the event is held terminal for the DLQ (visible, never dropped) instead
+ * of burning the publisher's bounded retries.
  *
  * <p>The producer is created eagerly (its sender thread starts on construction) but a broker that
- * is unreachable does <i>not</i> fail construction &mdash; the first {@link #deliver} classifies it
- * as a transient/ambiguous fault, exactly as the publisher expects.
+ * is unreachable does <i>not</i> fail construction &mdash; the sender retries in the background and
+ * the first {@link #deliver} classifies the fault as transient/ambiguous, exactly as the publisher
+ * expects. A persistent auth/config fault is never masked as transient (S15-44).
  */
 @Service
 @ConditionalOnProperty(prefix = "agentflow.kafka.producer", name = "enabled", havingValue = "true")
@@ -94,7 +107,7 @@ public class KafkaMessageDeliverer implements MessageDeliverer, Closeable {
   public KafkaMessageDeliverer(
       AgentFlowProperties properties, ObjectProvider<SdkTracerProvider> tracerProvider) {
     this(
-        propsFrom(properties.getKafka().getProducer()),
+        propsFrom(properties.getKafka()),
         properties.getKafka().getProducer().getDeliveryTimeoutSeconds() * 1000L,
         tracerProvider.getIfAvailable());
   }
@@ -214,12 +227,19 @@ public class KafkaMessageDeliverer implements MessageDeliverer, Closeable {
   }
 
   /**
-   * Classify a failure surfaced when the producer's future completed exceptionally.
+   * Classify a failure surfaced when the producer's future completed exceptionally. Package-private
+   * for the unit test (the {@code propsFrom} precedent): the classification contract is the
+   * publisher's retry/DLQ decision, so it is tested directly, not only through a live broker.
    *
    * <ul>
    *   <li>Kafka's own delivery timeout (or our bound) &mdash; {@link DeliverResult#AMBIGUOUS}.
    *   <li>A clearly malformed record (null/invalid key, payload, or serializer argument) &mdash;
    *       {@link DeliverResult#PERMANENT_FAILURE} &mdash; retrying will never succeed.
+   *   <li>A rejected credential (SASL/SCRAM authentication failure) &mdash; {@link
+   *       DeliverResult#PERMANENT_FAILURE}: the same secret is rejected the same way on every retry
+   *       until the mirrored Secret is corrected and the pod restarted, so retrying only burns the
+   *       publisher's bounded retries; the event is held terminal for the DLQ (visible, never
+   *       dropped). The credential value is never logged (invariant 8).
    *   <li>A broker-side / network fault (unreachable broker, <i>not enough in-sync replicas</i>,
    *       throttling, connection reset) &mdash; {@link DeliverResult#TRANSIENT_FAILURE} &mdash;
    *       retryable, bounded by the publisher (S06-07 / S06-11).
@@ -228,7 +248,7 @@ public class KafkaMessageDeliverer implements MessageDeliverer, Closeable {
    * @param eventId the event id (for logging)
    * @param cause the underlying fault, or {@code null} when undetermined
    */
-  private DeliverResult classifyFailure(Object eventId, Throwable cause) {
+  static DeliverResult classifyFailure(Object eventId, Throwable cause) {
     if (cause == null) {
       // An execution error with no cause is undetermined.
       log.warn(
@@ -237,6 +257,18 @@ public class KafkaMessageDeliverer implements MessageDeliverer, Closeable {
     }
     if (cause instanceof TimeoutException) {
       return DeliverResult.AMBIGUOUS;
+    }
+    if (cause instanceof AuthenticationException) {
+      // SASL/SCRAM authentication rejected (S15-44). A persistent credential/config fault —
+      // never masked as transient. The exception class is logged; the credential value is
+      // never logged (invariant 8).
+      log.error(
+          "outbox event {}: broker rejected the credentials ({}); persistent auth/config fault —"
+              + " held terminal for the DLQ, fix the mirrored KafkaUser Secret and restart (the"
+              + " credential value is never logged)",
+          eventId,
+          cause.getClass().getSimpleName());
+      return DeliverResult.PERMANENT_FAILURE;
     }
     if (cause instanceof IllegalArgumentException
         || cause instanceof NullPointerException
@@ -268,25 +300,40 @@ public class KafkaMessageDeliverer implements MessageDeliverer, Closeable {
 
   /**
    * @return the Kafka producer client properties mapped from the typed configuration (the same keys
-   *     Spring Kafka documents).
+   *     Spring Kafka documents): the reliability settings, the per-runtime-role client id (S15-44)
+   *     and the shared TLS/SCRAM security contract (S15-44, ADR-030 §7). The security wiring is
+   *     validated first — an incomplete credential or truststore fails the startup loudly instead
+   *     of surfacing at the first send. Idempotence is explicit: kafka-clients 4.x defaults it on,
+   *     and the settings above keep its compatibility contract (acks=all, bounded retries,
+   *     delivery.timeout.ms ≥ linger.ms + request.timeout.ms, max.in.flight at its default) — a
+   *     duplicate-reducer, never the end-to-end safety net (invariant 3).
    */
-  static Map<String, Object> propsFrom(KafkaProducerProps config) {
+  static Map<String, Object> propsFrom(KafkaProps kafka) {
+    KafkaSecurityProps security = kafka.getSecurity();
+    security.validate();
     Map<String, Object> props = new HashMap<>();
-    props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, config.getBootstrapServers());
-    props.put(ProducerConfig.ACKS_CONFIG, config.getAcks());
+    props.put(ProducerConfig.BOOTSTRAP_SERVERS_CONFIG, kafka.getProducer().getBootstrapServers());
+    props.put(ProducerConfig.ACKS_CONFIG, kafka.getProducer().getAcks());
     // Kafka's producer config is strict about value types: the *_ms, *_retries and *_size settings
     // are 32-bit ints (a Long is rejected with a ConfigException), and buffer.memory is a 64-bit
     // long (an Integer is rejected). The typed configuration is adapted here so the producer
     // validates on construction (S06-09).
-    props.put(ProducerConfig.RETRIES_CONFIG, config.getRetries());
-    props.put(ProducerConfig.RETRY_BACKOFF_MS_CONFIG, (int) config.getRetryBackoffMs());
+    props.put(ProducerConfig.RETRIES_CONFIG, kafka.getProducer().getRetries());
+    props.put(
+        ProducerConfig.RETRY_BACKOFF_MS_CONFIG, (int) kafka.getProducer().getRetryBackoffMs());
     props.put(
         ProducerConfig.DELIVERY_TIMEOUT_MS_CONFIG,
-        (int) (config.getDeliveryTimeoutSeconds() * 1000L));
-    props.put(ProducerConfig.BATCH_SIZE_CONFIG, config.getBatchSize());
-    props.put(ProducerConfig.LINGER_MS_CONFIG, (int) config.getLingerMs());
-    props.put(ProducerConfig.BUFFER_MEMORY_CONFIG, (long) config.getBufferMemory());
-    props.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, config.getCompressionType());
+        (int) (kafka.getProducer().getDeliveryTimeoutSeconds() * 1000L));
+    props.put(ProducerConfig.BATCH_SIZE_CONFIG, kafka.getProducer().getBatchSize());
+    props.put(ProducerConfig.LINGER_MS_CONFIG, (int) kafka.getProducer().getLingerMs());
+    props.put(ProducerConfig.BUFFER_MEMORY_CONFIG, (long) kafka.getProducer().getBufferMemory());
+    props.put(ProducerConfig.COMPRESSION_TYPE_CONFIG, kafka.getProducer().getCompressionType());
+    props.put(ProducerConfig.ENABLE_IDEMPOTENCE_CONFIG, true);
+    String clientId = kafka.getClientId();
+    if (clientId != null && !clientId.isBlank()) {
+      props.put(ProducerConfig.CLIENT_ID_CONFIG, clientId);
+    }
+    props.putAll(security.clientProperties());
     props.put(ProducerConfig.KEY_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
     props.put(ProducerConfig.VALUE_SERIALIZER_CLASS_CONFIG, StringSerializer.class.getName());
     return props;

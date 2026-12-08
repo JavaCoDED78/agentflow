@@ -267,6 +267,56 @@ postgresql:
     # this Secret by default; override the name if your cluster uses a different one.
     caSecretRef: "agentflow-postgresql-ca-secret"
 
+# Kafka (S15-44) — the app connects to the Strimzi-managed cluster (infra/kafka/,
+# docs/architecture/kafka-kubernetes.md). This chart does not render the cluster
+# itself; it only renders the non-secret wiring the kubernetes profile reads:
+# AGENTFLOW_KAFKA_BOOTSTRAP + the TLS/SCRAM security contract. The cluster's only
+# client surface is the internal `tls` listener on port 9093 with SCRAM-SHA-512
+# (ADR-030 §7) — clients speak SASL_SSL; no plaintext path exists on the cluster.
+#
+# Credentials never ride in this block — they arrive via name-only Secret references
+# (the release-namespace mirrors scripts/kafka-provision-k8s.sh creates from the
+# agentflow-kafka Sources, the S15-29 mirror pattern):
+#   - per role: <credentialsSecretPrefix>-<role>-credentials — the mirrored KafkaUser
+#     Secret (key AGENTFLOW_KAFKA_SASL_JAAS_CONFIG — the ready-made SCRAM JAAS config;
+#     the value is never printed, never copied into Git or values);
+#   - shared: truststoreSecretRef (the ca.p12 PKCS12 truststore built from the PUBLIC
+#     cluster CA, mounted read-only at /etc/agentflow/kafka-ca/ca.p12) and
+#     truststorePasswordSecretRef (its integrity password — public CA material, not a
+#     Kafka credential; invariant 8: neither is ever logged).
+# The per-runtime-role client id (agentflow-<role> — the KafkaUser identity name) is
+# rendered per Deployment (deployment.yaml), never shared: broker-side attribution
+# must match the SCRAM identity and the audit trail (S15-44).
+#
+# bootstrapServers is REQUIRED when enabled=true (the schema enforces it — the
+# kubernetes profile has no default bootstrap; an empty value fails the producer
+# construction loudly instead of dialling a placeholder). Set it to the cluster's
+# internal bootstrap Service DNS — never a hardcoded broker address, never a Pod IP
+# (the advertised per-broker endpoints are resolved from the cluster metadata):
+#   agentflow-kafka-kafka-bootstrap.agentflow-kafka.svc:9093
+#
+# enabled=true means the mirrors exist: the chart references them as REQUIRED
+# secretRefs (a missing mirror leaves the pod in CreateContainerConfigError — the
+# fail-loud posture for a persistent config error, S15-44). The local kind render
+# keeps the publisher OFF (values-local.yaml): a demo render proves the probes and
+# the pod contract, never a live message flow.
+kafka:
+  enabled: false
+  bootstrapServers: ""
+  security:
+    # The cluster's only client surface (ADR-030 §7): TLS + SCRAM-SHA-512. The
+    # schema pins both keys — a plaintext or foreign-mechanism render is refused.
+    protocol: "SASL_SSL"
+    mechanism: "SCRAM-SHA-512"
+    secrets:
+      # Name-only references (never values) — the mirrors scripts/kafka-provision-k8s.sh
+      # creates in the release namespace. The per-role name is the prefix + the role:
+      # agentflow-kafka-api-credentials, agentflow-kafka-workflow-worker-credentials,
+      # agentflow-kafka-ingestion-worker-credentials.
+      credentialsSecretPrefix: "agentflow-kafka"
+      truststoreSecretRef: "agentflow-kafka-truststore"
+      truststorePasswordSecretRef: "agentflow-kafka-truststore-password"
+
 # Probes against the actuator health groups (S15-08, S15-30). Startup proves the app is up and
 # listening — it hits the same process-level availability group as the liveness probe, so a
 # slow boot (and a transient provider outage) never fails it. Readiness now reports the
@@ -401,7 +451,10 @@ networkPolicy:
         ports: [6379]
         roles: [api, workflow-worker, ingestion-worker]
       - name: kafka
-        ports: [9092]
+        # The cluster's internal TLS listener port (infra/kafka/cluster/kafka.yaml —
+        # the `tls` listener on 9093; ADR-030 §7 — no plaintext listener exists, so
+        # 9092 is never the client surface).
+        ports: [9093]
         roles: [api, workflow-worker, ingestion-worker]
       - name: keycloak
         ports: [8080]

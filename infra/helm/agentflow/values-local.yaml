@@ -174,7 +174,9 @@ networkPolicy:
         ports: [6379]
         roles: [api, workflow-worker, ingestion-worker]
       - name: kafka
-        ports: [9092]
+        # The cluster's internal TLS listener port (infra/kafka/cluster/kafka.yaml —
+        # the `tls` listener on 9093; ADR-030 §7 — no plaintext listener exists).
+        ports: [9093]
         roles: [api, workflow-worker, ingestion-worker]
       - name: keycloak
         ports: [8080]

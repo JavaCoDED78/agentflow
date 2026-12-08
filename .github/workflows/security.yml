@@ -70,6 +70,12 @@
 # only, never command-line args or ConfigMaps; listener/identity mechanism
 # consistency; the trust anchor + SASL_SSL documentation contract) is gated
 # by the `kafka-auth-gate` job.
+# S15-44: the Kafka client wiring surface (the chart kafka block — schema-pinned
+# SASL_SSL/SCRAM-SHA-512 contract, name-only Secret references, per-role client
+# ids, the read-only ca.p12 projection; zero Kafka wiring in the default/local
+# renders + the publisher-OFF contract; the kubernetes-profile env contract with
+# no hardcoded broker address; the idempotent mirror provisioning script) is
+# gated by the `helm-kafka-gate` job.
 name: security
 
 on:
@@ -538,6 +544,38 @@ jobs:
         # The gate is the local S15-43 acceptance check; see
         # scripts/check-kafka-auth.sh.
         run: bash scripts/check-kafka-auth.sh
+
+  helm-kafka-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. Helm is pinned (HELM_VERSION) and the gate script
+    # is read-only over the checkout.
+    name: helm kafka gate (S15-44)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install helm
+        run: |
+          set -euo pipefail
+          curl -sSfL -o helm.tar.gz "https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz"
+          tar -xzf helm.tar.gz linux-amd64/helm
+          chmod +x linux-amd64/helm
+          sudo mv linux-amd64/helm /usr/local/bin/helm
+      - name: Kafka client wiring gate
+        # The Kafka client wiring surface (S15-44, ADR-030 §7): the chart
+        # kafka block validates and the schema refuses a plaintext protocol,
+        # a foreign mechanism, a missing bootstrap Service DNS and any
+        # credential-shaped key; the default and local renders carry zero
+        # Kafka wiring (the local overlay keeps the publisher OFF — no Kafka
+        # in the local kind cluster); the kafka-enabled render carries exactly
+        # the four non-secret keys, the per-role name-only envFrom secretRefs,
+        # the distinct agentflow-<role> client ids and the read-only ca.p12
+        # projection; every rendered/mirrored env key is bound in the
+        # kubernetes profile, which carries no hardcoded broker address; the
+        # idempotent mirror provisioning script matches the chart names,
+        # mirrors only the runtime roles and never decodes a value; and
+        # self-tests prove the gate fails on planted tampering. The gate is
+        # the local S15-44 acceptance check; see scripts/check-helm-kafka.sh.
+        run: bash scripts/check-helm-kafka.sh
 
   dependency-scan:
     name: dependency vuln scan (trivy fs)
