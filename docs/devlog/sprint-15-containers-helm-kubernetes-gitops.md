@@ -2744,3 +2744,22 @@ bullet, §10 the kindnet honest limit, §11 the landing map), `scripts/README.md
 - **No exactly-once / HA claims** — the single-node local profile; this task lands observability, not a durability guarantee.
 - **shellcheck is not available on the host** — the gate scripts follow the proven sibling structure and were verified by real execution + self-tests (consistent with the sibling gates; CI does not run shellcheck either).
 - **No ADR decision changed** — ADR-030 §11 got an implementation-note paragraph (the environment-driven scrape shape), not a decision change; §7/§2 postures are untouched.
+
+### Follow-up (2026-12-08): S15-38 gate anchor repair
+
+CI on the merge commit `dcc3142` (PR #329): 23 jobs green — including the new
+`kafka monitoring gate (S15-46)` and the extended `kafka network policy gate (S15-45)` — but
+**`kafka cluster gate (S15-38)` failed**: its self-test plant 5c (digest image swapped for a
+floating tag) crashed on `assert text.count(old) == 1` — the plant's uniqueness assumption
+broke because S15-46 deliberately added a SECOND identical digest line to kafka.yaml
+(`spec.kafkaExporter.image` pinned to the cluster image — one audited image on the node,
+ADR-030 §2). The gate's own checks (gates 1–4) passed on the merged tree; only the test
+harness needed repair. Fixed on `feat/s15-46-kafka-k8s-metrics-followup`: the plant now
+anchors on the broker image line + its following `listeners:` line (structurally unique —
+only `spec.kafka.image` is followed by `listeners`; the exporter block is followed by
+`topicRegex`), and the assertion message names the new anchor. The gate contract is
+unchanged — the exporter-image digest pin stays covered by `check-kafka-monitoring.sh`
+(its floating-tag plantings), deliberately not duplicated here. Re-verification:
+`check-kafka-cluster.sh` exit 0 (all seven plantings rejected) + all ten Kafka sibling
+gates exit 0 on the follow-up tree (strimzi-operator, node-pools, cluster, storage,
+durability, topics, users, auth, helm-kafka, monitoring, network-policy).

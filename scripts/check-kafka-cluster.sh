@@ -337,9 +337,13 @@ PLANT="$(plant_cluster_dir plant-floating-tag)"
 import sys
 p = sys.argv[1]
 text = open(p, encoding='utf-8').read()
-old = '    image: quay.io/strimzi/kafka@sha256:3d3bd43298d606299a2ede84ffe926606d8f1ef90f32982429e0a32a8e91d85a\n'
-assert text.count(old) == 1, 'plant: expected exactly one digest image line'
-text = text.replace(old, '    image: quay.io/strimzi/kafka:1.3.1-kafka-4.3.1\n', 1)
+# S15-46 added a second identical digest line (spec.kafkaExporter.image - the
+# exporter deliberately pins the cluster image). Anchor on the broker image +
+# its following listeners line: structurally unique (only spec.kafka.image is
+# followed by listeners; the exporter block is followed by topicRegex).
+old = '    image: quay.io/strimzi/kafka@sha256:3d3bd43298d606299a2ede84ffe926606d8f1ef90f32982429e0a32a8e91d85a\n    listeners:\n'
+assert text.count(old) == 1, 'plant: expected exactly one broker digest image + listeners anchor'
+text = text.replace(old, '    image: quay.io/strimzi/kafka:1.3.1-kafka-4.3.1\n    listeners:\n', 1)
 open(p, 'w', encoding='utf-8').write(text)
 PYEOF
 plant_and_expect_rejection "$PLANT" "digest image swapped for a floating tag"
