@@ -12,9 +12,11 @@
 #      (ADR-030 §2) — never a floating tag, never latest.
 #   2. Listener contract — exactly one listener with all four required keys
 #      (name/port/type/tls): name matches the CRD pattern, port >= 9092 and
-#      not 9404/9999, type internal, tls true; no plaintext listener; no
-#      authentication block yet (SCRAM-SHA-512 is S15-42/S15-43 per ADR-030
-#      §7); no listener NetworkPolicy peers (S15-45); the bootstrap Service is
+#      not 9404/9999, type internal, tls true; no plaintext listener;
+#      authentication pinned to scram-sha-512 with exactly the type key
+#      (S15-43, ADR-030 §7 — the KafkaUser identities in ../users/
+#      authenticate SCRAM-SHA-512); no listener NetworkPolicy peers
+#      (S15-45); the bootstrap Service is
 #      never disabled and the advertised endpoint templates are never
 #      overridden (the default cluster DNS names are the client contract —
 #      never Pod IPs, never host networking).
@@ -32,7 +34,9 @@
 #   5. Self-tests — planted tampering must be REJECTED: tls flipped to false,
 #      the listener type planted as loadbalancer, the digest image swapped for
 #      a floating tag, the userOperator removed, the local config baseline
-#      scaled to RF 3 — a gate that cannot fail is not a gate.
+#      scaled to RF 3, the listener authentication flipped to scram-sha-256,
+#      the authentication block removed — a gate that cannot fail is not a
+#      gate.
 #
 # Exit 0 — all checks pass.
 #         Exit 1 — any check fails.
@@ -188,8 +192,13 @@ if listener['type'] != 'internal':
     die('the listener type must be internal (no external exposure in the MVP, ADR-030 §6), got %r' % (listener['type'],))
 if listener['tls'] is not True:
     die('the listener tls must be true (no plaintext listener is published), got %r' % (listener['tls'],))
-if 'authentication' in listener:
-    die('the listener must not carry an authentication block yet — SCRAM-SHA-512 via KafkaUser CRs is S15-42/S15-43 (ADR-030 §7), got %r' % (listener['authentication'],))
+if 'authentication' not in listener:
+    die('the listener must carry an authentication block — SCRAM-SHA-512 via KafkaUser CRs is the S15-43 committed wiring (ADR-030 §7), the identities in ../users/ authenticate SCRAM-SHA-512')
+auth = listener['authentication']
+if not isinstance(auth, dict) or auth.get('type') != 'scram-sha-512':
+    die('the listener authentication.type must be scram-sha-512 (S15-43, ADR-030 §7 — the MVP client mechanism), got %r' % (auth,))
+if set(auth) != {'type'}:
+    die('the listener authentication block must carry exactly the pinned type key (S15-43) — no credential-bearing or mechanism-widening fields, got keys %r' % (sorted(auth),))
 if 'networkPolicyPeers' in listener:
     die('the listener must not carry networkPolicyPeers yet — listener NetworkPolicy is S15-45, got %r' % (listener['networkPolicyPeers'],))
 config = listener.get('configuration') or {}
@@ -254,14 +263,14 @@ for forbidden in ('BEGIN PRIVATE', 'hunter2', 'requirepass', ':latest'):
 if re.search(r'(password|credential)', code, re.IGNORECASE):
     die('kafka.yaml must not carry password/credential material in code lines')
 
-print('==> kafka.yaml + node-pools: v1 Kafka identity/pins (4.3.1 + metadataVersion + release-notes digest), single internal TLS listener (no plaintext, no external type, no auth yet, no endpoint overrides), entity operators pinned, local config baseline, pool association labels, no ZooKeeper/external exposure/credential material: OK (%d pools checked)' % pool_count)
+print('==> kafka.yaml + node-pools: v1 Kafka identity/pins (4.3.1 + metadataVersion + release-notes digest), single internal TLS listener with SCRAM-SHA-512 authentication (no plaintext, no external type, no endpoint overrides), entity operators pinned, local config baseline, pool association labels, no ZooKeeper/external exposure/credential material: OK (%d pools checked)' % pool_count)
 PYEOF
 }
 
 echo "kafka-cluster-gate (S15-38)"
 
 log "-- Gate 1/5: CR identity + pins — v1 Kafka, agentflow-kafka, 4.3.1 + 4.3-IV0 + release-notes digest"
-log "-- Gate 2/5: listener contract — exactly one internal TLS listener, no plaintext, no endpoint overrides"
+log "-- Gate 2/5: listener contract — exactly one internal TLS listener with SCRAM-SHA-512 authentication (S15-43), no plaintext, no endpoint overrides"
 log "-- Gate 3/5: entity operators pinned + local config baseline (RF/ISR 1/1/1/1/1)"
 log "-- Gate 4/5: pool association labels + forbidden material (no ZooKeeper, no external exposure, no credentials)"
 
@@ -361,11 +370,37 @@ open(p, 'w', encoding='utf-8').write(text)
 PYEOF
 plant_and_expect_rejection "$PLANT" "local config baseline scaled to RF 3"
 
+# 5f. Plant flipping the listener authentication to scram-sha-256.
+PLANT="$(plant_cluster_dir plant-auth-flip)"
+"$GATE_PYTHON" - "$PLANT/kafka.yaml" <<'PYEOF' || fail "plant script crashed — anchor mismatch?"
+import sys
+p = sys.argv[1]
+text = open(p, encoding='utf-8').read()
+old = '          type: scram-sha-512\n'
+assert text.count(old) == 1, 'plant: expected exactly one listener authentication type line'
+text = text.replace(old, '          type: scram-sha-256\n', 1)
+open(p, 'w', encoding='utf-8').write(text)
+PYEOF
+plant_and_expect_rejection "$PLANT" "listener authentication flipped to scram-sha-256"
+
+# 5g. Plant removal of the listener authentication block.
+PLANT="$(plant_cluster_dir plant-auth-removed)"
+"$GATE_PYTHON" - "$PLANT/kafka.yaml" <<'PYEOF' || fail "plant script crashed — anchor mismatch?"
+import sys
+p = sys.argv[1]
+text = open(p, encoding='utf-8').read()
+old = '        authentication:\n          type: scram-sha-512\n'
+assert text.count(old) == 1, 'plant: expected exactly one listener authentication block'
+text = text.replace(old, '', 1)
+open(p, 'w', encoding='utf-8').write(text)
+PYEOF
+plant_and_expect_rejection "$PLANT" "listener authentication block removed"
+
 echo
 echo "==> KAFKA CLUSTER GATE: PASS"
 log "kafka.yaml: v1 Kafka agentflow-kafka in agentflow-kafka, version 4.3.1 + metadataVersion 4.3-IV0 + digest-pinned release-notes broker image (ADR-030 §2)"
-log "ONE internal TLS listener on 9093 — no plaintext, no external type, no authentication yet (S15-42/S15-43), no advertised endpoint overrides (default DNS names are the client contract)"
+log "ONE internal TLS listener on 9093 with SCRAM-SHA-512 SASL authentication (S15-43, exactly the pinned type key) — no plaintext, no external type, no advertised endpoint overrides (default DNS names are the client contract)"
 log "entityOperator pins topicOperator + userOperator (the 1.3.1 example shape; presence IS the enablement)"
 log "local config baseline 1/1/1/1/1 (official kafka-single-node example); every node-pools pool carries the strimzi.io/cluster association label"
 log "no ZooKeeper, no v1beta, no external exposure, no credential material, no floating tag"
-log "self-tests reject planted tls flip, planted external type, planted floating tag, planted operator removal, planted RF scaling"
+log "self-tests reject planted tls flip, planted external type, planted floating tag, planted operator removal, planted RF scaling, planted auth flip, planted auth removal"
