@@ -709,7 +709,9 @@ hostNetwork / StatefulSet / PVC / Secret / Job / DaemonSet / PDB / NetworkPolicy
 in the render, no credential material); the GitOps manifest checks (chart pinned
 1.3.1, values pinned to an existing repo SHA, `prune: false` explicit,
 `allowEmpty: false`, the project scoped to `strimzi-system` + `agentflow-kafka`
-only — the app namespace is never a destination); and five self-tests proving the
+only — the app namespace is never a destination; the GitOps manifests live with
+the other Argo CD applications under `infra/argocd/` — moved out of
+`infra/kafka/operator/` in S15-52); and five self-tests proving the
 gate fails on a planted `LoadBalancer` Service (external exposure), planted
 credential material (a `Secret` + private key), a planted `cluster-admin`
 ClusterRoleBinding, a planted `prune: true` and a planted app-namespace project
@@ -1188,6 +1190,72 @@ the release depends on, the release smoke proves the app path; the static
 contract checks live in `scripts/check-kafka-*.sh`; and kindnet does not
 enforce NetworkPolicy, so the broker netpol smoke rule is validated by
 `check-kafka-network-policy.sh`, never asserted live here.
+
+## `check-kafka-gitops.sh` (S15-52)
+
+The Kafka GitOps gate — the acceptance check for S15-52 (the Kafka platform
+stack integrated into the Argo CD GitOps lifecycle). It is read-only over the
+repository except for its own temp directory (deleted on exit).
+
+```bash
+bash scripts/check-kafka-gitops.sh
+```
+
+It verifies the committed GitOps wiring of the Kafka stack end to end:
+
+1. the cluster Application (`infra/argocd/kafka-cluster-app.yaml`) — shape
+   (name `agentflow-kafka-cluster`, project `agentflow-kafka-cluster`,
+   namespace `argocd`), the source (canonical repo, path `infra/kafka` — the
+   GitOps composition root, `targetRevision` a full 40-hex SHA that must
+   resolve in the repo — never a branch, tag or HEAD), the destination
+   (`agentflow-kafka`) and the sync-safety contract (automated + selfHeal,
+   `prune` **explicitly** `false`, `allowEmpty` `false`, only
+   `CreateNamespace=true`);
+2. the cluster AppProject (`infra/argocd/kafka-cluster-project.yaml`) —
+   `sourceRepos` exactly the canonical repo; destinations exactly
+   `agentflow-kafka` + `monitoring` (never the app namespace
+   `agentflow-local`); `clusterResourceWhitelist` exactly `[Namespace]`;
+   `namespaceResourceWhitelist` exactly the kinds the composition renders (the
+   four Strimzi CR kinds + ConfigMap, NetworkPolicy, ServiceAccount, Role,
+   RoleBinding, Service, Deployment); no Secret, no PVC/PV/StatefulSet/CRD —
+   operator-generated surfaces are never Git-tracked; no `cluster-admin`, no
+   PEM material;
+3. the composition root (`infra/kafka/kustomization.yaml`) — the 17-file
+   local-profile resource set (every path resolves; the mutually exclusive
+   HA profiles, the Compose twin, the step-0 namespace and the durability
+   patch are all absent); no source manifest carries `metadata.annotations`
+   (the JSON6902 wave patches assume a clean `/metadata/annotations`); the
+   wave patches carry the exact stage mapping (10 cluster prerequisites /
+   20 pool+CR / 30 topics / 40 users / 50 monitoring — ordered) with
+   `SkipHealthCheck` on every CR wave;
+4. the REAL build — `kubectl kustomize infra/kafka` (when kubectl is on PATH;
+   reported as a NOTE and skipped, never silently, when it is absent) must
+   build and the rendered set must carry 34 resources, the exact kind counts
+   (17 KafkaTopic / 5 KafkaUser / 2 NetworkPolicy / 2 ConfigMap / one each
+   Namespace, ServiceAccount, Role, RoleBinding, Service, Deployment, Kafka,
+   KafkaNodePool), a wave annotation on every resource matching the stage
+   mapping, `SkipHealthCheck` on every CR, no forbidden kind, every
+   namespaced resource inside `agentflow-kafka` or `monitoring`;
+5. the cross-app invariants — the agentflow application lifecycle is
+   INDEPENDENT of the Kafka lifecycle (no `kafka.strimzi.io` kind in the
+   agentflow project's whitelists; an application rollback must never
+   create/delete Kafka resources); `prune` explicitly `false` on all three
+   Applications (`agentflow-local`, `kafka-operator-app`,
+   `kafka-cluster-app`); the operator Application's values source pinned to
+   an existing full SHA;
+6. credential hygiene — no PEM material, no `cluster-admin` token, no
+   credential-shaped keys in the new manifests or the composition;
+7. self-tests — planted tampering (a planted `prune: true`, a planted
+   app-namespace project destination, a planted `Secret` in the whitelist, a
+   planted HA pool / Compose twin in the composition, a planted wrong wave
+   value, a planted missing wave patch, a planted `kafka.strimzi.io` kind in
+   the agentflow project, a planted floating `targetRevision`) must be
+   REJECTED — a gate that cannot fail is not a gate.
+
+Interpreter note: the checker needs PyYAML (the CI runner's `python3` ships
+it; the gate honours `AGENTFLOW_GATE_PYTHON` for hosts whose `python3` lacks
+it — the sibling gates' convention). The same gate runs in the CI
+`kafka-gitops-gate` job (`.github/workflows/security.yml`).
 
 ## `smoke-storage-k8s.sh` (S15-25)
 

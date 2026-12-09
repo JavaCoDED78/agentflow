@@ -122,10 +122,18 @@ Strimzi Operator/CRD Ready
 
 - The Argo CD applications are separate per layer (operator → cluster → topics/users →
   monitoring → AgentFlow workloads); the Kafka infrastructure is **not** part of the app chart.
+  S15-52 landed the wiring: `infra/argocd/kafka-operator-app.yaml` (stage 1) and
+  `infra/argocd/kafka-cluster-app.yaml` (stages 2–4, a single source at the GitOps
+  composition root `infra/kafka/kustomization.yaml`), each with its own least-privilege
+  AppProject; the composition stamps the stage order with sync waves 10/20/30/40/50 and
+  `SkipHealthCheck` on every Strimzi CR wave.
 - Argo CD prune/delete protection covers the Kafka CRs, PVCs and Secrets: an ordinary app
-  rollback never deletes stateful resources (`S15-52`).
+  rollback never deletes stateful resources (`S15-52`) — `prune` is explicitly `false` on
+  every Application, and the agentflow project whitelists no `kafka.strimzi.io` kind, so the
+  application lifecycle cannot create or delete Kafka resources at all.
 - The repeat sync is idempotent; the operator and CRDs are Ready before any Kafka CR is applied
-  (`S15-36`).
+  (`S15-36`; the local drill verifies convergence + idempotency through the kubectl path —
+  `infra/argocd/README.md`).
 
 ---
 
@@ -435,8 +443,13 @@ as `docs/runbooks/kafka-upgrade.md` + `scripts/k8s/kafka-upgrade-drill.sh`.
   `scripts/k8s/kafka-failure-drill.sh` + `docs/testing/kafka-kubernetes-failure-tests.md`** · `S15-50` DR/replay policy +
   `docs/runbooks/kafka-recovery.md` · `S15-51` upgrade documentation and checks — **landed:
   `docs/runbooks/kafka-upgrade.md` + `scripts/k8s/kafka-upgrade-drill.sh`** · `S15-52`
-  Argo CD GitOps lifecycle · `S15-53` the operations guide + `kafka-operations`/`kafka-upgrade`
-  runbooks — **extending this document** with the clean-deployment runbook.
+  Argo CD GitOps lifecycle — **landed: the cluster Application/project
+  (`infra/argocd/kafka-cluster-app.yaml` + `kafka-cluster-project.yaml`), the GitOps
+  composition root (`infra/kafka/kustomization.yaml` — 17-file local-profile set, sync waves
+  10/20/30/40/50, `SkipHealthCheck` on CR waves), the operator manifests moved to
+  `infra/argocd/` and the `kafka-gitops-gate`** · `S15-53` the operations guide +
+  `kafka-operations`/`kafka-upgrade` runbooks — **extending this document** with the
+  clean-deployment runbook.
 - **Version bumps** (Strimzi, Kafka, Kubernetes) are coordinated PRs updating §3's pin table,
   the Compose pin and the compatibility re-check together.
 

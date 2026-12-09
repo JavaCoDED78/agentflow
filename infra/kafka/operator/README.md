@@ -162,15 +162,16 @@ at uninstall (S15-36):
 
 ## GitOps Application (stage 1)
 
-The operator stage is expressed as a GitOps Application in this directory
-(`argocd-application.yaml` + `argocd-project.yaml`), following the S15-14 conventions
+The operator stage is expressed as a GitOps Application under `infra/argocd/`
+(`kafka-operator-app.yaml` + `kafka-operator-project.yaml` — moved there in S15-52 so
+all Argo CD manifests live together), following the S15-14 conventions
 (pinned source, `prune: false`, least-privilege project):
 
 | Stage | Namespace(s) | Source | Gate |
 |---|---|---|---|
-| 1 — Operator (this task) | `strimzi-system` (+ watch-scope RBAC in `agentflow-kafka`) | `argocd-application.yaml` (chart `strimzi-kafka-operator` 1.3.1 from `strimzi.io/charts`, values `values.yaml` from the pinned git SHA) | CRDs + operator Deployment Ready |
-| 2 — Kafka cluster (S15-37/S15-38) | `agentflow-kafka` | `infra/kafka/cluster/` manifests | Stage 1 complete |
-| 3 — Topics/users/monitoring (S15-41/S15-42/S15-46) | `agentflow-kafka` | `infra/kafka/topics/`, `infra/kafka/users/`, `infra/observability/` | Stage 2 complete |
+| 1 — Operator (S15-36) | `strimzi-system` (+ watch-scope RBAC in `agentflow-kafka`) | `infra/argocd/kafka-operator-app.yaml` (chart `strimzi-kafka-operator` 1.3.1 from `strimzi.io/charts`, values `values.yaml` from the pinned git SHA) | CRDs + operator Deployment Ready |
+| 2 — Kafka cluster (S15-37/S15-38) | `agentflow-kafka` | `infra/kafka/cluster/` manifests via the composition root `infra/kafka/kustomization.yaml` (S15-52) | Stage 1 complete |
+| 3 — Topics/users/monitoring (S15-41/S15-42/S15-46) | `agentflow-kafka` + `monitoring` | `infra/kafka/topics/`, `infra/kafka/users/`, `infra/kafka/monitoring/` via the same composition (S15-52) | Stage 2 complete |
 
 Design notes (honest scope):
 
@@ -181,15 +182,17 @@ Design notes (honest scope):
 - The chart renders watch-scope `RoleBinding`s into `agentflow-kafka`, so the
   stage-1 sync requires that namespace to exist (its declarative manifest is
   `infra/kafka/cluster/namespace.yaml`, S15-37; the explicit install above creates it first).
-- The git source pins a full commit SHA; **bootstrap condition:** the pinned SHA is
-  `main` at authoring time — the release PR that merges S15-36 bumps it to the merge
-  commit so the Application references the values file it ships (same deliberate-release
-  convention as `infra/argocd/agentflow-local.yaml`).
+- The git source pins a full commit SHA; **bootstrap condition:** the pin is `main` at
+  authoring time (re-pinned by S15-52) — the release PR that merges a change bumps it to
+  the merge commit so the Application references the values file it ships (same
+  deliberate-release convention as `infra/argocd/agentflow-local.yaml`).
 - Argo CD is not live in the local kind cluster today (the `infra/argocd/` manifests are
   statically gated, no Argo CD instance, per `infra/argocd/README.md`). The live sync
   ordering, health checks and prune protection for the Kafka stages are wired by S15-52
-  (`infra/argocd/kafka-operator-app.yaml`, `kafka-cluster-app.yaml`); until then the
-  operator install is always applied explicitly via the pinned `helm upgrade --install`
+  (`infra/argocd/kafka-operator-app.yaml`, `kafka-cluster-app.yaml`, the composition root
+  `infra/kafka/kustomization.yaml`); the local drill path (kubectl, no Argo CD) is
+  documented in `infra/argocd/README.md`. Until an Argo CD instance exists, the operator
+  install is always applied explicitly via the pinned `helm upgrade --install`
   command above.
 
 ## Upgrade path

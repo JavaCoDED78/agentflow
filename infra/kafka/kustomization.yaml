@@ -1,0 +1,202 @@
+# AgentFlow — the GitOps composition root of the committed Kafka platform stack,
+# LOCAL (kind demo) node-pool profile (S15-52). Source of the kafka-cluster-app.yaml
+# Application (Argo CD path: infra/kafka).
+#
+# WHY THIS FILE LIVES HERE (and why not in a dedicated overlay directory): the
+# cluster stage cannot point an Argo CD source at infra/kafka/cluster/ — that
+# directory holds ALL THREE mutually exclusive node-pool profiles (local / ha-test /
+# prod-like — node-pools/README.md: "never apply both") plus ha-durability-overlay.yaml
+# (a JSON merge PATCH, not a resource), and the monitoring directory holds the
+# Compose twin (jmx-exporter-kafka.yaml — not a Kubernetes manifest) next to the JMX
+# ConfigMap owned by the cluster stage. This composition selects EXACTLY the
+# local-profile resource set — one explicit environment choice (the same convention
+# as the chart's values-local.yaml overlay: the environment is an explicit,
+# version-controlled selection, never by applying a directory wholesale) — and
+# carries the sync-wave annotations that order the stages.
+#
+# It sits at the infra/kafka/ root because kustomize v5 (what Argo CD renders with,
+# and what `kubectl kustomize` bundles) requires every resource to be in or below
+# the kustomization's own directory — a sub-directory overlay could not reference
+# the sibling stage directories. infra/kafka/ is the single ancestor of all stage
+# directories, so the composition root lands here. Side effects are nil: the stage
+# directories keep their file-level applies (no drill or gate applies infra/kafka/
+# as a directory), and `kubectl kustomize infra/kafka` / `kubectl apply -k
+# infra/kafka` now build/apply the whole local-profile stack from Git — the exact
+# resource set Argo CD syncs.
+#
+# STAGE ORDER (sync waves; the plan's lifecycle Operator/CRD -> pool/CR ->
+# topics/users -> monitoring):
+#   wave 10  cluster prerequisites — the JMX exporter ConfigMap (a HARD
+#            prerequisite of the Kafka CR reconciliation: without it the operator
+#            fails the CR and no broker pod is ever created — S15-37 drill) and the
+#            two NetworkPolicies (inert until the pods exist). Built-in kinds:
+#            healthy the moment they apply, so wave 10 gates wave 20 deterministically.
+#   wave 20  the KafkaNodePool (local profile) + the Kafka CR.
+#   wave 30  the KafkaTopic catalogue (17 CRs).
+#   wave 40  the KafkaUser set (5 CRs).
+#   wave 50  the in-cluster monitoring surface (monitoring Namespace + scrape
+#            ConfigMap + scraper RBAC/Service/Deployment).
+#
+# The CR waves (20/30/40) ALSO carry `argocd.argoproj.io/sync-options:
+# SkipHealthCheck=true`: Argo CD ships no health check for the Strimzi CR kinds and
+# an unassessed kind at a wave gate is version-dependent (healthy instantly, or
+# blocking forever) — the sync option makes wave PROGRESSION deterministic on any
+# Argo CD version. The real health gates are the documented inter-stage wait gate
+# (operator Ready + CRDs Established before this Application syncs — Argo CD waves
+# do not order separate Applications) and Strimzi's retry-driven reconciliation.
+# Resource health is still assessed and displayed; see kafka-cluster-app.yaml.
+#
+# OWNERSHIP (one owner per manifest — the gate asserts no double-tracking):
+#   * jmx-exporter-configmap.yaml is owned by the CLUSTER stage (wave 10) — the
+#     operator reads it from agentflow-kafka before the broker rollout; the
+#     monitoring stage does NOT track it.
+#   * jmx-exporter-kafka.yaml (the Compose twin) is NOT a Kubernetes manifest and
+#     is deliberately absent here.
+#   * The agentflow-kafka Namespace (cluster/namespace.yaml) is step 0 of the
+#     documented bootstrap (it must exist before the OPERATOR stage, which renders
+#     watch-scope RBAC into it) — not part of this composition.
+#   * node-pools/ha-test.yaml + prod-like.yaml are absent: the local profile is the
+#     explicit choice; the HA profiles are applied by the drills (S15-49/50/51) and
+#     can never ride this composition (one kustomization per directory — a second
+#     profile would be a separate, deliberate GitOps change, never a drive-by).
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  # --- wave 10: cluster prerequisites -------------------------------------
+  - monitoring/jmx-exporter-configmap.yaml
+  - security/network-policy.yaml
+  - security/exporter-network-policy.yaml
+  # --- wave 20: node pool + Kafka CR (local profile) -----------------------
+  - cluster/node-pools/local.yaml
+  - cluster/kafka.yaml
+  # --- wave 30: topic catalogue ---------------------------------------------
+  - topics/dlq-topics.yaml
+  - topics/document-topics.yaml
+  - topics/smoke-topics.yaml
+  - topics/workflow-topics.yaml
+  # --- wave 40: client users ------------------------------------------------
+  - users/agentflow-api.yaml
+  - users/agentflow-ingestion-worker.yaml
+  - users/agentflow-operations.yaml
+  - users/agentflow-smoke.yaml
+  - users/agentflow-workflow-worker.yaml
+  # --- wave 50: in-cluster monitoring ---------------------------------------
+  - monitoring/namespace.yaml
+  - monitoring/scrape-config.yaml
+  - monitoring/metrics-scraper.yaml
+
+patches:
+  # wave 10 — the JMX ConfigMap (named target: the monitoring scrape ConfigMap in
+  # wave 50 is a second ConfigMap and must NOT be swept by a kind-only patch).
+  - target:
+      kind: ConfigMap
+      name: agentflow-kafka-jmx-exporter
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "10"
+  # wave 10 — both NetworkPolicies (kind-only: the only NetworkPolicies here).
+  - target:
+      kind: NetworkPolicy
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "10"
+  # wave 20 — the node pool + the Kafka CR (+ deterministic wave progression).
+  - target:
+      kind: KafkaNodePool
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "20"
+          argocd.argoproj.io/sync-options: SkipHealthCheck=true
+  - target:
+      kind: Kafka
+      group: kafka.strimzi.io
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "20"
+          argocd.argoproj.io/sync-options: SkipHealthCheck=true
+  # wave 30 — the topic catalogue.
+  - target:
+      kind: KafkaTopic
+      group: kafka.strimzi.io
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "30"
+          argocd.argoproj.io/sync-options: SkipHealthCheck=true
+  # wave 40 — the client users.
+  - target:
+      kind: KafkaUser
+      group: kafka.strimzi.io
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "40"
+          argocd.argoproj.io/sync-options: SkipHealthCheck=true
+  # wave 50 — the monitoring surface. The scrape ConfigMap is a NAMED target (the
+  # JMX ConfigMap in wave 10 is the other ConfigMap). The Namespace, ServiceAccount,
+  # Role, RoleBinding, Service and Deployment kind-only targets match only the
+  # scraper's resources (the operator stage is a separate Application).
+  - target:
+      kind: Namespace
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "50"
+  - target:
+      kind: ConfigMap
+      name: agentflow-kafka-prometheus-config
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "50"
+  - target:
+      kind: ServiceAccount
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "50"
+  - target:
+      kind: Role
+      group: rbac.authorization.k8s.io
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "50"
+  - target:
+      kind: RoleBinding
+      group: rbac.authorization.k8s.io
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "50"
+  - target:
+      kind: Service
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "50"
+  - target:
+      kind: Deployment
+      group: apps
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value:
+          argocd.argoproj.io/sync-wave: "50"

@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-52 — Kafka resources in the Argo CD GitOps lifecycle: cluster Application + project, the composition root, sync waves and the gate** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-52--kafka-resources-in-the-argo-cd-gitops-lifecycle-cluster-application--project-the-composition-root-sync-waves-and-the-gate-p0)
 - **S15-51 — Kafka upgrade documentation and rehearsal: rolling upgrade 4.3.1 to 4.3.2, supported same-series rollback, compatibility matrix** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-51--kafka-upgrade-documentation-and-rehearsal-rolling-upgrade-431-to-432-supported-same-series-rollback-compatibility-matrix-p1)
 - **S15-50 — Kafka disaster recovery and replay policy: the recovery runbook + the two-scenario drill** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-50--kafka-disaster-recovery-and-replay-policy-the-recovery-runbook-the-two-scenario-drill-script-and-the-accepted-policy-p1)
 - **S15-49 — Kafka failure drill: broker restart, node loss, KRaft failover, lag drain and the local-no-HA contrast** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-49--kafka-failure-drill-broker-restart-node-loss-kraft-failover-lag-drain-and-the-local-no-ha-contrast-p0)

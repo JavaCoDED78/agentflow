@@ -28,8 +28,8 @@
 #      Ingress / StatefulSet / PVC / Secret / Job / DaemonSet / PDB /
 #      NetworkPolicy, no LoadBalancer/NodePort, no hostNetwork, no credential
 #      material in the render.
-#   4. GitOps manifests — infra/kafka/operator/argocd-application.yaml +
-#      argocd-project.yaml: the chart source is pinned to 1.3.1 from the
+#   4. GitOps manifests — infra/argocd/kafka-operator-app.yaml +
+#      kafka-operator-project.yaml: the chart source is pinned to 1.3.1 from the
 #      official repo, the values source is a full 40-hex SHA that exists in the
 #      repository, the release name is "strimzi", the sync-safety contract holds
 #      (automated + selfHeal, prune EXPLICITLY false, allowEmpty false, only
@@ -76,6 +76,9 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 ROOT_NATIVE="$(cygpath -w "$ROOT" 2>/dev/null || echo "$ROOT")"
 VALUES="$ROOT_NATIVE/infra/kafka/operator/values.yaml"
 OPERATOR_DIR="$ROOT_NATIVE/infra/kafka/operator"
+# The GitOps manifests live with the other Argo CD applications (S15-52 moved them
+# out of infra/kafka/operator/ into infra/argocd/).
+ARGOCD_DIR="$ROOT_NATIVE/infra/argocd"
 
 log() { printf '  %s\n' "$*"; }
 fail() { printf '  FAIL: %s\n' "$*" >&2; exit 1; }
@@ -326,8 +329,8 @@ def read_one(path):
         die('%s: expected exactly one YAML document, got %d' % (path, len(docs)))
     return docs[0]
 
-app = read_one(manifest_dir + '/argocd-application.yaml')
-proj = read_one(manifest_dir + '/argocd-project.yaml')
+app = read_one(manifest_dir + '/kafka-operator-app.yaml')
+proj = read_one(manifest_dir + '/kafka-operator-project.yaml')
 
 REPO_URL = 'https://github.com/JavaCoDED78/agentflow.git'
 CHART_REPO = 'https://strimzi.io/charts/'
@@ -340,7 +343,7 @@ APP_NS = 'agentflow-local'
 
 # --- Application shape ---
 if app.get('apiVersion') != 'argoproj.io/v1alpha1' or app.get('kind') != 'Application':
-    die('argocd-application.yaml must be an argoproj.io/v1alpha1 Application')
+    die('kafka-operator-app.yaml must be an argoproj.io/v1alpha1 Application')
 if app.get('metadata', {}).get('name') != 'agentflow-kafka-operator':
     die('Application metadata.name must be agentflow-kafka-operator')
 if app.get('metadata', {}).get('namespace') != 'argocd':
@@ -407,7 +410,7 @@ if so != ['CreateNamespace=true']:
 
 # --- Project scoping ---
 if proj.get('apiVersion') != 'argoproj.io/v1alpha1' or proj.get('kind') != 'AppProject':
-    die('argocd-project.yaml must be an argoproj.io/v1alpha1 AppProject')
+    die('kafka-operator-project.yaml must be an argoproj.io/v1alpha1 AppProject')
 if proj.get('metadata', {}).get('name') != 'agentflow-kafka-operator':
     die('AppProject metadata.name must be agentflow-kafka-operator')
 if proj.get('metadata', {}).get('namespace') != 'argocd':
@@ -444,7 +447,7 @@ if missing_ns or missing_cw:
     die('render carries kind(s) not whitelisted by the project: ns=%r cluster=%r' % (sorted(missing_ns), sorted(missing_cw)))
 
 # --- Credential hygiene in the manifests ---
-for name in ('argocd-application.yaml', 'argocd-project.yaml'):
+for name in ('kafka-operator-app.yaml', 'kafka-operator-project.yaml'):
     text = open(manifest_dir + '/' + name, encoding='utf-8').read()
     if re.search(r'BEGIN [A-Z ]*PRIVATE KEY', text):
         die('%s carries PEM material' % name)
@@ -498,7 +501,7 @@ helm template "$PINNED_RELEASE_NAME" "$CHART_DIR" \
 run_render_checks "$RENDER" || fail "Gate 3: render shape check failed"
 
 log "-- Gate 4/5: GitOps manifests — pins, sync safety, project scoping, render coverage"
-run_gitops_checks "$OPERATOR_DIR" "$RENDER" "$ROOT_NATIVE" \
+run_gitops_checks "$ARGOCD_DIR" "$RENDER" "$ROOT_NATIVE" \
   || fail "Gate 4: GitOps manifest check failed"
 
 log "-- Gate 5/5: self-tests — planted tampering must FAIL"
@@ -556,9 +559,9 @@ plant_and_expect_rejection "$PLANT_RENDER" "cluster-admin ClusterRoleBinding" ru
 # 5d. Plant prune: true in the GitOps Application.
 PLANT_DIR="$(native "$TMP_DIR")/plant-prune"
 mkdir -p "$PLANT_DIR"
-cp "$OPERATOR_DIR/argocd-application.yaml" "$PLANT_DIR/argocd-application.yaml"
-cp "$OPERATOR_DIR/argocd-project.yaml" "$PLANT_DIR/argocd-project.yaml"
-python3 - "$PLANT_DIR/argocd-application.yaml" <<'PYEOF'
+cp "$ARGOCD_DIR/kafka-operator-app.yaml" "$PLANT_DIR/kafka-operator-app.yaml"
+cp "$ARGOCD_DIR/kafka-operator-project.yaml" "$PLANT_DIR/kafka-operator-project.yaml"
+python3 - "$PLANT_DIR/kafka-operator-app.yaml" <<'PYEOF'
 import sys
 p = sys.argv[1]
 text = open(p, encoding='utf-8').read()
@@ -574,9 +577,9 @@ plant_and_expect_rejection "$PLANT_DIR" "prune: true in the Application" run_git
 # 5e. Plant the app namespace as a project destination.
 PLANT_DIR="$(native "$TMP_DIR")/plant-app-ns"
 mkdir -p "$PLANT_DIR"
-cp "$OPERATOR_DIR/argocd-application.yaml" "$PLANT_DIR/argocd-application.yaml"
-cp "$OPERATOR_DIR/argocd-project.yaml" "$PLANT_DIR/argocd-project.yaml"
-python3 - "$PLANT_DIR/argocd-project.yaml" <<'PYEOF'
+cp "$ARGOCD_DIR/kafka-operator-app.yaml" "$PLANT_DIR/kafka-operator-app.yaml"
+cp "$ARGOCD_DIR/kafka-operator-project.yaml" "$PLANT_DIR/kafka-operator-project.yaml"
+python3 - "$PLANT_DIR/kafka-operator-project.yaml" <<'PYEOF'
 import sys
 p = sys.argv[1]
 text = open(p, encoding='utf-8').read()

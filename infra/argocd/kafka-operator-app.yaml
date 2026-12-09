@@ -1,0 +1,87 @@
+# Argo CD Application — the Strimzi Kafka Operator stage (S15-36, landed with S15-52).
+#
+# GitOps representation of the operator install: the chart comes from the official
+# Strimzi chart repository at a pinned version, the values come from this repository
+# at a pinned commit SHA (multi-source pattern — chart from the helm repo, values
+# from git via `ref: values`). Mirrors the S15-14 conventions (pinned source,
+# prune: false, least-privilege project) in kafka-operator-project.yaml.
+#
+# S15-52 LANDED THIS FILE (was infra/kafka/operator/argocd-application.yaml, the
+# S15-36 stage-1 design artifact): every Argo CD manifest now lives in infra/argocd/
+# and the whole Kafka GitOps lifecycle is wired here —
+#   stage 1  this Application (operator + CRDs)            -> kafka-operator-app.yaml
+#   stage 0  the agentflow-kafka namespace (prerequisite)  -> infra/kafka/cluster/namespace.yaml
+#   stage 2-4 cluster CRs, topics, users, monitoring       -> kafka-cluster-app.yaml
+#   stage 5  the AgentFlow application                     -> agentflow-local.yaml
+# The apply order, the inter-stage health gates (the operator must be Ready before
+# any Kafka CR is applied) and the teardown order are documented in
+# infra/argocd/README.md and gated by scripts/check-kafka-gitops.sh.
+#
+# PIN FIX (S15-52): the values source pinned b16ee33 — a commit that predates
+# values.yaml itself (the S15-36 bootstrap comment required the merge PR to bump
+# the pin; that bump never happened, and it never bit because Argo CD was not live
+# and the operator was installed via the explicit pinned `helm upgrade --install`
+# command). The pin is now 48a01c0 — the SHA at authoring time at which
+# infra/kafka/operator/values.yaml exists. Release convention (S15-14): the cluster
+# never floats on main; a future values.yaml change ships in a deliberate PR that
+# bumps this SHA.
+#
+# PREREQUISITE (the stage-1 sync requires it): the chart renders watch-scope
+# RoleBindings into the watched namespace `agentflow-kafka` (ADR-030 watch scope),
+# so that namespace must exist BEFORE this stage syncs. Its declarative manifest
+# (infra/kafka/cluster/namespace.yaml) is applied as documented step 0 of the
+# bootstrap (infra/argocd/README.md) — the operator stage and the cluster stage are
+# separate Applications, and Argo CD sync waves do not order separate Applications;
+# the wait gate between them is the documented apply order (the live drill runs it
+# with an explicit `kubectl wait`). `CreateNamespace=true` below creates the
+# DESTINATION namespace (strimzi-system) only.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: agentflow-kafka-operator
+  namespace: argocd
+spec:
+  project: agentflow-kafka-operator
+  sources:
+    # Source 1 — the operator chart from the official Strimzi repository.
+    # The pin is the chart version (targetRevision "1.3.1"); never `latest`, never a
+    # floating revision. releaseName "strimzi" keeps the rendered resource names
+    # identical to the render gates (the chart renders fixed names such as
+    # strimzi-cluster-operator). valueFiles reference the git source below.
+    - chart: strimzi-kafka-operator
+      repoURL: https://strimzi.io/charts/
+      targetRevision: "1.3.1"
+      helm:
+        releaseName: strimzi
+        valueFiles:
+          - $values/values.yaml
+    # Source 2 — this repository, pinned to a full commit SHA (never a branch, a tag
+    # or HEAD), referenced as `$values` by the helm source above. path is the
+    # directory holding values.yaml. The pin is bumped deliberately (release PR),
+    # never floated — see the PIN FIX note in the header.
+    - repoURL: https://github.com/JavaCoDED78/agentflow.git
+      targetRevision: "48a01c0a91bf1c09c61660a02fc4f8d50c6a78db"
+      path: infra/kafka/operator
+      ref: values
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: strimzi-system
+  syncPolicy:
+    automated:
+      enabled: true
+      # Revert manual cluster drift back to the Git-defined state.
+      selfHeal: true
+      # EXPLICIT DECISION (S15-14 convention, carried over): never delete resources
+      # automatically. The operator stage renders CRDs and RBAC — an auto-sync must
+      # never prune them; enabling prune is a deliberate, recorded decision (PR +
+      # devlog), never a silent toggle. The Kafka cluster stage (kafka-cluster-app.yaml,
+      # S15-52) carries the same contract for Kafka CRs; PVCs and Secrets are
+      # operator-generated and never Git-tracked, so they are un-prunable by
+      # construction.
+      prune: false
+      # Never allow an auto-sync to delete every resource.
+      allowEmpty: false
+    syncOptions:
+      # Create the strimzi-system namespace on the first sync (a fresh cluster has
+      # none). The Namespace resource is in the project's clusterResourceWhitelist.
+      - CreateNamespace=true
