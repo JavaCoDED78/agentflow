@@ -700,6 +700,46 @@ jobs:
         # scripts/check-kafka-smoke.sh.
         run: bash scripts/check-kafka-smoke.sh
 
+  kafka-gitops-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: the gate is read-only over the checkout (bash + python3;
+    # the runner's python3 ships PyYAML — the sibling gates' yaml checkers run
+    # under it, and the gate falls back through candidate interpreters with an
+    # AGENTFLOW_GATE_PYTHON override for hosts whose python3 lacks PyYAML).
+    # The checkout carries full history so the pinned targetRevision resolves
+    # (git cat-file), matching the argocd-gitops-gate job. The gate also runs
+    # the REAL `kubectl kustomize` build over infra/kafka when kubectl is on
+    # PATH (the ubuntu-latest runner ships it; the gate reports a NOTE and
+    # skips that check — never silently — when it is absent).
+    name: kafka gitops gate (S15-52)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Kafka GitOps gate
+        # The Kafka platform stack integrated into the Argo CD GitOps lifecycle
+        # (S15-52, ADR-030 §12): the cluster Application (source path
+        # infra/kafka — the GitOps composition root — pinned to a full 40-hex
+        # SHA that exists; destination agentflow-kafka; automated + selfHeal,
+        # prune/allowEmpty explicitly false, only CreateNamespace=true) and its
+        # dedicated AppProject (destinations agentflow-kafka + monitoring only,
+        # never the app namespace; whitelists exactly the composition's kinds —
+        # no Secret/PVC/StatefulSet/CRD, no cluster-admin); the composition
+        # (17-file local-profile resource set — the HA profiles, the Compose
+        # twin and the step-0 namespace excluded; ordered sync waves 10/20/30/40/50
+        # with SkipHealthCheck on every Strimzi CR wave); the real kustomize
+        # build (34 resources, exact kind counts, every resource wave-mapped);
+        # the cross-app invariants (the agentflow lifecycle independent of the
+        # Kafka lifecycle — no kafka.strimzi.io kind in the agentflow project;
+        # prune explicitly false on all three Applications; the operator values
+        # pinned to an existing SHA); credential hygiene; and self-tests prove
+        # the gate fails on planted tampering (prune, app-namespace destination,
+        # Secret whitelist, HA pool, Compose twin, wrong/missing wave, strimzi
+        # kind in the agentflow project, floating revision). The gate is the
+        # local S15-52 acceptance check; see scripts/check-kafka-gitops.sh.
+        run: bash scripts/check-kafka-gitops.sh
+
   dependency-scan:
     name: dependency vuln scan (trivy fs)
     runs-on: ubuntu-latest

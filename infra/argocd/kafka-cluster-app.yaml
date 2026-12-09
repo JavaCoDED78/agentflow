@@ -1,0 +1,111 @@
+# Argo CD Application — the Kafka cluster platform stages (S15-52).
+#
+# One Application syncs the committed Kafka platform stack — the node pool + Kafka
+# CR, the topic catalogue, the client users and the in-cluster monitoring surface —
+# from a single kustomize composition that selects the Git-owned stage manifests of
+# infra/kafka/** for the LOCAL (kind demo) node-pool profile:
+#   infra/kafka/kustomization.yaml (Argo CD source path: infra/kafka)
+#
+# STAGE ORDER (the plan's lifecycle: Operator/CRD -> KafkaNodePool/Kafka CR ->
+# KafkaUser/KafkaTopic -> monitoring -> AgentFlow app):
+#   * stage 1 (operator + CRDs) is a SEPARATE Application (kafka-operator-app.yaml).
+#     Argo CD sync waves do NOT order separate Applications — the wait gate between
+#     the stages is the documented apply order (infra/argocd/README.md): the
+#     operator Deployment must be Ready and the 10 Strimzi CRDs Established BEFORE
+#     this Application syncs, otherwise a Kafka CR is rejected by the API server
+#     ("no matches for kind"). The live drill runs that gate with an explicit
+#     `kubectl wait`.
+#   * inside this Application the composition's sync-wave annotations order the
+#     stages: wave 10 cluster prerequisites (JMX ConfigMap + NetworkPolicies),
+#     wave 20 pool + Kafka CR, wave 30 topics, wave 40 users, wave 50 monitoring.
+#
+# HEALTH-GATE HONESTY (waves vs. health): Argo CD ships no built-in health check for
+# the Strimzi CR kinds, and a wave advances only when its resources report Healthy.
+# An unassessed CR kind is version-dependent at the wave gate (treated as healthy
+# immediately, or blocking) — so the CR waves ALSO carry
+# `argocd.argoproj.io/sync-options: SkipHealthCheck=true` (applied by the composition's
+# patches): wave progression is then deterministic (apply, then advance) on any
+# Argo CD version, and the REAL health gates are (a) the documented inter-stage
+# wait gate above and (b) Strimzi's retry-driven reconciliation (a KafkaTopic
+# applied before the cluster is Ready is accepted by the API server and reconciled
+# once the Kafka CR is Ready). Resource health is still assessed and displayed —
+# SkipHealthCheck only decouples wave PROGRESSION from it; an Application whose CR
+# goes Degraded still shows Degraded.
+#
+# PRUNE PROTECTION (the task's "Kafka CRs, PVCs and Secrets"):
+#   * `prune: false` + `allowEmpty: false` — an auto-sync never deletes anything
+#     (S15-14 convention, carried over from kafka-operator-app.yaml).
+#   * PVCs and Secrets are OPERATOR-GENERATED (StrimziPodSet PVCs, User Operator
+#     credentials) and never Git-tracked — Argo CD only prunes resources it tracks,
+#     so they are un-prunable by construction; the project whitelist additionally
+#     denies Secret/PVC/StatefulSet kinds for any Git-rendered manifest.
+#   * Stateful deletion is an explicit, controlled action, never a sync side
+#     effect: the two-phase teardown (finalize the CRs while the namespace is
+#     Active, then delete the namespace — docs/runbooks/kafka-recovery.md,
+#     drill-verified by S15-50) or `kubectl delete -k infra/kafka`. Deleting
+#     this Application (`kubectl delete application`) does NOT prune the stack.
+#
+# LIFECYCLE INDEPENDENCE (the acceptance criterion): the AgentFlow application is a
+# separate Application (agentflow-local.yaml) in a separate project
+# (agentflow-project.yaml) whose whitelist carries no kafka.strimzi.io kind — an
+# application release/rollback can neither create nor delete Kafka infrastructure.
+# The Kafka broker resources are NOT part of the application Helm chart.
+#
+# PIN + BOOTSTRAP: the source is pinned to a full commit SHA (S15-14 convention —
+# never a branch, tag or HEAD). 48a01c0 is the authoring-time SHA; the composition
+# (infra/kafka/kustomization.yaml) ships WITH this change, so the merge/release PR
+# must bump targetRevision to a commit at which the composition exists (the same
+# deliberate-release convention as kafka-operator-app.yaml). Until that bump the
+# cluster stage is applied through the documented kubectl procedure
+# (infra/argocd/README.md) — Argo CD is not live in the local kind cluster and the
+# manifests are statically gated (scripts/check-kafka-gitops.sh).
+#
+# Applied to the Argo CD namespace (argocd) AFTER its project:
+#   kubectl apply -n argocd -f infra/argocd/kafka-cluster-project.yaml
+#   kubectl apply -n argocd -f infra/argocd/kafka-cluster-app.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: agentflow-kafka-cluster
+  namespace: argocd
+spec:
+  project: agentflow-kafka-cluster
+  source:
+    repoURL: https://github.com/JavaCoDED78/agentflow.git
+    # Pinned full SHA — see the PIN + BOOTSTRAP note in the header.
+    targetRevision: "48a01c0a91bf1c09c61660a02fc4f8d50c6a78db"
+    # The GitOps composition root (infra/kafka/kustomization.yaml): selects the
+    # committed stage manifests of infra/kafka/** (cluster + topics + users +
+    # monitoring) into exactly one resource set, with the sync-wave annotations
+    # that order the stages. It lives at the infra/kafka/ root because kustomize
+    # v5 requires every resource to be in or below the kustomization's directory —
+    # a sub-directory overlay could not reference the sibling stage directories
+    # (see the composition's header). The node-pool profile is an explicit choice
+    # THERE (local.yaml), never by applying the whole node-pools/ directory — the
+    # profiles are mutually exclusive (infra/kafka/cluster/node-pools/README.md).
+    path: infra/kafka
+  destination:
+    server: https://kubernetes.default.svc
+    # The primary namespace of the stack. Every manifest carries its own explicit
+    # namespace (agentflow-kafka or monitoring — both are project destinations);
+    # the destination namespace is the fallback + the CreateNamespace target.
+    namespace: agentflow-kafka
+  syncPolicy:
+    automated:
+      enabled: true
+      # Revert manual cluster drift back to the Git-defined state.
+      selfHeal: true
+      # EXPLICIT DECISION (S15-14 convention): never delete resources automatically.
+      # Kafka CRs are Git-managed and protected here; PVCs/Secrets are
+      # operator-generated and never Git-tracked (un-prunable by construction).
+      # Enabling prune is a deliberate, recorded decision (PR + devlog), never a
+      # silent toggle.
+      prune: false
+      # Never allow an auto-sync to delete every resource.
+      allowEmpty: false
+    syncOptions:
+      # Create the destination namespace (agentflow-kafka) on the first sync if it
+      # is somehow missing (the documented bootstrap applies its manifest as step 0
+      # first — this is belt-and-braces). The Namespace resource is in the
+      # project's clusterResourceWhitelist.
+      - CreateNamespace=true

@@ -1,4 +1,11 @@
-# Argo CD AppProject — the Strimzi Kafka Operator stage (S15-36).
+# Argo CD AppProject — the Strimzi Kafka Operator stage (S15-36, landed with S15-52).
+#
+# Lived with the operator manifests in infra/kafka/operator/ as the S15-36 stage-1
+# design artifact; S15-52 moved every Argo CD manifest into this directory (the
+# single home of the GitOps wiring — infra/AGENTS.md: "argocd/ — GitOps manifests")
+# so the whole lifecycle is reviewed in one place. The checks below are unchanged
+# and still asserted by scripts/check-strimzi-operator.sh (gate 4), which now
+# reads this directory.
 #
 # A SEPARATE least-privilege project for the operator — the `agentflow` project
 # (infra/argocd/agentflow-project.yaml) deliberately cannot host it: that project
@@ -10,8 +17,8 @@
 #     the chart renders watch-scope RBAC (RoleBindings for the watched namespace)
 #     into the watch namespace (ADR-030 watch scope), so stage 1 legitimately
 #     touches agentflow-kafka with RBAC ONLY — never workloads. The Kafka cluster
-#     resources (KafkaNodePool/Kafka CRs) get their own stage: the node-pool
-#     manifests landed with S15-37, the live wiring is S15-52.
+#     resources (KafkaNodePool/Kafka CRs) get their own stage and their own
+#     project (kafka-cluster-project.yaml, S15-52).
 #   * cluster kinds: exactly what the chart renders cluster-wide — CRDs (the
 #     chart's crds/ directory), ClusterRoles and ClusterRoleBindings (the
 #     operator's least-privilege RBAC, ADR-030 §3), plus Namespace for
@@ -23,7 +30,7 @@
 #     recorded whitelist change (same convention as the agentflow project).
 #
 # Applied to the Argo CD namespace (argocd) BEFORE the Application that references it:
-#   kubectl apply -n argocd -f infra/kafka/operator/argocd-project.yaml
+#   kubectl apply -n argocd -f infra/argocd/kafka-operator-project.yaml
 #
 # The finalizer keeps the project alive as long as any Application references it.
 apiVersion: argoproj.io/v1alpha1

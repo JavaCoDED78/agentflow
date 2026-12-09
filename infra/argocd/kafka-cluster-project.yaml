@@ -1,0 +1,95 @@
+# Argo CD AppProject — the Kafka cluster platform stages (S15-52).
+#
+# One least-privilege project for the committed Kafka platform stack that
+# kafka-cluster-app.yaml syncs: the KafkaNodePool/Kafka CRs, the KafkaTopic/KafkaUser
+# CRs and the in-cluster monitoring surface. It is deliberately separate from BOTH
+# neighbouring projects:
+#   * the `agentflow` project (agentflow-project.yaml) — one namespace
+#     (agentflow-local), stateless kinds only, no CRs: the AgentFlow APPLICATION
+#     lifecycle can never touch Kafka infrastructure (the two lifecycles are
+#     independent by construction — an application rollback can neither prune nor
+#     create a Kafka resource);
+#   * the `agentflow-kafka-operator` project (kafka-operator-project.yaml) — the
+#     operator install surface (chart RBAC + CRDs): the operator stage needs no
+#     Kafka CR kinds, and this project needs no CRD/ClusterRole kinds.
+#
+# Scope rules (least privilege, same conventions as the agentflow project):
+#   * sourceRepos: only this repository — the stage manifests are Git-owned.
+#   * destinations: `agentflow-kafka` (the cluster namespace: pools, CRs, topics,
+#     users, the JMX ConfigMap, the NetworkPolicies) and `monitoring` (the in-cluster
+#     scraper). NEVER `agentflow-local` — the app namespace belongs to the `agentflow`
+#     project alone, and never any other namespace.
+#   * clusterResourceWhitelist: Namespace only (the `monitoring` namespace manifest
+#     in the composition + `CreateNamespace=true`).
+#   * namespaceResourceWhitelist: exactly the kinds the composition renders — the four
+#     Strimzi CR kinds (kafka.strimzi.io), ConfigMap, NetworkPolicy, ServiceAccount,
+#     Role, RoleBinding, Service, Deployment (apps/v1).
+#   * NO Secret, NO PVC/PV, NO StatefulSet, NO CRD: the operator-generated surfaces
+#     (KafkaUser credentials, broker PVCs, StrimziPodSets) are never Git-tracked —
+#     they are created and owned by the Strimzi operators, so an auto-sync can never
+#     prune or conflict with them, and a manifest that tries to render them is
+#     rejected by the whitelist (and by the credential gates) by construction.
+#
+# Applied to the Argo CD namespace (argocd) BEFORE the Application that references it:
+#   kubectl apply -n argocd -f infra/argocd/kafka-cluster-project.yaml
+#
+# The finalizer keeps the project alive as long as any Application references it.
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: agentflow-kafka-cluster
+  namespace: argocd
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  description: "AgentFlow — Kafka cluster platform stages (S15-52): node pools, Kafka CR, topics, users, in-cluster monitoring. Git-owned declarative kinds only; operator-generated Secrets/PVCs are never Git-tracked."
+  sourceRepos:
+    # This repository only — the stage manifests (infra/kafka/**) are Git-owned.
+    - "https://github.com/JavaCoDED78/agentflow.git"
+  destinations:
+    - server: "https://kubernetes.default.svc"
+      namespace: "agentflow-kafka"
+    - server: "https://kubernetes.default.svc"
+      namespace: "monitoring"
+  clusterResourceWhitelist:
+    # The `monitoring` Namespace manifest (monitoring stage) + CreateNamespace=true.
+    - group: ""
+      kind: "Namespace"
+  namespaceResourceWhitelist:
+    # Exactly the kinds the composition renders (verified by scripts/check-kafka-gitops.sh
+    # against `kubectl kustomize` of infra/kafka):
+    #   monitoring/jmx-exporter-configmap.yaml -> core/ConfigMap (JMX rules; hard
+    #       prerequisite of the Kafka CR reconciliation — S15-37 drill)
+    #   monitoring/scrape-config.yaml          -> core/ConfigMap (Prometheus scrape config)
+    #   security/network-policy.yaml           -> networking.k8s.io/NetworkPolicy (brokers)
+    #   security/exporter-network-policy.yaml  -> networking.k8s.io/NetworkPolicy (exporter)
+    #   cluster/node-pools/local.yaml          -> kafka.strimzi.io/KafkaNodePool
+    #   cluster/kafka.yaml                     -> kafka.strimzi.io/Kafka
+    #   topics/*.yaml                          -> kafka.strimzi.io/KafkaTopic (17 CRs)
+    #   users/*.yaml                           -> kafka.strimzi.io/KafkaUser (5 CRs)
+    #   monitoring/namespace.yaml              -> core/Namespace (cluster-scoped, above)
+    #   monitoring/metrics-scraper.yaml        -> ServiceAccount, Role, RoleBinding,
+    #                                             Service, Deployment (apps/v1)
+    # No Secret, no PVC/PV, no StatefulSet, no CRD, no ClusterRole — denied by construction.
+    - group: ""
+      kind: "ConfigMap"
+    - group: ""
+      kind: "NetworkPolicy"
+    - group: ""
+      kind: "ServiceAccount"
+    - group: ""
+      kind: "Service"
+    - group: "apps"
+      kind: "Deployment"
+    - group: "rbac.authorization.k8s.io"
+      kind: "Role"
+    - group: "rbac.authorization.k8s.io"
+      kind: "RoleBinding"
+    - group: "kafka.strimzi.io"
+      kind: "Kafka"
+    - group: "kafka.strimzi.io"
+      kind: "KafkaNodePool"
+    - group: "kafka.strimzi.io"
+      kind: "KafkaTopic"
+    - group: "kafka.strimzi.io"
+      kind: "KafkaUser"

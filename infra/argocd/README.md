@@ -22,10 +22,21 @@ pin the same Helm v4 line (`HELM_VERSION: "4.3.2"` in `.github/workflows/securit
 ## Layout
 
 ```text
-agentflow-project.yaml   AppProject — namespaced to one repo, one namespace, stateless kinds only
-agentflow-local.yaml     Application — the local kind-cluster profile (this is the only environment today)
-README.md                this file
+agentflow-project.yaml      AppProject — namespaced to one repo, one namespace, stateless kinds only
+agentflow-local.yaml        Application — the local kind-cluster profile (this is the only environment today)
+kafka-operator-project.yaml AppProject — the Kafka operator stage (S15-36; moved here from
+                           infra/kafka/operator/ in S15-52)
+kafka-operator-app.yaml     Application — the Strimzi operator Helm release (chart 1.3.1 +
+                           the pinned repo values; S15-36; moved here in S15-52)
+kafka-cluster-project.yaml  AppProject — the Kafka cluster stage (S15-52): agentflow-kafka +
+                           monitoring only, never the app namespace
+kafka-cluster-app.yaml      Application — the Kafka platform stack from the GitOps composition
+                           root infra/kafka (S15-52)
+README.md                   this file
 ```
+
+The Kafka stage manifests live here (with the other Argo CD applications) since S15-52; the
+stage manifests they reference live under `infra/kafka/` (the composition root — see below).
 
 ## The Application (`agentflow-local.yaml`)
 
@@ -68,6 +79,74 @@ One project, one repo, one namespace, one cluster:
 The project carries the `resources-finalizer.argocd.argoproj.io` finalizer, so it is never deleted while any Application
 still references it.
 
+## The Kafka stack Applications (S15-52)
+
+The Kafka platform stack rides the same GitOps lifecycle, as two dedicated Applications with their own
+least-privilege projects — the agentflow application lifecycle stays **independent** of the Kafka lifecycle
+(an application rollback can never create or delete Kafka resources):
+
+- **`kafka-operator-app.yaml`** (S15-36) — the Strimzi operator stage: multi-source (the chart
+  `strimzi-kafka-operator` 1.3.1 from `strimzi.io/charts` + the repo values at a pinned full SHA),
+  destination `strimzi-system`, the same sync-safety contract. Its project (`kafka-operator-project.yaml`)
+  is scoped to `strimzi-system` + `agentflow-kafka` and whitelists exactly the kinds the chart renders.
+- **`kafka-cluster-app.yaml`** (S15-52) — the cluster stage: a **single source** at the GitOps
+  composition root `infra/kafka` (a kustomize composition — see below), destination `agentflow-kafka`,
+  the same sync-safety contract (`prune` explicitly `false`, `allowEmpty: false`,
+  `CreateNamespace=true`). Its project (`kafka-cluster-project.yaml`) is scoped to `agentflow-kafka` +
+  `monitoring` (never `agentflow-local`) and whitelists exactly the composition's kinds — the four
+  Strimzi CR kinds plus the stateless kinds; no Secret, no PVC/PV/StatefulSet/CRD (the operator-generated
+  surfaces are never Git-tracked — denied by construction).
+- **The composition root is `infra/kafka/kustomization.yaml`**, not a sub-directory overlay: kustomize v5
+  requires every resource to be in or below the kustomization's directory (root containment), and the
+  stage manifests live in sibling directories (`cluster/`, `topics/`, `users/`, `monitoring/`,
+  `security/`). The composition selects exactly the **local-profile** resource set (17 files — the
+  mutually exclusive HA profiles, the Compose twin and the step-0 namespace are excluded) and stamps
+  the stage order with sync waves: **10** cluster prerequisites (JMX ConfigMap + NetworkPolicies) →
+  **20** pool + `Kafka` CR → **30** topics → **40** users → **50** monitoring. Every Strimzi CR wave
+  carries `SkipHealthCheck=true` (CR health is version-dependent at the wave gate; the real health gate
+  is the readiness of the operator-managed StatefulSets, verified by the drills, never by a wave).
+- **Inter-stage ordering** (operator Ready before any Kafka CR) is structural: the cluster Application
+  is only synced after the operator Application is healthy — the same rule the drills follow
+  (`scripts/k8s/kafka-*.sh` wait for the operator before applying CRs).
+
+The pins: both Applications pin their source to a full commit SHA (never a branch/tag/`HEAD`). The
+cluster Application's source ships **with** this change, so the merge/release PR must bump its
+`targetRevision` to a commit at which the composition exists (the same deliberate-release convention as
+`agentflow-local.yaml` and `kafka-operator-app.yaml`); until that bump the cluster stage is applied
+through the documented kubectl procedure below.
+
+### The cluster stage without Argo CD (the local drill path)
+
+Argo CD is not live in the local kind cluster (honest scope — see below), so the local drill applies the
+same composition through kubectl, in the documented order:
+
+```bash
+# 0. Prerequisites (idempotent), in this exact order:
+#    a. the step-0 namespace — it must exist BEFORE the operator stage, because the
+#       chart renders the watch-scope RBAC into it:
+kubectl apply -f infra/kafka/cluster/namespace.yaml
+#    b. the operator stage Ready — the pinned `helm upgrade --install` command from
+#       ../kafka/operator/README.md. A total namespace loss destroys the chart-rendered
+#       watch-scope RoleBindings inside agentflow-kafka with it (S15-50 finding #2):
+#       the operator answers 403 on watch and no CR reconciles until this step
+#       re-renders them — the operator-first order is real, not decorative.
+#    Pool-level readiness: Strimzi 1.3.1 reports no `Ready` condition on a
+#    KafkaNodePool — gate on the StrimziPodSet ready pods + the Kafka CR instead
+#    (`kubectl wait --for=condition=Ready kafka/...`).
+
+# 1. The whole stack from the composition root — kustomize emits the resources and the
+#    wave annotations; kubectl applies them in order (Strimzi reconciles the CRs with retries
+#    until the pool/CR are Ready — the convergence is the documented behavior):
+kubectl kustomize infra/kafka | kubectl apply -f -
+
+# 2. Verify convergence + idempotency (a re-apply reports no change):
+kubectl -n agentflow-kafka wait --for=condition=Ready kafka/agentflow-kafka --timeout=10m
+kubectl kustomize infra/kafka | kubectl diff -f -   # expect empty (idempotent)
+
+# 3. The committed smoke gate (correlation round-trip on :9093):
+bash scripts/k8s/kafka-smoke.sh
+```
+
 ## Apply order (the local demo)
 
 ```bash
@@ -89,12 +168,19 @@ kubectl -n argocd get applications agentflow-local -w
 Prerequisites: a running kind cluster (`bash scripts/kind-cluster.sh up` — S15-04), Argo CD installed as above, and
 the out-of-band local Secret (`agentflow-local-secrets` — see `infra/helm/README.md`) created **before** the first sync.
 
+The Kafka stack follows the same pattern (project → Application), with the stage order in
+[`infra/kafka/operator/README.md`](../kafka/operator/README.md) / [`infra/kafka/cluster/README.md`](../kafka/cluster/README.md)
+and the local drill path in the section above.
+
 ## What is NOT here (honest scope)
 
 - No live Argo CD instance is installed or synced in this change — the manifests are statically verified (the gate) and
   the whitelist is derived from the chart render. The live rollout/rollback evidence landed with the
   deployment/upgrade runbook (S15-18, [`docs/runbooks/deployment.md`](../../docs/runbooks/deployment.md)); the
   Argo CD install/sync itself remains un-landed and un-exercised — no Argo CD instance exists in the local kind cluster.
+  S15-52 integrated the Kafka stack into the GitOps lifecycle **as manifests + gates + a kubectl drill path**
+  (`scripts/check-kafka-gitops.sh`, the S15-52 drill on kind) — the Argo CD sync of the Kafka Applications is
+  verified structurally (shape, pins, waves, project scoping), not live.
 - An Argo CD RBAC role for developers is intentionally absent — the local demo runs on a single-tenant kind cluster;
   adding project roles is a hardening step for a non-demo topology.
 - A separate `agentflow-staging` / `agentflow-demo` Application is intentionally absent — the chart has one overlay
@@ -110,4 +196,11 @@ the out-of-band local Secret (`agentflow-local-secrets` — see `infra/helm/READ
 # no secrets anywhere, the README pins the exact versions — and self-tests prove
 # the gate fails on a planted forbidden pattern.
 bash scripts/check-argocd-gitops.sh
+
+# The Kafka GitOps acceptance gate (S15-52): the cluster Application/project shape
+# and pins, the composition root (17-file local-profile set, ordered waves,
+# SkipHealthCheck on CR waves), the real kubectl kustomize build, the cross-app
+# lifecycle-independence invariants, credential hygiene — and self-tests prove the
+# gate fails on planted tampering.
+bash scripts/check-kafka-gitops.sh
 ```

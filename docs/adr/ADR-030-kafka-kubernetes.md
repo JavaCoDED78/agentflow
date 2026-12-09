@@ -176,6 +176,28 @@ release/namespaces — `strimzi-system` for the operator, `agentflow-kafka` for 
 topics and users — and is never rendered by the app chart; Argo CD prune/delete protection
 covers the Kafka CRs, PVCs and Secrets; an ordinary app rollback never touches them.
 
+**Implementation note (S15-52, 2026-12-09).** The wiring above landed as: the cluster stage
+Application + dedicated AppProject (`infra/argocd/kafka-cluster-app.yaml` +
+`kafka-cluster-project.yaml` — destinations `agentflow-kafka` + `monitoring` only, whitelists
+exactly the composition's kinds, no Secret/PVC/StatefulSet/CRD), the operator-stage pair moved
+into `infra/argocd/` with the other Applications (`kafka-operator-app.yaml` +
+`kafka-operator-project.yaml`), and the stage manifests composed by a kustomize composition
+root at `infra/kafka/kustomization.yaml` — at the `infra/kafka/` root rather than a
+sub-directory overlay because kustomize v5 requires every resource to be in or below the
+kustomization's directory (root containment) and the stage manifests live in sibling
+directories. The composition selects exactly the local-profile resource set (17 files — the
+mutually exclusive HA profiles, the Compose twin and the step-0 namespace are excluded) and
+stamps the §10 order with sync waves 10 (cluster prerequisites) / 20 (pool + CR) / 30 (topics)
+/ 40 (users) / 50 (monitoring); every Strimzi CR wave carries `SkipHealthCheck=true` because
+CR health is version-dependent at the wave gate — the real health gate is the readiness of the
+operator-managed StatefulSets, verified by the drills, never by a wave. `prune` is explicitly
+`false` on every Application and the agentflow project whitelists no `kafka.strimzi.io` kind,
+so the application lifecycle is independent of the Kafka lifecycle by construction. Honest
+scope: Argo CD is still not live in the local kind cluster — the S15-52 drill exercises the
+same composition through the documented kubectl path (`infra/argocd/README.md`); the Argo CD
+sync itself is verified structurally (`scripts/check-kafka-gitops.sh`, CI
+`kafka-gitops-gate`), not live.
+
 **11. Monitoring and NetworkPolicy.**
 
 Strimzi/Kafka JMX metrics plus a Kafka Exporter for consumer-group lag, scraped by the existing
