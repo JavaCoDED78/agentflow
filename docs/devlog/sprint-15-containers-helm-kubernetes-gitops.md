@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [Temurin base-image follow-up — CVE-2026-136270: the temporary build-time glibc upgrade replaces the waiver](#temurin-base-image-follow-up--cve-2026-136270-the-temporary-build-time-glibc-upgrade-replaces-the-waiver)
 - [S15-50 — Kafka disaster recovery and replay policy: the recovery runbook, the two-scenario drill script and the accepted policy (P1)](#s15-50--kafka-disaster-recovery-and-replay-policy-the-recovery-runbook-the-two-scenario-drill-script-and-the-accepted-policy-p1)
 - [S15-49 — Kafka failure drill: broker restart, node loss, KRaft failover, lag drain and the local-no-HA contrast (P0)](#s15-49--kafka-failure-drill-broker-restart-node-loss-kraft-failover-lag-drain-and-the-local-no-ha-contrast-p0)
 - [S15-48 follow-up — Kafka auth gate: credential material vs Secret-reference and runtime-expansion shapes](#s15-48-follow-up--kafka-auth-gate-credential-material-vs-secret-reference-and-runtime-expansion-shapes)
@@ -2768,6 +2769,18 @@ unchanged — the exporter-image digest pin stays covered by `check-kafka-monito
 `check-kafka-cluster.sh` exit 0 (all seven plantings rejected) + all ten Kafka sibling
 gates exit 0 on the follow-up tree (strimzi-operator, node-pools, cluster, storage,
 durability, topics, users, auth, helm-kafka, monitoring, network-policy).
+
+## Temurin base-image follow-up — CVE-2026-136270: the temporary build-time glibc upgrade replaces the waiver
+
+**What happened.** The CI image scan (S14-11 gate) failed PR #335 with four HIGH findings sharing one CVE — `CVE-2026-136270` in the glibc packages (`libc6`, `libc-bin`, `locales`, `libc-gconv-modules-extra`) at `2.43-2ubuntu2.7` of the digest-pinned `eclipse-temurin:25-jre` base (built 2026-11-20, Ubuntu 26.04). The CVE was published upstream after the last green run on main; the gate is fail-closed, so the PR merged only after a documented waiver (`f418d8d`, approver JavaCoDED78, expiry 2026-12-23) — the waiver policy's own rule: an exception must carry an expiry that forces the follow-up.
+
+**Why not the digest bump.** The follow-up was scoped as "bump the base digest to a build carrying the fix (`2.43-2ubuntu2.8`)". Measured before acting: the newest Temurin `25-jre` build (2026-12-02, digest `dfc3c9a1…`) — and the `25-jdk` batch too — still carries `2.43-2ubuntu2.7`; no Temurin rebuild with the fix exists yet, while the Ubuntu archive (`resolute-updates`) already serves `2.43-2ubuntu2.8` as the candidate. Bumping to the current head would not clear the finding.
+
+**What changed.** The runtime stage of `infra/docker/Dockerfile` gains one deliberate, documented, temporary layer: `apt-get update` + `apt-get install --no-install-recommends` of the four glibc source packages (+ `apt-get clean` and apt-lists removal) — they upgrade to the archive candidate at build time, so the shipped image carries the fix immediately. The waiver is removed in the same change (`security/waivers.json` back to empty by default) — the registry holds no exception the fix made unnecessary. The build stage (JDK) is untouched: not shipped, not scanned. Phase 2 is recorded in the Dockerfile comment: when a Temurin rebuild carries the fixed libc, bump the base digest to that build and remove the temporary layer in the same PR.
+
+**Verification (2026-12-09).** The upgrade layer was exercised against the exact pinned base image (`eclipse-temurin:25-jre@sha256:4ed132f6…`): all four packages report `2.43-2ubuntu2.8` after the layer; the archive candidate was confirmed `2.43-2ubuntu2.8` before the change. The CI `security` run on the PR builds the image with the layer and runs the scan against the empty registry — the workflow-level proof is the green image-scan job on this PR and on the merge commit.
+
+**Honest limits.** The temporary layer makes the runtime image's libc version depend on the Ubuntu archive at build time (two builds on different days could differ if the candidate moves) — deliberate for a time-boxed CVE window, removed by phase 2. The full CI-equivalent image build was not re-run locally (the gradle-in-docker build downloads the whole dependency set); the layer semantics were verified directly on the pinned base, and CI is the build+scan proof. The waiver expiry (2026-12-23) is now moot — the fix lands before it; phase 2 (digest bump + layer removal) has no hard deadline but should follow the next Temurin rebuild.
 
 ## S15-50 — Kafka disaster recovery and replay policy: the recovery runbook, the two-scenario drill script and the accepted policy (P1)
 
