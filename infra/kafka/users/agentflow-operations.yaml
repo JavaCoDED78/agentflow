@@ -18,8 +18,9 @@
 # literal topic names (enforced by scripts/check-kafka-users.sh — only this
 # identity may use a pattern, and it is pinned to exactly `agentflow.`).
 # Operations holds NO Write/Create/Delete/Alter/ClusterAction ACL and no
-# cluster ACL: it can read evidence, never mutate anything. The full
-# operator procedures runbook is S15-53 (kafka-operations.md).
+# cluster ACL: it can read evidence, never mutate anything. The operator
+# procedures runbook is docs/runbooks/kafka-operations.md (S15-47; the
+# Kubernetes-profile surface landed with S15-53).
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaUser
 metadata:

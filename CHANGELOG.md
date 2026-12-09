@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-53 — Kafka operations guide and clean deployment runbook: the Kubernetes operations surface, the rotation runbook and the clean-deployment procedure** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-53--kafka-operations-guide-and-clean-deployment-runbook-the-kubernetes-operations-surface-the-rotation-runbook-and-the-clean-deployment-procedure-p1)
 - **S15-52 — Kafka resources in the Argo CD GitOps lifecycle: cluster Application + project, the composition root, sync waves and the gate** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-52--kafka-resources-in-the-argo-cd-gitops-lifecycle-cluster-application--project-the-composition-root-sync-waves-and-the-gate-p0)
 - **S15-51 — Kafka upgrade documentation and rehearsal: rolling upgrade 4.3.1 to 4.3.2, supported same-series rollback, compatibility matrix** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-51--kafka-upgrade-documentation-and-rehearsal-rolling-upgrade-431-to-432-supported-same-series-rollback-compatibility-matrix-p1)
 - **S15-50 — Kafka disaster recovery and replay policy: the recovery runbook + the two-scenario drill** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-50--kafka-disaster-recovery-and-replay-policy-the-recovery-runbook-the-two-scenario-drill-script-and-the-accepted-policy-p1)
@@ -277,6 +278,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **S15-53 — kafka-provision-k8s.sh: the data-map parsing and the source Secret name were wrong (the script could never run end-to-end)** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-53--kafka-operations-guide-and-clean-deployment-runbook-the-kubernetes-operations-surface-the-rotation-runbook-and-the-clean-deployment-procedure-p1)
 - **S15-48 — auth gate credential-shape scan was over-broad for Secret-reference and runtime-expansion idioms (follow-up)** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-48-follow-up--kafka-auth-gate-credential-material-vs-secret-reference-and-runtime-expansion-shapes)
 - **S12-12 — migration-order test expectation was stale (MigrationsTest#all_migrations_apply_in_order)** — [detailed](docs/devlog/sprint-12-usage-metering-cost.md#s12-12--the-controlled-operator-redrive-of-a-held-message)
 - **S08-10 — executor-cap startup validation actually fires** — [detailed](docs/devlog/sprint-08-tool-registry.md#s08-10--the-bounded-tool-executor-per-tool-timeout-and-global--per-tenant-concurrency-caps-s08-10)

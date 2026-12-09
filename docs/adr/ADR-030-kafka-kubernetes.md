@@ -330,8 +330,9 @@ Schema Registry is a later increment after a stable envelope (`kafka-topics.md`)
     smoke, failover tests, DR policy + runbook, upgrades, Argo CD, operations guide).
   - The access matrix (per-identity ACLs) lands in `kafka-kubernetes.md` with `S15-42`; the
     failure-test doc landed with `S15-49` (`docs/testing/kafka-kubernetes-failure-tests.md`); the
-    runbooks landed incrementally — `kafka-operations` with `S15-47`, `kafka-recovery` with
+    runbooks landed incrementally — `kafka-operations` with `S15-47` (extended by `S15-53`:
+    the Kubernetes-profile operations surface + the rotation runbook), `kafka-recovery` with
     `S15-50`, `kafka-upgrade` with `S15-51` — and the operations-guide extension of
-    `kafka-kubernetes.md` lands with `S15-53`.
+    `kafka-kubernetes.md` landed with `S15-53` (§11, the clean-deployment runbook).
   - Version bumps (Strimzi, Kafka, Kubernetes) are coordinated PRs updating the Compose pin,
     this ADR's pin table and the compatibility re-check together — never `latest`.

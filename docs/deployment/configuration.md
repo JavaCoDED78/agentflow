@@ -34,7 +34,7 @@ the schema makes `configMap.data` an object of string values and the default is 
 | `SPRING_PROFILES_ACTIVE` | `kubernetes` | (unchanged) | **yes** | Selects the `kubernetes` profile — never `local`, never `prod`-like |
 | `AGENTFLOW_DEPLOYMENT_ENVIRONMENT` | `kubernetes` | (unchanged) | **yes** | Deployment tagging / telemetry environment |
 | `AGENTFLOW_KEYCLOAK_ISSUER_URI` | (absent — the kubernetes profile renders it via the overlay, or nowhere) | `http://localhost:8083/realms/agentflow` | **yes — no default in the kubernetes profile** | The realm URL that signs tokens; missing → **boot fails loudly**, for every deployment, not just the local demo |
-| `AGENTFLOW_KAFKA_PRODUCER_ENABLED` | (absent — the kubernetes profile defaults the producer to `true`) | `"false"` | no | Relaxed binding on the typed `agentflow.kafka.producer.enabled` — the local demo has no broker, so the overlay disables the publisher bean; **a real deployment never sets this** |
+| `AGENTFLOW_KAFKA_PRODUCER_ENABLED` | (absent — the kubernetes profile defaults the producer to `true`) | `"false"` | no | Relaxed binding on the typed `agentflow.kafka.producer.enabled` — the local demo render keeps the publisher off (the kind cluster runs the broker stack; the render proves the pod contract, never a live message flow), so the overlay disables the publisher bean; **a real deployment never sets this** |
 
 Secrets never ride in a ConfigMap. They arrive via `envFrom` secretRef (see [Secrets](#secrets-envfrom-secretref--name-only)). When `kafka.enabled=true` the ConfigMap additionally renders four non-secret Kafka wiring keys (`AGENTFLOW_KAFKA_BOOTSTRAP` / `_SECURITY_PROTOCOL` / `_SASL_MECHANISM` / `_SSL_TRUSTSTORE_LOCATION`) — see [Kafka client wiring](#kafka-client-wiring--the-chart--app-connection-s15-44).
 
@@ -629,4 +629,6 @@ planted PLAINTEXT protocol, a planted JAAS credential value, a shared client id)
 - `infra/postgresql/cluster/README.md` — the PostgreSQL Cluster contract (S15-27/S15-28): explicit PVC/StorageClass/accessMode/size, capacity threshold, memory budget, reclaim/retention
 - `postgresql.md` — the app-side connection contract (S15-30): read-write Service DNS, TLS verify-full, the pool budget, liveness/readiness split, reconnect behavior
 - `docs/architecture/postgresql-kubernetes.md` — the CNPG architecture view (operator, topology, versions, storage/resources §9)
-- [`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) — the Kafka architecture view (Strimzi, the `tls` listener + SCRAM-SHA-512, the ACL matrix, the client wiring §5)
+- [`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) — the Kafka architecture + operations reference (Strimzi, the `tls` listener + SCRAM-SHA-512, the ACL matrix, the client wiring §5, the clean-deployment runbook §11)
+- [`../runbooks/kafka-operations.md`](../runbooks/kafka-operations.md) — the Kafka operations runbook (S15-47, extended by S15-53): diagnostics (Compose + Kubernetes), safe commands, lag/rebalance, secret rotation
+- [`../runbooks/kafka-recovery.md`](../runbooks/kafka-recovery.md) / [`../runbooks/kafka-upgrade.md`](../runbooks/kafka-upgrade.md) — the Kafka DR and upgrade runbooks (S15-50, S15-51)

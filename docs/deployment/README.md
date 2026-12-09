@@ -126,6 +126,34 @@ read-write Service `agentflow-rw` with TLS `verify-full`; the app-side contract 
 The operator is installed separately from the Helm chart (`infra/postgresql/operator/`, S15-26) — a chart upgrade
 never touches the database, and a database upgrade never touches the chart.
 
+## Kafka — the event transport (Strimzi)
+
+The app chart never renders Kafka infrastructure. On the Kubernetes profile the event transport is a
+Strimzi-managed KRaft cluster (no ZooKeeper) in the dedicated `agentflow-kafka` namespace, with the
+operator in `strimzi-system` (ADR-030): one internal TLS listener on 9093 with SCRAM-SHA-512 client
+auth + deny-by-default ACL, no external listener/Ingress/NodePort/LoadBalancer anywhere, topics and
+users as declared CRs (GitOps is the only write path), broker PVCs protected from prune. The full
+reference is [`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) — topologies
+(`local`/`ha-test`/`prod-like`), version pins, the access matrix, storage, monitoring, the DR policy
+and the honest non-claims (§10).
+
+| Surface | Where |
+|---|---|
+| Architecture + the clean-deployment runbook (empty kind cluster → verified stack, §11) | [`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) |
+| Operator install (pinned chart 1.3.1, `strimzi-system`) | [`infra/kafka/operator/README.md`](../../infra/kafka/operator/README.md) |
+| Cluster CR, node pools, storage, durability | [`infra/kafka/cluster/README.md`](../../infra/kafka/cluster/README.md) |
+| App-side client wiring (the chart `kafka` block, the mirrors, the truststore) | [`configuration.md`](configuration.md) — "Kafka client wiring" |
+| **Everyday operations** — alert diagnostics (Compose + Kubernetes), safe `kubectl`/`kafka-*` commands, consumer lag, rebalance, broker/controller health, secret rotation | [`../runbooks/kafka-operations.md`](../runbooks/kafka-operations.md) (S15-47, extended by S15-53) |
+| Disaster recovery / replay | [`../runbooks/kafka-recovery.md`](../runbooks/kafka-recovery.md) (S15-50) |
+| Upgrades (operator/CRD → Kafka version → brokers, the compatibility matrix) | [`../runbooks/kafka-upgrade.md`](../runbooks/kafka-upgrade.md) (S15-51) |
+| Promotion smoke gate + provisioning | `scripts/k8s/kafka-smoke.sh` (S15-48); mirrors: `scripts/kafka-provision-k8s.sh` (S15-44) |
+
+The demo render keeps the app-side publisher **off** (`values-local.yaml`:
+`AGENTFLOW_KAFKA_PRODUCER_ENABLED: "false"` — the demo render proves the pod contract and the
+rollout procedure, never a live message flow); the kind cluster itself runs the broker stack, and
+wiring a release to it is the opt-in procedure in `configuration.md` ("Kafka client wiring") + §11
+step 8 of the architecture doc.
+
 ## Required environment and config keys
 
 The app reads **typed `@ConfigurationProperties`** (validated at startup — a missing required value
@@ -274,6 +302,7 @@ Local kind cluster (`agentflow-local`) — no ingress controller by design, no T
 |---|---|---|
 | API | `kubectl port-forward svc/agentflow-agentflow 8080:8080 -n agentflow-local` → `http://localhost:8080` | Unauthenticated → `401` (the secured chain); authenticated → `403` on a role-less m2m token (the realm-convergence follow-up is documented in the devlog) |
 | Keycloak token endpoint | `kubectl port-forward` to the Keycloak Service (S15-21's chart, `infra/helm/keycloak`) | Local demo only — the Keycloak token endpoint is the one documented exception to "only the API"; never an admin console route; the Keycloak chart never renders an Ingress by default (a prod-like profile renders only token/discovery/JWKS) |
+| Kafka (in-cluster only) | `agentflow-kafka-kafka-bootstrap.agentflow-kafka.svc:9093` — from inside the cluster | TLS + SCRAM-SHA-512, no external listener — no URL/NodePort by design; the operator diagnostics go through the metrics Service + the committed drill pattern (`../runbooks/kafka-operations.md`) |
 
 ## Verification from a clean checkout
 
@@ -317,6 +346,9 @@ smoke.
 - [`../runbooks/postgresql-operations.md`](../runbooks/postgresql-operations.md) — the everyday operations surface (S15-35): status, primary/replica, connections, WAL/backup, events, capacity, scale change, maintenance window, restore drill, troubleshooting
 - [`../runbooks/postgresql-upgrade.md`](../runbooks/postgresql-upgrade.md) — the changes surface (S15-35): operator upgrade, minor image update, major image update (pre-backup / extension gate / rehearsal / post-upgrade validation / rollback limits + forward fix), the maintenance-window checklist
 - [`docs/architecture/postgresql-kubernetes.md`](../architecture/postgresql-kubernetes.md) — the CNPG architecture view (operator, version pinning, storage/resources §9)
+- [`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) — the Kafka architecture + operations reference (Strimzi, topologies, the ACL matrix, storage, monitoring, the DR policy, the clean-deployment runbook §11)
+- [`../runbooks/kafka-operations.md`](../runbooks/kafka-operations.md) — the Kafka operations runbook (S15-47, extended by S15-53): diagnostics (Compose + Kubernetes), safe commands, lag/rebalance, secret rotation
+- [`../runbooks/kafka-recovery.md`](../runbooks/kafka-recovery.md) / [`../runbooks/kafka-upgrade.md`](../runbooks/kafka-upgrade.md) — the Kafka DR and upgrade runbooks (S15-50, S15-51)
 - [`infra/compose/README.md`](../../infra/compose/README.md) — per-service compose detail
 - [`../runbooks/redis-outage.md`](../runbooks/redis-outage.md), [`../runbooks/workflow-recovery.md`](../runbooks/workflow-recovery.md) — operational runbooks the deployment surface depends on
 - [`../storage/garage-s3.md`](../storage/garage-s3.md) — the Garage adapter guide (object storage)
