@@ -217,8 +217,8 @@ Design notes (honest scope):
 
 The operator upgrade is **independent of the Kafka brokers**: upgrading the operator does
 not restart, migrate or recreate brokers. Broker/Kafka version upgrades, rolling restarts
-and reconciliation procedures are owned by `docs/runbooks/kafka-upgrade.md` /
-`docs/runbooks/kafka-operations.md` / `docs/runbooks/kafka-recovery.md` (S15-51/S15-53),
+and reconciliation procedures are owned by `docs/runbooks/kafka-upgrade.md` (S15-51) /
+`docs/runbooks/kafka-operations.md` (S15-47) / `docs/runbooks/kafka-recovery.md` (S15-50),
 never by this operator upgrade.
 
 ## Compatibility
@@ -249,5 +249,5 @@ never by this operator upgrade.
 - **Argo CD wiring** — the stage contracts above are design artifacts; the live Argo CD
   Applications for the Kafka stages land with S15-52.
 - **Operations runbooks** — `docs/runbooks/kafka-operations.md` (created by
-  S15-47, extended by the S15-53 operations guide) / `kafka-upgrade.md` /
-  `kafka-recovery.md` (S15-50/S15-51).
+  S15-47, extended by the S15-53 operations guide) / `kafka-recovery.md`
+  (S15-50) / `kafka-upgrade.md` (S15-51).

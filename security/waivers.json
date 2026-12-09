@@ -1,5 +1,13 @@
 {
   "version": 1,
   "comment": "AgentFlow vulnerability-finding waivers. Waivers cover vulnerability (severity CRITICAL/HIGH) findings only — never secret findings — and require a justified reason, an approver and an ISO-date expiry. An expired waiver fails the gate. See docs/security/scan-policy.md.",
-  "waivers": []
+  "waivers": [
+    {
+      "id": "CVE-2026-136270",
+      "reason": "Transient upstream window: HIGH CVE in the libc packages of the digest-pinned eclipse-temurin:25-jre base image (Ubuntu 26.04). The fix (libc 2.43-2ubuntu2.8) exists in the distribution archive, but the pinned base digest has not picked it up yet; a follow-up infra PR bumps the pinned digest. The runtime container is non-root (uid 10001) with a read-only root filesystem and no shell, which bounds the exposure.",
+      "approver": "JavaCoDED78",
+      "expires_at": "2026-12-23",
+      "note": "Single id covering all four findings (libc-bin, libc-gconv-modules-extra, libc6, locales 2.43-2ubuntu2.7). Expires 2026-12-23 to force the digest-bump follow-up — a waiver that quietly becomes permanent is worse than none (docs/security/scan-policy.md)."
+    }
+  ]
 }

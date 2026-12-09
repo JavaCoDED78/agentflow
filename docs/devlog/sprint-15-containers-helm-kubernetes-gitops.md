@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-50 — Kafka disaster recovery and replay policy: the recovery runbook, the two-scenario drill script and the accepted policy (P1)](#s15-50--kafka-disaster-recovery-and-replay-policy-the-recovery-runbook-the-two-scenario-drill-script-and-the-accepted-policy-p1)
 - [S15-49 — Kafka failure drill: broker restart, node loss, KRaft failover, lag drain and the local-no-HA contrast (P0)](#s15-49--kafka-failure-drill-broker-restart-node-loss-kraft-failover-lag-drain-and-the-local-no-ha-contrast-p0)
 - [S15-48 follow-up — Kafka auth gate: credential material vs Secret-reference and runtime-expansion shapes](#s15-48-follow-up--kafka-auth-gate-credential-material-vs-secret-reference-and-runtime-expansion-shapes)
 - [S15-48 — Kafka provisioning and end-to-end smoke: the correlation smoke Job, the orchestration script and the gate (P0)](#s15-48--kafka-provisioning-and-end-to-end-smoke-the-correlation-smoke-job-the-orchestration-script-and-the-gate-p0)
@@ -2767,6 +2768,38 @@ unchanged — the exporter-image digest pin stays covered by `check-kafka-monito
 `check-kafka-cluster.sh` exit 0 (all seven plantings rejected) + all ten Kafka sibling
 gates exit 0 on the follow-up tree (strimzi-operator, node-pools, cluster, storage,
 durability, topics, users, auth, helm-kafka, monitoring, network-policy).
+
+## S15-50 — Kafka disaster recovery and replay policy: the recovery runbook, the two-scenario drill script and the accepted policy (P1)
+
+**What landed.** Kafka is fixed as transport and a bounded event log — never the source of truth (`ADR-002`, `ADR-030` §12): the recovery policy is infrastructure from Git + broker data from surviving PVCs/replicas + delivery recovery through the PostgreSQL outbox/inbox. Three artifacts carry it:
+
+- **[`docs/runbooks/kafka-recovery.md`](../runbooks/kafka-recovery.md)** — the policy table (what recovers from where, with the RPO framing per layer), Scenario A (single broker/volume loss: what happens automatically, observe/verify, escalate-when), Scenario B (total loss: prerequisites, the stuck-namespace finalizer procedure, the canonical rebuild order as a contract, rebuilt-surface verification, regenerated trust material), the scripted-drill description, the replay & idempotency runnable check, the recovery criterion, escalation and honest limits — plus the **Measured** section with the live-drill numbers and the RPO/RTO reconciliation.
+- **[`scripts/k8s/kafka-recovery-drill.sh`](../../scripts/k8s/kafka-recovery-drill.sh)** — the executable verification: pre-flight P1–P12 (the committed `ha-test` stack Ready; image-digest pins; the Git recreation inputs; the helm CLI + repo + pinned operator chart version), R1 (single broker PVC loss) and R2 (full demo-cluster recreation from Git), trap-cleaned scratch resources, honest degradation of the observation channels, exit codes 0/1/2.
+- **`ADR-030` §12 implementation note** — the accepted DR/replay policy recorded against the section, with the measured RPO/RTO envelopes and the two operational findings below.
+
+Cross-references updated in the same change: [`docs/runbooks/README.md`](../runbooks/README.md) (index), [`docs/runbooks/kafka-operations.md`](../runbooks/kafka-operations.md) (transport-vs-source-of-truth pointer to the recovery runbook), [`docs/runbooks/deployment.md`](../runbooks/deployment.md), [`infra/kafka/operator/README.md`](../../infra/kafka/operator/README.md) (the in-namespace RBAC finding), [`scripts/README.md`](../../scripts/README.md) (the drill section).
+
+### Live drill (2026-12-09, local kind cluster / Kubernetes v1.37.0 + Strimzi 1.3.1, `ha-test` profile: 3 dual-role brokers, RF3, minISR=2)
+
+Full run, exit 0 — **38 checks passed, 0 skipped, 0 failed**. The plan's three checks: the restore/recreate drill ✓, the replay/idempotency-with-inbox check ✓ (below), the RPO/RTO reconciliation ✓ (the runbook's Measured section).
+
+- **R1 (PVC loss):** victim `agentflow-kafka-dual-role-1` chosen away from the controller leader; ISR dropped to 2 during the window; an `acks=all` batch was acknowledged 8.7s into the window in 1 attempt (minISR=2 held at ISR=2, no unsafe write, no stall); replacement pod Ready 143.9s, PVC Bound 144.2s, ISR repaired to 3 at 152.6s from injection; **zero acknowledged loss** (all 16 `acks=all` ledger markers readable, `consumed=16 missing=0`; 3 more written post-recovery); the replacement volume re-provisioned **empty** (PVC/PV uids new — data NOT restored).
+- **R2 (recreate from Git):** pre-disaster surface snapshotted (17 topics, 5 users, PVC/PV uids); markers seeded that die with the namespace (the honest data boundary); two-phase deletion (topic/user CRs finalized in 3.9s, then the namespace — 55.9s total); rebuild from the committed Git surface (namespace → pinned Helm re-apply → operator restart → JMX ConfigMap → node pool → Kafka CR → HA overlay → topics → users → NetworkPolicies): Kafka CR Ready 129.1s from the first apply, 17 topics Ready 129.4s, 5 users Ready 129.7s, **end-to-end 185.0s ≈ 3.1 min**; the rebuilt surface is exact (names equal to the snapshot); the promotion gate (`kafka-smoke.sh` GATE A + GATE B) green (exit 0); a fresh 3-marker `acks=all` round-trip OK against the **regenerated cluster CA**; **data NOT restored** (3/3 PV uids new).
+- **Replay/idempotency with inbox:** the executable check is the messaging reliability IT (`ReliabilityScenarioIT` — real PostgreSQL + real Kafka via Testcontainers, the real `OutboxEventRepository` / `KafkaMessageDeliverer` / `InboxDedupService`): a run in flight survives a broker outage and is processed after recovery (outbox re-publish), a duplicate envelope is consumed once (inbox dedup), and a crash between the broker ack and the DB update re-publishes without loss or repeated effect. Fresh run 2026-12-09: BUILD SUCCESSFUL in 57s — **3 tests, 0 failures, 0 errors** (JUnit XML `TEST-com.example.agentflow.messaging.worker.ReliabilityScenarioIT.xml`, timestamp 2026-12-09T09:40:43Z).
+
+**RPO/RTO reconciliation.** RPO = 0 for acknowledged (`acks=all`) events (proven by R1 under minISR=2 + `unclean.leader.election.enable=false`); RPO for unacknowledged in-flight writes is bounded by the producer's retry/timeout, not by the cluster. RTO ≈ 2.5 min (scenario A, to full replication health) / ≈ 3.1 min end-to-end (scenario B, to a functionally verified rebuild) — kind + `local-path` envelopes, not SLAs.
+
+### Findings the live drill produced (fixed in the same task)
+
+1. **The Strimzi finalizer deadlock.** A bare `kubectl delete namespace agentflow-kafka` leaves the KafkaTopic/KafkaUser CRs stuck Terminating: their `strimzi.io` finalizers are held by the entity operators, which cannot finalize against a Terminating namespace. The drill and runbook B.2 now use the two-phase deletion (finalize the CRs while the namespace is still Active — 3.9s in the drill — then delete the namespace), with the manual escape hatch documented.
+2. **The chart-rendered in-namespace RoleBindings die with the namespace.** The first live R2 run rebuilt the manifests but the operator stayed 403-forbidden on every resource in the recreated namespace (`Received 403 on websocket ... Message: Forbidden` on its watches): the Strimzi chart renders a RoleBinding INTO each watched namespace (binding the `strimzi-cluster-operator-watched` / `-namespaced` ClusterRoles to the operator ServiceAccount), and the namespace deletion destroyed them. The committed manifests do not carry that RBAC — the fix is the documented idempotent pinned `helm upgrade --install` re-apply (pre-flight P12 now pins the chart version so the drill never upgrades/downgrades the operator mid-run) + an operator restart for deterministic watch recovery. Run 3: green.
+
+### Honest limits (not done, deliberately)
+
+- **The drill covers the demo surface on kind + `local-path` storage** (3 dual-role brokers, the committed topic/user catalogue): the timings are an accounting envelope, not a production SLA; production storage/topology/RBAC differ.
+- **Broker-data recovery from backup is out of scope**: the MVP has no Kafka backup mechanism; `ADR-030` §12 is explicit that PVC snapshots and replication factors are not backups. R2 proves the data boundary (fresh empty volumes), not a data restore.
+- **The live drill does not run the application against the rebuilt cluster** — the app-path E2E on Kubernetes is S15-17's `scripts/smoke-k8s.sh`; the replay/idempotency check runs as the Testcontainers IT.
+- **MirrorMaker2 / multi-cluster DR is rejected for the MVP** (policy): a stated cross-cluster RPO/RTO requirement is the precondition for revisiting it.
 
 ## S15-49 — Kafka failure drill: broker restart, node loss, KRaft failover, lag drain and the local-no-HA contrast (P0)
 

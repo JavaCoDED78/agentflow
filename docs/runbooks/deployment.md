@@ -259,7 +259,8 @@ the app in an incompatible state with an already-migrated schema.
   alert diagnostics). The Strimzi operator landed with S15-36 — its install/verify
   contract lives in [`infra/kafka/operator/README.md`](../../infra/kafka/operator/README.md);
   the Kafka-side promotion gate is `scripts/k8s/kafka-smoke.sh` (S15-48 — readiness +
-  the publish/consume correlation Job). The upgrade order and recovery procedures
-  (`kafka-upgrade.md` / `kafka-recovery.md`) remain owned by S15-51 / S15-53 — a live
-  Strimzi cluster has not been deployed on the local kind node yet, so live-only
-  procedures stay out of this runbook until that drill lands.
+  the publish/consume correlation Job). The disaster-recovery procedures landed with
+  S15-50 ([`kafka-recovery.md`](kafka-recovery.md) — live-drilled on the local kind
+  node by `scripts/k8s/kafka-recovery-drill.sh`); the upgrade order
+  (`kafka-upgrade.md`) remains owned by S15-51, so upgrade-only procedures stay out
+  of this runbook until that rehearsal lands.
