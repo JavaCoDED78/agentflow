@@ -59,10 +59,12 @@ Reviewed size envelope (gate-enforced; a change must land with this table):
   only) and shares the volume on the kind profiles without meaningful impact.
   The disk-pressure signal must fire before the volume fills — a full broker
   volume turns writes into broker errors, not into a clean backlog. S15-47
-  established the honest posture: there is no broker-side disk metric, so no
-  automated disk-pressure rule exists yet (follow-up task S15-54 — it needs a
-  node/PVC metrics source); until then the retention-headroom rule plus the
-  manual diagnostics in `docs/runbooks/kafka-operations.md` carry the signal.
+  established the honest posture and S15-54 closed it: there is no broker-side
+  disk metric and the signal is an explicit N/A for the local profile (the
+  host-level disk is abstracted by the Docker runtime; the Kubernetes path has
+  no clean per-PVC source), so the retention-headroom rule plus the manual
+  diagnostics in `docs/runbooks/kafka-operations.md` carry the signal; the
+  Kubernetes/production metric sources are follow-up task S15-55.
 - **Filesystem assumptions:** ext4, mounted rw by the kubelet (verified in the
   drill: the JBOD volume mounts at `/var/lib/kafka/data-0`, ext4; Kafka writes
   `kafka-log0/` inside it). On a real cluster the CSI provisioner's default

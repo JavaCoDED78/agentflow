@@ -48,9 +48,9 @@ Prometheus (`agentflow-prometheus`); labels are bounded (`request`, `quantile`,
 
 Sections, in order: broker availability & KRaft quorum · replication health ·
 request latency & saturation (Produce/Fetch) · throughput & headroom ·
-consumer lag (broker-side) · disk/PVC utilization (honest gap) · app-side
-backlog (pre-Kafka, mirrored so the backlog can be localized without switching
-dashboards).
+consumer lag (broker-side) · disk/PVC utilization (N/A for the local profile —
+S15-54) · app-side backlog (pre-Kafka, mirrored so the backlog can be localized
+without switching dashboards).
 
 **Expected local-dev state (single-node KRaft profile):** broker + controller
 are one combined node — `kafka_brokers = 1` is the **healthy** value; RF=1 /
@@ -145,17 +145,35 @@ broker logs (`docker logs agentflow-kafka`), the topic configurations
 (`unclean.leader.election.enable`), and whether `min.insync.replicas` was ever
 lowered; escalate immediately — do not ack it by restarting the broker.
 
-## Disk / PVC pressure — honest gap
+## Disk / PVC pressure — N/A for the local profile (S15-54)
 
 There is **no broker-side disk metric** (documented gap, S13-24/S15-46): disk
-and PVC utilization are not exposed by the broker JMX surface, so no
-automated disk-pressure rule exists yet (follow-up task **S15-54** — an
-automated alert needs a node/PVC metrics source that neither store ships). The
-storage contract (S15-39) requires the pressure signal to fire before the
-volume fills: the retention-headroom rule keeps the per-broker volume below
-~70% at full retention.
+and PVC utilization are not exposed by the broker JMX surface. S15-54
+investigated an automated source and closed the signal as an explicit N/A for
+the local profile — the manual diagnostics below remain the fallback:
 
-Manual diagnostics until the follow-up lands:
+- **Local Compose — host-level disk, N/A.** The prescribed source
+  (`prom/node-exporter` on the Compose stack) was tested on this Docker
+  Desktop / WSL2 host and returns **zero** `node_filesystem_*` series: its
+  filesystem collector cannot read the topology (`/parent-distro/...`, 9p
+  Windows mounts, the Docker Desktop LinuxKit VM). The broker volume's disk is
+  host-level and abstracted by the Docker runtime, so no per-volume or
+  host-filesystem series is scrapeable here. node-exporter is the correct
+  source on a real Linux host / Kubernetes node (follow-up **S15-55**).
+- **Kubernetes path — no clean per-PVC source.** `kubelet_volume_stats_*` is
+  absent on the kind cluster (the local-path provisioner ships no volume
+  metrics; kind deploys no CSI sidecar), and kube-state-metrics carries PVC
+  objects but no capacity. The kubelet/cAdvisor endpoint does expose node-root
+  `container_fs_usage_bytes` / `container_fs_limit_bytes` (verified), but that
+  is node-level, not per-PVC, and wiring it into the in-cluster scraper expands
+  the scraper's privilege surface — registered as follow-up **S15-55**.
+
+The storage contract (S15-39) requires the pressure signal to fire before the
+volume fills: the retention-headroom rule keeps the per-broker volume below
+~70% at full retention — that rule is the enforced pressure signal on both
+profiles until a real source lands.
+
+Manual diagnostics (fallback until S15-55):
 
 - Local Compose: `docker system df` and
   `docker exec agentflow-kafka df -h /var/lib/kafka/data` (the broker log
@@ -168,17 +186,19 @@ If usage approaches the envelope: raise retention limits first
 broker log volume by hand (that is a data-loss action owned by
 `kafka-recovery.md`).
 
-## Certificate expiry — honest gap
+## Certificate expiry — N/A for the local profile (S15-54)
 
 The task-listed certificate-expiry alert has **no metric source on the local
-stack**: the local broker path is plaintext JMX / no SASL (the local-dev
-posture documented in `infra/kafka/monitoring/`), so there are no
-certificates to expire there. The Kubernetes Strimzi cert path (entity
-operator, cert rotation) is S15-46+ territory; an expiry signal there needs a
-cert-expiry metric source (e.g. an x509/blackbox exporter) that neither store
-ships yet — follow-up task **S15-54**, same posture as the disk-pressure gap
-above. Until such a source exists, certificate rotation health is checked via
-the operator/Strimzi surfaces, not via a Grafana rule.
+stack**: the local broker path is plaintext (no TLS listener, no SASL — the
+local-dev posture documented in `infra/kafka/monitoring/`), so there are no
+certificates to expire there. S15-54 closed the signal as an explicit N/A for
+the local profile. The Kubernetes Strimzi cert path is different — it
+terminates TLS with cluster-CA-signed certs that Strimzi renews on its own
+schedule — so an expiry signal there is a real future need, not an N/A: it
+requires a cert-expiry metric source (e.g. an x509/blackbox exporter over the
+broker's TLS endpoint) that no current store ships. Registered as follow-up
+**S15-55**. Until such a source exists, certificate rotation health on the K8s
+path is checked via the operator/Strimzi surfaces, not via a Grafana rule.
 
 ## Kubernetes profile — safe commands and diagnostics (S15-53)
 
