@@ -1,11 +1,12 @@
-# `infra/kafka/monitoring/` — Kafka broker/cluster monitoring (S13-24, S15-46)
+# `infra/kafka/monitoring/` — Kafka broker/cluster monitoring (S13-24, S15-46, S15-55)
 
 Configuration as code for the local KRaft broker's monitoring pair — in BOTH
 stores: the Compose profile (`messaging`/`full`) and the Kubernetes/Strimzi
 path (S15-46). The Compose services themselves live in
 `infra/compose/docker-compose.yml` (the profiles where the broker lives);
 everything they consume lives in this directory, alongside the Kubernetes
-manifests (JMX ConfigMap, scrape config, in-cluster scraper, namespace).
+manifests (JMX ConfigMap, scrape config, in-cluster scraper, node-exporter,
+alert rules, namespace).
 
 ## The two surfaces
 
@@ -66,15 +67,18 @@ the same as `agentflow-api` while the app is not running.
 
 ## Kubernetes path (S15-46)
 
-The same two signals, shipped for the kind/GitOps store. The manifests live in this
+The same two signals, shipped for the kind/GitOps store — plus the node-filesystem
+disk surface and its alert rule (S15-55). The manifests live in this
 directory next to the Compose assets:
 
 | File | What it is |
 |---|---|
 | `namespace.yaml` | Namespace `monitoring` — the scraper's home (the SD identity's namespace) |
 | `jmx-exporter-configmap.yaml` | ConfigMap `agentflow-kafka-jmx-exporter` (ns `agentflow-kafka`) — the JMX rule set as the Kubernetes twin of `jmx-exporter-kafka.yaml` above: identical rules + `lowercaseOutputName`, NO `hostPort` (the javaagent runs inside the broker JVM — local MBeanServer) |
-| `scrape-config.yaml` | ConfigMap `agentflow-kafka-prometheus-config` (ns `monitoring`) — the two scrape jobs (`kafka-jmx-exporter`, `kafka-exporter`), 15s, pod SD bounded to `agentflow-kafka` + the Strimzi labels, bounded `cluster`/`broker` identity labels, no `metric_relabel_configs` (series bounded at the source) |
-| `metrics-scraper.yaml` | The in-cluster Prometheus scraper: ServiceAccount + namespaced Role (`pods` get/list/watch in the target namespace) + cross-namespace RoleBinding + ClusterIP Service + Deployment (`prom/prometheus@sha256:...` — the SAME digest pin as the Compose Prometheus, cross-checked by the gate) |
+| `scrape-config.yaml` | ConfigMap `agentflow-kafka-prometheus-config` (ns `monitoring`) — the three scrape jobs (`kafka-jmx-exporter`, `kafka-exporter`, `node-exporter` since S15-55), 15s, pod SD bounded to `agentflow-kafka` + the Strimzi labels, bounded `cluster`/`broker` identity labels, no `metric_relabel_configs` (series bounded at the source); `rule_files` points at the Git rule file (S15-55) |
+| `metrics-scraper.yaml` | The in-cluster Prometheus scraper: ServiceAccount + namespaced Role (`pods` get/list/watch in the target namespace) + cross-namespace RoleBinding + ClusterIP Service + Deployment (`prom/prometheus@sha256:...` — the SAME digest pin as the Compose Prometheus, cross-checked by the gate); mounts the rule file from `alert-rules.yaml` (S15-55) |
+| `node-exporter.yaml` | DaemonSet `agentflow-kafka-node-exporter` (S15-55) — the node-filesystem disk source: digest-pinned `prom/node-exporter` v1.10.0, hostPath `/` + `/proc` mounts, collector exclusions for the containerd/kubelet trees (invariant 9), no RBAC beyond the dns_sd headless Service |
+| `alert-rules.yaml` | The in-cluster Prometheus rule file (S15-55): `AgentFlowKafkaNodeDiskPressure` — >80% node-filesystem usage sustained for 5m, severity warning, bounded labels, runbook link |
 
 Topology (drill-verified 2026-12-08, kind + Strimzi 1.3.1, Kafka 4.3.1 — the cluster pin
 per ADR-030 §2; the operator's default exporter image line is 4.3.2, deliberately not used):
@@ -91,6 +95,10 @@ per ADR-030 §2; the operator's default exporter image line is 4.3.2, deliberate
 - **Scrape:** the scraper Deployment discovers the two pods via SD (role: pod, namespace
   `agentflow-kafka`, keep on `strimzi.io/cluster=agentflow-kafka` + component-type + the
   `tcp-prometheus` port name) and scrapes at `15s`.
+- **Node disk (S15-55):** the node-exporter DaemonSet serves `:9100` on the kind
+  node; the scraper discovers it via `dns_sd` over the headless
+  `agentflow-kafka-node-exporter` Service (DNS resolution only — no RBAC) and the
+  Prometheus evaluates `alert-rules.yaml` from its mounted Git file.
 
 Measured on the drill: both Prometheus jobs `up` (the broker pod's 9404 via
 `kafka-jmx-exporter`, the exporter pod's 9404 via `kafka-exporter`);
@@ -99,6 +107,15 @@ group (topic `agentflow.workflow.run-requested.v1`) — a real committed-offset 
 measured through the scrape pipeline, no synthetic resource;
 `kafka_controller_activecontrollercount = 1`; JMX rule-mapped series flowing from the
 broker's 9404.
+
+Measured on S15-55 (2026-12-09, same live cluster): all three scrape jobs `up`
+(node-exporter resolved via dns_sd — re-resolution verified across a DaemonSet
+pod restart: the old pod IP dropped, the new IP `up` within one scrape cycle);
+`node_filesystem_size_bytes{fstype="ext4",mountpoint="/var"}` ≈ 1007G with a
+~9.9% rule-expr baseline; zero `device_error`/sandbox-UUID series after the
+collector exclusions; the disk-pressure drill (disposable loopback ext4 volume
+filled to 90%) drove `AgentFlowKafkaNodeDiskPressure` pending → firing →
+resolved with rendered annotations. Full record: devlog S15-55.
 
 Version note: the K8s exporter binary (danielqsj `kafka_exporter` **v1.11.0** — measured
 via `--version` inside the pod) ships inside the Strimzi kafka image
@@ -110,14 +127,19 @@ coordinated PR.
 
 Network + gate: the scraper reaches the two `9404` surfaces only (NetworkPolicy —
 `infra/kafka/security/`; kindnet does not enforce policies, so on kind the path works
-regardless — the policy is the contract for a policy-enforcing CNI). Gate:
+regardless — the policy is the contract for a policy-enforcing CNI). The node-exporter
+needs no NetworkPolicy admission at all: it reads the node's own filesystem and is
+scraped from inside `monitoring` — the broker policy is untouched. Gate:
 `scripts/check-kafka-monitoring.sh` (CI `kafka-monitoring-gate`) — surface shape, twin
-consistency, SD scope, RBAC least privilege, the Compose pin cross-check, no
-credentials, no exposure, self-tests against planted tampering.
+consistency, SD scope, RBAC least privilege, the Compose pin cross-check, the
+node-exporter and rule-file contracts (S15-55), no credentials, no exposure,
+self-tests against planted tampering.
 
 Apply order: `namespace.yaml` → `jmx-exporter-configmap.yaml` (before the broker
-rollout that mounts it) → `scrape-config.yaml` → `metrics-scraper.yaml`; the
-NetworkPolicies from `infra/kafka/security/` independently.
+rollout that mounts it) → `node-exporter.yaml` → `alert-rules.yaml` →
+`scrape-config.yaml` → `metrics-scraper.yaml` (the scraper mounts both the scrape
+config and the rule file); the NetworkPolicies from `infra/kafka/security/`
+independently.
 
 ## Verifying (measured on 2026-12-06)
 
@@ -147,14 +169,63 @@ All claims below were exercised against the live stack
 4. **Teardown.** `docker compose down` removes the exporters cleanly; the
    Prometheus jobs go unreachable (DOWN), not error-spamming.
 
+## Disk pressure source and rule (S15-55)
+
+The broker PVCs are local-path volumes = directories on the kind node's
+filesystem, so the node filesystem IS the disk holding the broker data. S15-55
+therefore wired the node-filesystem layer for the Kubernetes path: the
+node-exporter DaemonSet (above) + the in-cluster rule
+`AgentFlowKafkaNodeDiskPressure` (>80% used sustained for 5m, severity
+warning, labels `device`/`instance`/`severity` only, `runbook_url` into
+`docs/runbooks/kafka-operations.md`).
+
+Measured design facts (live kind cluster, 2026-12-09):
+
+- No RBAC, no privilege expansion: `dns_sd` over the headless
+  `agentflow-kafka-node-exporter` Service resolves the pod IPs (re-resolution
+  verified across a pod restart), and the broker NetworkPolicy is untouched
+  (the exporter reads the node, not the brokers). The rejected alternative —
+  kubelet/cAdvisor from the scraper — would need node-proxy RBAC (an ADR per
+  the task); it stays registered as a follow-up for a true per-PVC signal.
+- Label discipline (invariant 9): the node's mount table is
+  containerd/kubelet-heavy; `--path.rootfs=/host/root` + the collector
+  exclusions keep the sandbox/pod UUID trees out — measured zero
+  `device_error`/UUID series after the exclusions.
+- Threshold derivation: ~1007G node disk, ~9.9% baseline under the rule expr
+  (`1 - avail/size` counts the ext4 root reservation as used — a few points
+  above `df`'s Use%, conservative by design); at 80% a 1TB disk still has
+  ~200G free = 20x the 10Gi broker envelope. The local-path provisioner does
+  not enforce the PVC envelope, so the rule is the backstop that catches
+  envelope-exceeding writes.
+- Drill verified (2026-12-09): a disposable 200M loopback ext4 volume on the
+  node, filled to 90% → pending → firing within the 5m `for` window with
+  rendered annotations (`summary`, `description`, `runbook_url`) → cleanup →
+  resolved within one evaluation window; the loop series disappeared with the
+  mount. Full record: devlog S15-55.
+
+Scope notes: the six broker-surface rules (`kafka-alerts.yaml`) stay in the
+Compose provisioning store — in-cluster parity for them is a registered gap,
+not an S15-55 deliverable (ADR-030 §11 recorded "no alerts" for the
+in-cluster scraper until this task added the disk rule). Certificate expiry
+on the K8s path was measured in the same task (1-year Strimzi certs generated
+at cluster creation, internal-only 9093 TLS endpoint, renewal-on-rollout)
+and closed as N/A for this stack with a registered production follow-up —
+details in `docs/runbooks/kafka-operations.md`.
+
 ## Known gaps (deliberate, not omissions)
 
-- **Disk/PVC utilization** is not a broker JMX metric — it stays a host/node-
-  level concern (S15-47). S15-54 closed it as an explicit N/A for the local
-  profile (node-exporter reads no filesystem on the Docker Desktop / WSL2 dev
-  host; the Kubernetes path has no clean per-PVC source), so the manual
-  diagnostics carry the signal; the Kubernetes/production metric sources are
-  follow-up task S15-55.
+- **Per-PVC disk utilization** is not a broker JMX metric — it stays a
+  host/node-level concern (S15-47). S15-54 closed the local Compose profile as
+  an explicit N/A (node-exporter reads no filesystem on the Docker Desktop /
+  WSL2 dev host). **S15-55 wired the Kubernetes node-filesystem layer**
+  (`node-exporter.yaml` + `AgentFlowKafkaNodeDiskPressure`, drill-verified —
+  see above): it catches envelope-exceeding writes on the node disk, the
+  surface the local-path PVCs actually live on. A true per-PVC signal still
+  has no source on this stack (`kubelet_volume_stats_*` absent, no CSI
+  sidecar; kube-state-metrics carries no capacity; the kubelet/cAdvisor
+  endpoint exists but wiring it expands the scraper's privilege surface —
+  ADR required first). The retention-headroom rule remains the enforced
+  pressure signal; the manual per-PVC diagnostics stay in the runbook.
 - **`election-latency-avg/max` are NaN** until the first leader election
   (a fresh single-node cluster never elects); comparison-based alerts simply
   never fire on NaN — the safe direction.

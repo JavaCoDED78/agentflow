@@ -1,0 +1,179 @@
+# AgentFlow — the node filesystem exporter for the Kubernetes-path disk
+# pressure signal (S15-55).
+#
+# WHY this exists. S15-54 measured the disk-pressure sources on this stack:
+# the broker JMX surface carries no disk metric, the per-PVC source
+# (kubelet_volume_stats_*) does not exist on kind (the local-path
+# provisioner ships no volume metrics, kind deploys no CSI sidecar), and
+# kube-state-metrics carries PVC objects but no capacity. What DOES exist on
+# the Kubernetes path: the broker PVCs are local-path volumes — plain
+# directories on the kind node's filesystem (measured 2026-12-09:
+# /var/local-path-provisioner/pvc-… lives on the node's /var ext4 mount
+# (/dev/sdc — the VM disk that also backs the node's overlay root; both show
+# 1007G size / 49G used / 6%)). So the node filesystem IS the disk that
+# holds the broker data on this stack, and a node-level filesystem source is
+# the honest signal here — the backstop that catches envelope-exceeding
+# broker writes (the local-path provisioner does not enforce the 10Gi PVC
+# envelope — S15-39 storage contract; an unbounded broker write fills the
+# node disk and this surface sees it).
+#
+# WHY it works here when it did not on Compose. S15-54 tested node-exporter
+# on the Docker Desktop / WSL2 Compose host: ZERO node_filesystem_* series
+# (the 9p/parent-distro mount topology is unreadable by the collector). The
+# kind node is a different topology: a Debian-based node container with a
+# clean mount table (ext4 /var, tmpfs /run /tmp, overlay root). The
+# feasibility probe (2026-12-09) measured the collector working on the kind
+# node: node_filesystem_* for /var (ext4 /dev/sdc), the /etc/* bind mounts
+# and the tmpfs mounts. This DaemonSet is the committed shape of that probe.
+#
+# Version. prom/node-exporter v1.10.0, digest-pinned
+# (prom/node-exporter@sha256:dbb30baa…) — the exact version verified on both
+# topologies (S15-54's Compose test and the kind feasibility probe).
+# Upstream v1.13.x carries breaking flag changes; a bump is a coordinated
+# PR (same posture as the kafka_exporter v1.11.0/v1.12.0 note in README.md).
+#
+# Least privilege (the S15-45/46 posture, unchanged):
+# - non-root (65534), seccomp RuntimeDefault, drop ALL capabilities,
+#   allowPrivilegeEscalation false, read-only root filesystem;
+# - the hostPath mounts (/, /proc, /sys) are read-only in the container;
+# - no privileged, no hostNetwork, no hostPort, no external exposure —
+#   9100 is an in-cluster metrics surface only (the directory's gate rejects
+#   exposure kinds);
+# - the collector's filesystem exclusions bound the label surface: the
+#   pseudo filesystems (overlay/proc/sysfs/devtmpfs/…) and the containerd/
+#   kubelet mount trees are excluded, so no sandbox/pod UUIDs (semi-
+#   unbounded label values) reach node_filesystem_* labels (invariant 9: no
+#   identifiers in labels; the remaining labels — device/fstype/mountpoint —
+#   are bounded by the node's own mount table).
+#
+# Scraping. The scraper's node-exporter job resolves the headless Service
+# below via dns_sd (one A record = one DaemonSet pod = one target per node;
+# correct for multi-node pools without any kubernetes_sd RBAC surface). The
+# instance label (the pod IP) stays bounded by the node count.
+#
+# Network posture. The monitoring namespace carries no default-deny policy,
+# so the scraper's reach is unchanged; 9100 serves a read-only node metrics
+# surface — no data port, no credential material, no tenant data. The broker
+# NetworkPolicy contract (infra/kafka/security/) is untouched: this exporter
+# never touches a broker port.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentflow-kafka-node-exporter
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: node-exporter
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka-monitoring
+spec:
+  clusterIP: None # headless — dns_sd resolves one A record per DaemonSet pod
+  selector:
+    app.kubernetes.io/name: node-exporter
+    app.kubernetes.io/part-of: agentflow
+  ports:
+    - name: http-metrics
+      port: 9100
+      targetPort: http-metrics
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: agentflow-kafka-node-exporter
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: node-exporter
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka-monitoring
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: node-exporter
+      app.kubernetes.io/part-of: agentflow
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: node-exporter
+        app.kubernetes.io/part-of: agentflow
+        agentflow.io/component: kafka-monitoring
+    spec:
+      securityContext:
+        # The node-exporter image runs as nobody (65534) by default; pinned
+        # explicitly (the same posture as the scraper Deployment).
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: node-exporter
+          # Same pinning posture as every other image in this directory
+          # (ADR-030 §2): never a floating tag.
+          image: prom/node-exporter@sha256:dbb30baa213b9a8c9aff7fe00c124ec371752c92215f014ec6f26159e9c55ff3
+          args:
+            - --path.rootfs=/host/root
+            - --path.procfs=/host/proc
+            - --path.sysfs=/host/sys
+            # Bounded label surface (invariant 9): drop the pseudo filesystems
+            # and the containerd/kubelet mount trees — their sandbox/pod UUIDs
+            # would otherwise reach label values (measured on the kind node:
+            # ~30 device_error series with sandbox UUIDs in mountpoint values).
+            - --collector.filesystem.mount-points-exclude=^/(dev|proc|sys|var/lib/docker/.+|var/lib/kubelet/.+|run/containerd/.+)($|/)
+            - --collector.filesystem.fs-types-exclude=^(autofs|binfmt_misc|bpf|cgroup2?|configfs|debugfs|devpts|devtmpfs|fusectl|hugetlbfs|iso9660|mqueue|nsfs|overlay|proc|procfs|pstore|rpc_pipefs|securityfs|selinuxfs|squashfs|sysfs|tracefs)$
+          ports:
+            - name: http-metrics
+              containerPort: 9100
+          volumeMounts:
+            - name: root
+              mountPath: /host/root
+              readOnly: true
+              mountPropagation: HostToContainer
+              # Track the node's mount table changes (a filesystem mounted on
+              # the node after pod start) where the host mount is shared; on
+              # a private host mount this is a no-op and the documented
+              # fallback is the pod restart (runbook, disk section).
+            - name: proc
+              mountPath: /host/proc
+              readOnly: true
+              mountPropagation: HostToContainer
+            - name: sys
+              mountPath: /host/sys
+              readOnly: true
+              mountPropagation: HostToContainer
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+          readinessProbe:
+            httpGet:
+              path: /metrics
+              port: http-metrics
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: http-metrics
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: root
+          hostPath:
+            path: /
+            type: Directory
+        - name: proc
+          hostPath:
+            path: /proc
+            type: Directory
+        - name: sys
+          hostPath:
+            path: /sys
+            type: Directory

@@ -225,6 +225,23 @@ explicitly declared scrape endpoints, nothing exposed through Ingress/NodePort/L
 tenant/run/document ids in metric labels. The `agentflow-kafka-lag` alert rule stays S13-17's;
 dashboards and the remaining alert set as code stay S15-47.
 
+**Implementation note (S15-55, 2026-12-09).** The disk-pressure half of the monitoring surface
+landed for the Kubernetes path: a node-exporter DaemonSet
+(`infra/kafka/monitoring/node-exporter.yaml` — digest-pinned, host mounts with collector
+exclusions, dns_sd headless Service, no RBAC, no NetworkPolicy admission) and the in-cluster
+rule `AgentFlowKafkaNodeDiskPressure` (`infra/kafka/monitoring/alert-rules.yaml`, >80%
+node-filesystem usage sustained for 5m, severity warning, bounded labels, runbook link),
+loaded by the in-cluster scraper through `rule_files`. The node filesystem is the disk
+holding the local-path broker PVCs; the rule is drill-verified live (pending → firing →
+resolved, devlog S15-55). The kubelet/cAdvisor alternative was rejected for this task: it
+would expand the scraper's privilege surface (node-proxy RBAC — an ADR per the task) for a
+node-level signal the node-exporter already provides without it; a true per-PVC signal stays
+a registered follow-up. Certificate expiry on the K8s path was measured and closed as N/A
+for this stack (1-year Strimzi certs generated at cluster creation, internal-only 9093 TLS
+endpoint, renewal-on-rollout) with a registered production follow-up. The six broker-surface
+rules stay in the Compose provisioning store — in-cluster parity for them is a registered
+gap, not this task's deliverable.
+
 **12. DR and replay policy.**
 
 Kafka is the transport and a bounded event log — never the source of truth (`ADR-002`). The MVP

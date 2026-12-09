@@ -1,0 +1,91 @@
+# AgentFlow — the in-cluster alert rules for the Kubernetes path (S15-55).
+#
+# WHY these rules live here and not in
+# infra/observability/grafana/provisioning/alerting/kafka-alerts.yaml: the
+# two alert stores evaluate against different metric stores. The Compose
+# Grafana rules evaluate against the Compose Prometheus (the app's own
+# meters + the kafka_exporter/JMX exporters) — that store never sees
+# node_filesystem_* (S15-54 measured: the Compose host's node-exporter
+# produced zero series, and even a working one would report on a DIFFERENT
+# host than the kind cluster). A node-disk rule in the Compose store could
+# never fire — the same dead-rule posture S15-54 rejected for the certificate
+# rules. The in-cluster Prometheus (metrics-scraper.yaml) is the store that
+# actually holds the kind node's filesystem series, so the rule lives there
+# and rides in via rule_files (mounted from this ConfigMap).
+#
+# The signal. Node filesystem utilization — 1 - avail/size per device,
+# aggregated max by (device, instance) so the /etc/* bind mounts and other
+# duplicate mounts of one device collapse to a single series (same semantics
+# as the Compose rules' aggregation; instance = the exporter pod IP, bounded
+# by the node count). The fstype filter drops tmpfs/overlay: neither is the
+# disk that holds broker data (the DaemonSet's collector already excludes
+# them — this is defense in depth, e.g. if a future collector change stops
+# excluding them).
+#
+# Why a NODE-level signal answers "disk pressure" here. S15-54 measured that
+# no per-PVC capacity source exists on this stack (local-path ships no volume
+# metrics, no CSI sidecar, kube-state-metrics has no capacity). The broker
+# PVCs are local-path volumes = directories on the kind node's filesystem, so
+# the node filesystem IS the disk holding the broker data — and the local-path
+# provisioner does not enforce the 10Gi PVC envelope (S15-39 storage
+# contract): an envelope-exceeding broker write fills the node disk, and this
+# rule is the backstop that sees it. The per-PVC signal remains a documented
+# follow-up (runbook, disk section) — it needs a capacity source that does not
+# exist on this stack.
+#
+# Threshold derivation (measured 2026-12-09, devlog S15-55): the kind node's
+# disk is 1007G with 49G used (df's Use% reads 4.9%; the rule expr reads
+# ~9.9% because 1 - avail/size counts the ext4 root reservation as used —
+# conservative by design); the broker's 10Gi
+# envelope is ~1% of it, so Kafka data alone cannot approach 80%. 80% leaves
+# ~200G free = 20x the envelope at fire time — far past any legitimate
+# growth, squarely into "something is filling the node disk" (a runaway log,
+# an envelope-exceeding write, an image/GC leak). for: 5m matches the repo's
+# alert convention (sustained pressure, not a momentary spike) and the
+# 15s global evaluation interval.
+#
+# Severity: warning — disk pressure is a leading indicator (the broker keeps
+# serving until the disk actually fills); the response is the runbook's
+# disk-pressure procedure (diagnose the writer, extend or clean the node
+# disk), not an incident page.
+#
+# Drill evidence: the firing drill (fill a disposable loopback ext4 volume on
+# the kind node past the threshold → pending → firing → resolve) is recorded
+# in devlog S15-55 and the runbook's disk section.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agentflow-kafka-prometheus-rules
+  namespace: monitoring
+  labels:
+    app.kubernetes.io/name: prometheus
+    app.kubernetes.io/part-of: agentflow
+    agentflow.io/component: kafka-monitoring
+data:
+  disk-pressure-rules.yaml: |
+    groups:
+      - name: agentflow-kafka-disk-pressure
+        rules:
+          - alert: AgentFlowKafkaNodeDiskPressure
+            expr: |
+              max by (device, instance) (
+                1 - (
+                  node_filesystem_avail_bytes{fstype!~"tmpfs|overlay"}
+                    /
+                  node_filesystem_size_bytes{fstype!~"tmpfs|overlay"}
+                )
+              ) > 0.80
+            for: 5m
+            labels:
+              severity: warning
+            annotations:
+              summary: "Kafka node disk pressure: {{ $labels.device }} at {{ humanizePercentage $value }} used"
+              description: >-
+                The node filesystem holding the AgentFlow Kafka broker data
+                (local-path PVCs are directories on the node disk) is above
+                80% used. The broker PVCs have no enforced size limit on this
+                stack (local-path does not enforce the 10Gi envelope), so a
+                runaway writer fills the node disk and can take the broker
+                down with it. Diagnose the writer and extend or clean the node
+                disk per the runbook.
+              runbook_url: "https://github.com/JavaCoDED78/agentflow/blob/main/docs/runbooks/kafka-operations.md#disk--pvc-pressure"
