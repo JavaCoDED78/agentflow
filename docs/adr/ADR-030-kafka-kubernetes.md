@@ -133,9 +133,10 @@ the trust chain are distributed via Secret references (§7).
 - Client authentication: **SCRAM-SHA-512** via `KafkaUser` CRs (`S15-42`, `S15-43`) — the MVP
   mechanism. Keycloak OIDC authenticates users at the API boundary; it does not imply OAuth at
   the broker, and no broker-side IdP integration is added for the MVP.
-- Authorization: *** ACLs, least privilege per runtime identity (API/outbox publisher,
-  workflow worker, ingestion worker, smoke, operations); each consumer role scoped to its own
-  consumer groups; no wildcard `*` ACL for runtime identities. The full access matrix lands in
+- Authorization: ACLs via the `simple` authorizer, least privilege per runtime identity
+  (API/outbox publisher, workflow worker, ingestion worker, smoke, operations); each consumer
+  role scoped to its own consumer groups; no wildcard `*` ACL for runtime identities. The full
+  access matrix lands in
   [`kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) with `S15-42`.
 - SCRAM passwords and certificates live in Kubernetes Secrets only — never in Git, values,
   logs or traces (invariant 8). No plaintext listener is published; credentials never travel

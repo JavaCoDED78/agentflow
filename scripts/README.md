@@ -1119,7 +1119,7 @@ What it pins over `infra/kafka/smoke/job.yaml`:
    DNS on TLS+SASL `:9093` only (no plaintext, no broker-pod direct address).
 4. **Credentials by reference only** — `sasl.jaas.config` mounted from the
    generated `agentflow-smoke` Secret (the ready-made JAAS config carries the
-   password; the raw `password***is never mounted) plus the PUBLIC
+   password; the raw `password` key is never mounted) plus the PUBLIC
    cluster-CA truststore (`ca.p12` + `ca.password`); no credential literal
    anywhere in the manifest or the embedded script.
 5. **Hardened pod** — `runAsNonRoot` 1001, no privilege escalation, all
