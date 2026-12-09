@@ -367,9 +367,9 @@ runs through the PostgreSQL outbox/inbox and idempotency (`ADR-003`/`ADR-004`), 
 from a guaranteed-retained source. PVC snapshots and the replication factor are **not
 backups** — they protect against pod/node loss, not logical corruption or deletion.
 Inter-cluster replication (MirrorMaker2) is adopted only under a separate, stated RPO/RTO
-requirement; `S15-50` lands the `kafka-recovery` runbook and the accepted policy refinement,
-and `S15-51` the upgrade order (CRD/operator → Kafka version → node pools/brokers, no
-unsupported downgrade).
+requirement; `S15-50` landed the `kafka-recovery` runbook and the accepted policy
+(`ADR-030` §12 implementation note with the measured RPO/RTO), and `S15-51` will land the
+upgrade order (CRD/operator → Kafka version → node pools/brokers, no unsupported downgrade).
 
 ---
 

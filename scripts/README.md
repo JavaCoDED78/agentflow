@@ -1385,3 +1385,83 @@ production-HA claim; the measured recovery windows (26–49 s) are warm-kind,
 measured once, recorded as targets. The full evidence, the raw run output and the
 per-scenario honest record live in
 [`docs/testing/kafka-kubernetes-failure-tests.md`](../docs/testing/kafka-kubernetes-failure-tests.md).
+
+## `kafka-recovery-drill.sh` (S15-50)
+
+The Kafka disaster-recovery + replay drill — the loss scenarios the failure drill
+(S15-49) deliberately did NOT cover: S15-49 proved restart / leader-loss /
+quorum-loss recovery WITH the volumes intact; this script proves what happens when
+the VOLUMES themselves are lost and when the whole demo cluster must be rebuilt
+from Git. Two scenarios against the committed `ha-test` profile:
+
+**R1 — single broker PVC loss.** Deletes ONE non-controller broker's PVC + pod
+together (the volume is destroyed; on kind/local-path the PV's Delete reclaim
+policy wipes the host directory). Proves: the cluster survives the 1-of-3 loss
+(`acks=all` writes keep succeeding while ISR=2 — minISR=2 is met by the
+survivors); the podset controller re-provisions an EMPTY volume (new PVC/PV uid —
+the old data is gone, not restored); replication rebuilds the lost replica from
+the survivors (ISR repairs to 3 — the measured window); zero acknowledged markers
+are lost (the ledger re-read).
+
+**R2 — full demo-cluster recreation from Git.** Two-phase deletion of the whole
+`agentflow-kafka` namespace: phase A finalizes the KafkaTopic/KafkaUser CRs while
+the namespace is still Active (a bare namespace delete deadlocks on their
+`strimzi.io/*` finalizers — the entity operators get 403 on their watches of the
+Terminating namespace; the runbook carries the emergency escape hatch), phase B
+deletes the namespace (brokers, PVCs, topics, users, secrets, netpols — everything
+Strimzi generated). Then rebuilds from the committed Git surface in the
+documented order: namespace → **pinned Helm re-apply of the operator release**
+(the chart renders the operator's in-namespace RoleBindings INTO the watched
+namespace — the deletion destroyed them and the committed manifests do not
+carry them; without them the operator is 403-forbidden on every resource in the
+namespace and cannot reconcile — found by the first live run) → operator
+restart (deterministic watch recovery) → JMX ConfigMap → node pool → Kafka CR →
+HA durability overlay → topics → users → NetworkPolicies. Proves: the cluster becomes Ready
+again and the committed surface is restored exactly (topic set + user set equal to
+the pre-disaster snapshot, overlay effective, PVCs Bound); broker data is NOT
+restored (all 3 PV uids changed — fresh empty local-path volumes); the repo's own
+promotion gate (`kafka-smoke.sh`, GATE A + GATE B) passes on the recreated
+cluster; and a fresh drill-identity TLS+SASL round-trip works against the
+REGENERATED cluster CA (old trust material is stale after a rebuild — clients must
+re-mount the new Secret).
+
+```bash
+bash scripts/k8s/kafka-recovery-drill.sh
+bash scripts/k8s/kafka-recovery-drill.sh --skip-recreate   # R1 only
+bash scripts/k8s/kafka-recovery-drill.sh --help
+```
+
+The pre-flight (P1–P12) requires the committed `ha-test` stack applied and Ready
+BEFORE anything is destroyed — the drill never starts against an unhealthy cluster;
+P12 additionally requires the helm CLI, the `strimzi` repo and the live operator
+release at the pinned chart version (the R2 recreation re-applies it; `--skip-recreate`
+does not need helm).
+Observation channels: the per-partition Leader/Replicas/Isr `--describe` over a
+dedicated recovery identity (the narrowest scratch ACLs: Write/Read/Describe/
+DescribeConfigs on one topic, Read/Describe on one group prefix), the broker JMX
+exporter (localhost:9404 inside each broker pod; `ActiveControllerCount`
+identifies the controller-leader victim without any Kafka ACL) and the Kafka CR
+Ready condition (logged; the deterministic claims are the ISR/produce/PV-uid
+assertions, never the condition-flip timing). Everything scratch (the drill
+KafkaTopic CR, the KafkaUser + generated Secret, the hardened digest-pinned client
+pod) is deleted by an EXIT trap on every exit path; R2's namespace deletion is by
+design (the committed demo surface lives entirely inside it) and the Strimzi
+operator + CRDs in `strimzi-system` are never touched. No credential material is
+ever printed: the client config is assembled inside the pod from mounted Secret
+files. Exit 0 — all executed scenarios passed (skips reported, never faked);
+exit 1 — a scenario (or the pre-flight) failed, diagnostics printed; exit 2 —
+usage / missing tool / unreachable cluster. Safe to re-run: R2 recreates the
+namespace from Git by design.
+
+**Honest limits.** kind is a SINGLE node: "full cluster loss" is a pod-level
+disaster, not a zone/region disaster; the RTO numbers are warm-kind observations,
+targets — never production guarantees. local-path provisioning has no snapshots
+at all; on a real cluster a PVC snapshot is a crash-consistent log COPY — still
+not a backup (logical corruption/deletion replicates into it). Git recreation
+restores SHAPE + IDENTITIES, never DATA: SCRAM credentials and the cluster CA are
+REGENERATED, and broker logs come back empty. Events published but not yet
+consumed are LOST from Kafka on a full cluster loss — delivery recovery is the
+outbox republish + the workflow recovery scheduler over PostgreSQL state
+(ADR-030 §12); the drill proves the mechanism boundary, not a business replay.
+The policy, the runbook and the recorded evidence live in
+[`docs/runbooks/kafka-recovery.md`](../docs/runbooks/kafka-recovery.md).

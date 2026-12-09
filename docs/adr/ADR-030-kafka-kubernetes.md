@@ -218,6 +218,22 @@ Upgrade order (CRD/operator → Kafka version → node pools/brokers; no unsuppo
 pod/node loss, not logical corruption or deletion. No exactly-once promise is made anywhere
 (invariant 3).
 
+**Implementation note (S15-50).** The accepted policy above is recorded with measured evidence in
+[`docs/runbooks/kafka-recovery.md`](../runbooks/kafka-recovery.md) (scenario A/B procedures, the
+scripted drill `scripts/k8s/kafka-recovery-drill.sh`, the RPO/RTO reconciliation). The live drill
+on kind (2026-12-09, `ha-test`: 38 checks, 0 failed) measured **RPO = 0 for acknowledged
+(`acks=all`) events** under `min.insync.replicas=2` and **RTO ≈ 2.5 min** (single-volume loss, ISR
+fully repaired) / **≈ 3.1 min end-to-end** (total namespace loss, rebuild from Git + promotion gate
+green) — test-environment envelopes, not SLAs. Two operational findings are now part of the
+runbook: (1) a bare namespace delete deadlocks on the Strimzi topic/user finalizers — the
+two-phase deletion (finalize the CRs while the namespace is still Active, then delete the
+namespace) is the documented procedure; (2) the chart renders the operator's in-namespace
+RoleBindings INTO the watched namespace, so a namespace-only loss destroys them too — the rebuild
+re-applies the pinned Helm release first. The replay boundary is unchanged: broker-side replay is
+bounded by retention (7 days); after a total-loss rebuild the window is empty by construction and
+delivery recovery runs through the PostgreSQL outbox/inbox (the runnable check is the messaging
+reliability IT).
+
 **13. Out of MVP scope.**
 
 Kafka Connect, MirrorMaker2 and Schema Registry are not added without a separate use case: a

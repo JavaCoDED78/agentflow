@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S15-50 — Kafka disaster recovery and replay policy: the recovery runbook + the two-scenario drill** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-50--kafka-disaster-recovery-and-replay-policy-the-recovery-runbook-the-two-scenario-drill-script-and-the-accepted-policy-p1)
 - **S15-49 — Kafka failure drill: broker restart, node loss, KRaft failover, lag drain and the local-no-HA contrast** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-49--kafka-failure-drill-broker-restart-node-loss-kraft-failover-lag-drain-and-the-local-no-ha-contrast-p0)
 - **S15-48 — Kafka provisioning and end-to-end smoke: the correlation smoke Job, the orchestration script and the gate** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-48--kafka-provisioning-and-end-to-end-smoke-the-correlation-smoke-job-the-orchestration-script-and-the-gate-p0)
 - **S15-47 — Kafka dashboards and alerts as code: the agentflow-kafka-cluster dashboard + six cluster rules + the kafka-operations runbook** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-47--kafka-dashboards-and-alerts-as-code-the-agentflow-kafka-cluster-dashboard--six-cluster-rules--the-kafka-operations-runbook-p0)
