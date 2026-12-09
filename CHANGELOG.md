@@ -267,6 +267,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **Temurin base-image follow-up — CVE-2026-136270: the temporary build-time glibc upgrade replaces the waiver** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#temurin-base-image-follow-up--cve-2026-136270-the-temporary-build-time-glibc-upgrade-replaces-the-waiver)
 - **S14-11 — Dependency CVE fixes for the security gate (follow-up)** — [detailed](docs/devlog/sprint-14-resilience.md#s14-11-follow-up--dependency-cve-fixes-the-scan-gate-now-passes)
 - **tenant is resolved from the verified TenantContext at every business endpoint** — [detailed](docs/adr/ADR-026-tenant-context-http-edges.md)
 - **S04-10 — acceptance criterion is now pinned by a boot regression test (ProductionProfileSecurityTest)** — [detailed](docs/security/tenant-claim.md)

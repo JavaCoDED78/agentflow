@@ -47,6 +47,19 @@ LABEL org.opencontainers.image.title="agentflow-app" \
       org.opencontainers.image.description="AgentFlow modular monolith: api / workflow-worker / ingestion-worker roles from one image" \
       org.opencontainers.image.source="https://github.com/JavaCoDED78/agentflow"
 
+# Temporary CVE remediation (CVE-2026-136270, HIGH): the digest-pinned Temurin
+# base below was built 2026-11-20 and predates the libc fix that is now in the
+# Ubuntu archive (2.43-2ubuntu2.8). Upgrade the four glibc source packages at
+# build time so the shipped image carries the fix immediately — the CI image
+# scan fails closed on unwaived HIGH findings. This layer is deliberate and
+# temporary: when a Temurin rebuild carries the fixed libc, bump the base
+# digest to that build and remove this layer in the same PR.
+RUN apt-get update \
+      && apt-get install -y --no-install-recommends \
+           libc6 libc-bin locales libc-gconv-modules-extra \
+      && apt-get clean \
+      && rm -rf /var/lib/apt/lists/*
+
 # Non-root runtime user: a dedicated, system-scoped user/group (uid/gid 10001)
 # with no home directory and a nologin shell — the process runs with no root
 # privileges and cannot log in as itself. The app never writes a home directory.
