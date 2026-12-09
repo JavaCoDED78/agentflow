@@ -150,7 +150,11 @@ All claims below were exercised against the live stack
 ## Known gaps (deliberate, not omissions)
 
 - **Disk/PVC utilization** is not a broker JMX metric — it stays a host/node-
-  level concern (S15-47).
+  level concern (S15-47). S15-54 closed it as an explicit N/A for the local
+  profile (node-exporter reads no filesystem on the Docker Desktop / WSL2 dev
+  host; the Kubernetes path has no clean per-PVC source), so the manual
+  diagnostics carry the signal; the Kubernetes/production metric sources are
+  follow-up task S15-55.
 - **`election-latency-avg/max` are NaN** until the first leader election
   (a fresh single-node cluster never elects); comparison-based alerts simply
   never fire on NaN — the safe direction.

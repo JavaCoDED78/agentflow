@@ -25,11 +25,14 @@
 # These six rules are the broker-side counterpart of the S13-17 app-side set
 # (agentflow-alerts.yaml); the app-side rules (outbox age, processing failures,
 # DLQ, lease expiry, workflow backlog) stay in that file. Runbook for all of
-# them: docs/runbooks/kafka-operations.md. Two further task-listed signals are
-# deliberate honest gaps, not omissions: disk pressure (no broker-side disk
-# metric — manual diagnostics + follow-up task S15-54) and certificate expiry
-# (no cert-expiry metric source on the local stack; the K8s Strimzi cert path
-# is S15-46+ territory — follow-up task S15-54).
+# them: docs/runbooks/kafka-operations.md. The two further task-listed signals
+# — disk pressure and certificate expiry — were investigated by S15-54 and
+# closed as explicit N/A for the local profile (host-level disk abstracted by
+# the Docker runtime; PLAINTEXT listener, no certificates): no dead rule is
+# shipped for a signal with no metric source. The manual diagnostics and the
+# retention-headroom rule carry them; the Kubernetes/production metric sources
+# (node-exporter on a Linux host, per-PVC utilization, a cert-expiry probe for
+# the Strimzi TLS path) are registered as follow-up task S15-55.
 
 apiVersion: 1
 
