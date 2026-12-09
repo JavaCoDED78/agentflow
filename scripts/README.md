@@ -1119,7 +1119,7 @@ What it pins over `infra/kafka/smoke/job.yaml`:
    DNS on TLS+SASL `:9093` only (no plaintext, no broker-pod direct address).
 4. **Credentials by reference only** — `sasl.jaas.config` mounted from the
    generated `agentflow-smoke` Secret (the ready-made JAAS config carries the
-   password; the raw `password***is never mounted) plus the PUBLIC
+   password; the raw `password` key is never mounted) plus the PUBLIC
    cluster-CA truststore (`ca.p12` + `ca.password`); no credential literal
    anywhere in the manifest or the embedded script.
 5. **Hardened pod** — `runAsNonRoot` 1001, no privilege escalation, all
@@ -1348,3 +1348,40 @@ production guarantee. The drill does not delete the live Cluster's PVC; it verif
 recovery path (a fresh Cluster rebuilt from the backup lands on identical committed data
 and is reachable through the RW service with the app credential), not the PVC-loss
 mechanical restart itself.
+
+## `kafka-failure-drill.sh` (S15-49)
+
+The Kafka failure drill — the deep quorum/failover counterpart of `kafka-smoke.sh`
+(S15-48's gate reserved it explicitly). Against the committed `ha-test` profile it
+runs the task's injections plus the lag-drain measurement: S1 single-broker pod
+restart (volume identity via the PVC uid, ISR repair, zero acknowledged loss),
+S2 controller-leader loss (raft epoch advance, leader re-election with 0
+leaderless partitions, `acks=all` write continuity at ISR=2, live consumer group
+unaffected), S3 two-of-three quorum loss (fail-closed: no acknowledgement while
+ISR<minISR, recovery re-forms the quorum, zero acknowledged loss), S4 the
+single-node `local`-profile contrast on a throwaway scratch cluster (full
+downtime, PVC survival, complete teardown with the PVC GC'd), and D the
+post-recovery consumer-lag drain against real consumer-group offsets (LAG 10 → 0).
+Observation channels: the deterministic produce/consume assertions (a marker
+ledger re-read after every injection), the topic `--describe` ISR/leader state and
+the JMX-exporter raft gauges; `kafka-metadata-quorum` over the drill identity is
+attempted and recorded as denied (the simple authorizer grants no cluster-level
+read) — never assumed.
+
+```bash
+bash scripts/k8s/kafka-failure-drill.sh
+bash scripts/k8s/kafka-failure-drill.sh --help
+```
+
+Everything it creates is scratch (the drill KafkaTopic CR, the drill KafkaUser +
+generated Secret, the hardened digest-pinned client pod, and for S4 a whole
+scratch single-node cluster) and is deleted by an EXIT trap on every exit path;
+the committed stack is never torn down, and no catalogue topic or runtime
+identity is touched at any point. Exit 0 — PASS (38 checks in the recorded run);
+any other exit is a FAIL with the named failed checks listed by the summary.
+
+**Honest limits.** Single-node kind cluster — a pod-level quorum demo, never a
+production-HA claim; the measured recovery windows (26–49 s) are warm-kind,
+measured once, recorded as targets. The full evidence, the raw run output and the
+per-scenario honest record live in
+[`docs/testing/kafka-kubernetes-failure-tests.md`](../docs/testing/kafka-kubernetes-failure-tests.md).

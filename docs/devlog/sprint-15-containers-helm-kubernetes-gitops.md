@@ -4,6 +4,7 @@ Detailed per-task changelog records for the container-hardening thread. Slim one
 
 ## Contents
 
+- [S15-49 — Kafka failure drill: broker restart, node loss, KRaft failover, lag drain and the local-no-HA contrast (P0)](#s15-49--kafka-failure-drill-broker-restart-node-loss-kraft-failover-lag-drain-and-the-local-no-ha-contrast-p0)
 - [S15-48 follow-up — Kafka auth gate: credential material vs Secret-reference and runtime-expansion shapes](#s15-48-follow-up--kafka-auth-gate-credential-material-vs-secret-reference-and-runtime-expansion-shapes)
 - [S15-48 — Kafka provisioning and end-to-end smoke: the correlation smoke Job, the orchestration script and the gate (P0)](#s15-48--kafka-provisioning-and-end-to-end-smoke-the-correlation-smoke-job-the-orchestration-script-and-the-gate-p0)
 - [S15-47 — Kafka dashboards and alerts as code: the agentflow-kafka-cluster dashboard + six cluster rules + the kafka-operations runbook (P0)](#s15-47--kafka-dashboards-and-alerts-as-code-the-agentflow-kafka-cluster-dashboard--six-cluster-rules--the-kafka-operations-runbook-p0)
@@ -2766,6 +2767,33 @@ unchanged — the exporter-image digest pin stays covered by `check-kafka-monito
 `check-kafka-cluster.sh` exit 0 (all seven plantings rejected) + all ten Kafka sibling
 gates exit 0 on the follow-up tree (strimzi-operator, node-pools, cluster, storage,
 durability, topics, users, auth, helm-kafka, monitoring, network-policy).
+
+## S15-49 — Kafka failure drill: broker restart, node loss, KRaft failover, lag drain and the local-no-HA contrast (P0)
+
+**Task (plan, S15-49):** «проверить broker restart, node loss и KRaft failover» — the deep quorum drill S15-48's promotion gate explicitly reserved ("the deep failover drill is S15-49"). On the committed `ha-test` profile: restart a broker pod, lose a broker node, lose the controller/combined node, lose two-of-three quorum — verifying KRaft quorum survival, leader election, ISR changes, partition availability, producer acks/retries, consumer continuity and PVC restoration; measuring recovery time and the lag drain; contrasting the single-node `local` shape (documented as never demonstrating HA). Acceptance: the HA profile keeps availability within the expected failure model, no acknowledged critical event is lost, recovery and lag drain are measured. Result: `docs/testing/kafka-kubernetes-failure-tests.md` with raw evidence and RTO observations.
+
+### What landed
+
+**scripts/k8s/kafka-failure-drill.sh** (new) — the drill script. Preflight (P1–P10) against the committed `ha-test` stack (namespace, operator Ready, CR Ready, pool replicas/nodeIds, the HA durability overlay minISR=2/RF3, the JMX ConfigMap, PVCs Bound, the digest match, bootstrap 9093). Scratch surface: the drill topic (`agentflow.s15-49-drill.v1`, 3 partitions, inheriting RF3/minISR2), the drill KafkaUser (SCRAM-SHA-512; topic Write/Read/Describe/**DescribeConfigs** — the Kafka 4.x `kafka-topics --describe` tool fetches topic configs internally, the S15-42 ops-identity shape; group Read/Describe under the drill prefix) and a hardened digest-pinned client pod (configs assembled inside the pod, credential values never printed). Baseline B1–B5 before any injection (TLS+SASL round-trip, topic describe, the controller leader via the JMX gauges cross-checked with `ActiveControllerCount`, the `kafka-metadata-quorum` attempt recorded as denied by the simple authorizer, the shared 20-marker baseline batch). Then the S1–S3 injections on the live cluster, each followed by a health gate (CR Ready, 3/3 pods Ready, ISR=3) before the next scenario proceeds; every acknowledged marker is carried in a ledger and re-read after each injection (the zero-loss claim). D measures the lag drain on the recovered cluster right after S3 (real consumer-group offsets: LAG 10 → 0). S4 builds the single-node contrast on a throwaway scratch cluster (PLAINTEXT 9092, the `local`-profile shape) and tears it down completely (the PVC is GC'd with the pool). Everything scratch is deleted by an EXIT trap on every exit path; the committed stack is never torn down; no catalogue topic or runtime identity is touched.
+
+**docs/testing/kafka-kubernetes-failure-tests.md** (new) — the evidence document (the S15-34 PostgreSQL drill family sibling): what each drill proves, the raw run output, the measured summary (S1 restart 26.1 s pod-Ready / ISR=3 +7.8 s after Ready; S2 controller failover 4.9 s epoch 6→7, `acks=all` continuity at ISR=2, the live consumer group unaffected; S3 quorum-loss recovery 48.7 s, fail-closed window, zero acknowledged loss; S4 full downtime 27.1 s, PVC survives and re-attaches; D LAG 10→0 in a 23.6 s window), how to re-run, and the honest limits (pod-level quorum demo on a single kind node, measured-once targets, the S3 single-probe window caveat, the bounded rebalance observation, `kafka-metadata-quorum` denied by design, no exactly-once claim, netpol out of scope).
+
+**Docs sync** — `docs/testing/README.md` (the Kafka failure-drill row beside the PostgreSQL infra-recovery row), `scripts/README.md` (the drill section after the recovery drills), `docs/architecture/kafka-kubernetes.md` (§11 landing map: the S15-49 landed marker), `docs/adr/ADR-030-kafka-kubernetes.md` (the follow-up pointer now records the landed doc).
+
+### Verification (live drill — 2026-12-09, kind node v1.37.0, Strimzi operator 1.3.1, Kafka 4.3.1 / metadata 4.3-IV0)
+
+- `bash scripts/k8s/kafka-failure-drill.sh`: **38 passed, 0 skipped, 0 failed, exit 0** — S1/S2/S3/S4/D all PASS, every health gate green, the ledger zero-loss holds across all injections (28/28 at the S1 check, 39/39 after S2, 45/45 critical after S3, 8/8 across the S4 outage, 10/10 through the D drain).
+- The live runs found and fixed the drill's own defects before the recorded run (exactly what a live drill is for; all fixed in the same change): the topic-observation helpers were missing `--bootstrap-server` (the first live run failed B2 with "must be specified --bootstrap-server"); the drill identity lacked `DescribeConfigs` — the Kafka 4.x `kafka-topics --describe` fetches topic configs internally and the simple authorizer denied the describe with `TopicAuthorizationException` (the S15-42 ops manifest documents the same shape; fixed by extending the drill ACLs); and the lag-drain parser read the wrong `kafka-consumer-groups --describe` columns (the topic is `$2`, the LAG is `$6` — the first recorded attempt measured LAG=0 against an expected 10 while the delivery side was already 10/10). The final run is the clean full pass above.
+- Residue: after the run, zero drill resources in the namespace (client pod, KafkaTopic CR, KafkaUser CR, the scratch Kafka CR/PVC) and the committed stack intact (3/3 brokers Ready, CR Ready) — verified by live `kubectl` probes.
+- `bash -n` clean on the script; the `--help` contract verified.
+
+### Honest limits (not done, deliberately)
+
+- **Single-node kind cluster** — the 3-member quorum and RF3 replication are exercised at pod level on one host; a host/zone-level failure is not simulated, and every RTO number (26–49 s) is a warm-kind measured-once target, never a production guarantee (`prod-like` stays documented, ADR-030 §4).
+- **The S3 fail-closed window is one observed probe** — the first acks=all probe landed in the ISR<2 window and failed (no unsafe acknowledgement); the bounded probe loop then stopped once recovery became observable. The configuration contract (minISR=2 + acks=all) is additionally proven by S2 (writes keep succeeding at ISR=2).
+- **Consumer rebalance is a bounded observation** — one live group consuming three post-failure markers across the loss (no restart, no loss), not a sustained rebalance-protocol trace.
+- **`kafka-metadata-quorum` stays unavailable to runtime identities** — the simple authorizer denies the cluster-level read; the JMX-exporter gauges are the quorum channel (recorded as a NOTE, never assumed).
+- **The application-level delivery contract is not re-proven here** — outbox/inbox, at-least-once and DLQ behavior live in `docs/testing/failure-matrix.md` and the Testcontainers suites; this drill is the infrastructure layer.
 
 ## S15-48 — Kafka provisioning and end-to-end smoke: the correlation smoke Job, the orchestration script and the gate (P0)
 

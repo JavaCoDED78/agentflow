@@ -133,9 +133,10 @@ the trust chain are distributed via Secret references (§7).
 - Client authentication: **SCRAM-SHA-512** via `KafkaUser` CRs (`S15-42`, `S15-43`) — the MVP
   mechanism. Keycloak OIDC authenticates users at the API boundary; it does not imply OAuth at
   the broker, and no broker-side IdP integration is added for the MVP.
-- Authorization: *** ACLs, least privilege per runtime identity (API/outbox publisher,
-  workflow worker, ingestion worker, smoke, operations); each consumer role scoped to its own
-  consumer groups; no wildcard `*` ACL for runtime identities. The full access matrix lands in
+- Authorization: ACLs via the `simple` authorizer, least privilege per runtime identity
+  (API/outbox publisher, workflow worker, ingestion worker, smoke, operations); each consumer
+  role scoped to its own consumer groups; no wildcard `*` ACL for runtime identities. The full
+  access matrix lands in
   [`kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) with `S15-42`.
 - SCRAM passwords and certificates live in Kubernetes Secrets only — never in Git, values,
   logs or traces (invariant 8). No plaintext listener is published; credentials never travel
@@ -290,7 +291,7 @@ Schema Registry is a later increment after a stable envelope (`kafka-topics.md`)
     users/ACL, TLS/SASL, Spring Kafka client wiring, NetworkPolicy, metrics, dashboards/alerts,
     smoke, failover tests, DR policy + runbook, upgrades, Argo CD, operations guide).
   - The access matrix (per-identity ACLs) lands in `kafka-kubernetes.md` with `S15-42`; the
-    failure-test doc lands with `S15-49`; the runbooks (`kafka-operations`, `kafka-recovery`,
+    failure-test doc landed with `S15-49` (`docs/testing/kafka-kubernetes-failure-tests.md`); the runbooks (`kafka-operations`, `kafka-recovery`,
     `kafka-upgrade`) and the operations-guide extension of `kafka-kubernetes.md` land with
     `S15-53`.
   - Version bumps (Strimzi, Kafka, Kubernetes) are coordinated PRs updating the Compose pin,
