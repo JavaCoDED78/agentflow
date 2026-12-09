@@ -19,20 +19,24 @@
 # kafka_brokers). The replication rules read 0 at RF=1/min-ISR=1 (S15-40) and
 # arm with HA profiles. The lag rule keeps the S13-17 baseline unit on purpose:
 # the S13-24 drill measured a 7-record transient backlog (never alerted); idle
-# groups read 0. Disk/PVC pressure has NO rule — there is no broker-side disk
-# metric (gap recorded in docs/runbooks/kafka-operations.md).
+# groups read 0. Disk/PVC pressure has NO broker-side rule (no broker-side
+# disk metric — gap recorded in docs/runbooks/kafka-operations.md); the
+# Kubernetes path carries the node-level rule `AgentFlowKafkaNodeDiskPressure`
+# in-cluster instead (S15-55, infra/kafka/monitoring/alert-rules.yaml).
 #
 # These six rules are the broker-side counterpart of the S13-17 app-side set
 # (agentflow-alerts.yaml); the app-side rules (outbox age, processing failures,
 # DLQ, lease expiry, workflow backlog) stay in that file. Runbook for all of
 # them: docs/runbooks/kafka-operations.md. The two further task-listed signals
-# — disk pressure and certificate expiry — were investigated by S15-54 and
-# closed as explicit N/A for the local profile (host-level disk abstracted by
-# the Docker runtime; PLAINTEXT listener, no certificates): no dead rule is
-# shipped for a signal with no metric source. The manual diagnostics and the
-# retention-headroom rule carry them; the Kubernetes/production metric sources
-# (node-exporter on a Linux host, per-PVC utilization, a cert-expiry probe for
-# the Strimzi TLS path) are registered as follow-up task S15-55.
+# — disk pressure and certificate expiry — were investigated by S15-54 (local
+# profile closed as N/A: host-level disk abstracted by the Docker runtime;
+# PLAINTEXT listener, no certificates) and by S15-55 (Kubernetes path: the
+# node-disk-pressure rule is wired in-cluster with a node-exporter source and
+# a drill-verified firing path — infra/kafka/monitoring/alert-rules.yaml; the
+# cert-expiry signal was measured on the live cluster and closed as N/A for
+# this stack with a registered production follow-up). No dead rule is shipped
+# for a signal with no metric source on either profile; the manual
+# diagnostics and the retention-headroom rule carry the gaps.
 
 apiVersion: 1
 

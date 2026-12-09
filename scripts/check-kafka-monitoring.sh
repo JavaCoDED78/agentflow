@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 #
-# AgentFlow Kafka monitoring gate (S15-46).
+# AgentFlow Kafka monitoring gate (S15-46; the disk-pressure surface added
+# by S15-55).
 #
 # Asserts the acceptance criteria of S15-46 — the Kubernetes metrics path is
 # version-controlled, digest-pinned, least-privilege and bounded at the source,
-# without ever carrying a credential or opening an external path:
+# without ever carrying a credential or opening an external path — plus the
+# S15-55 node-disk signal (node-exporter source + in-cluster alert rules):
 #
 #   1. kafka.yaml monitoring surface — spec.kafka.metricsConfig (the
 #      broker-side javaagent: type jmxPrometheusExporter + the ConfigMap ref)
@@ -19,24 +21,40 @@
 #      NO hostPort/jmxUrl (the javaagent runs inside the broker JVM), the twin
 #      keeps its hostPort (the standalone sidecar needs it).
 #   3. Scrape config — ConfigMap agentflow-kafka-prometheus-config (monitoring
-#      ns): the job set is exactly {kafka-jmx-exporter, kafka-exporter}, 15s
-#      interval, SD role: pod scoped to agentflow-kafka ONLY, relabel keeps the
-#      Strimzi pod labels + the tcp-prometheus port name, bounded identity
-#      labels (cluster fixed, broker = pod-set name), NO metric_relabel_configs
-#      (series bounded at the SOURCE).
+#      ns): the job set is exactly {kafka-jmx-exporter, kafka-exporter,
+#      node-exporter}, 15s interval, SD role: pod scoped to agentflow-kafka
+#      ONLY for the Kafka jobs (the node-exporter job discovers via dns_sd —
+#      a non-Kafka job must not widen the pod-discovery RBAC surface), relabel
+#      keeps the Strimzi pod labels + the tcp-prometheus port name, bounded
+#      identity labels (cluster fixed, broker = pod-set name), NO
+#      metric_relabel_configs (series bounded at the SOURCE), rule_files pinned
+#      to /etc/prometheus/rules/*.yaml (the in-cluster rules mount, S15-55).
 #   4. Scraper workload + RBAC — Namespace monitoring; ServiceAccount; the SD
 #      Role lives in the TARGET namespace with pods get/list/watch ONLY;
 #      cross-namespace RoleBinding subject; ClusterIP Service; Deployment with
 #      the SAME digest pin as the Compose Prometheus (cross-checked between the
 #      two files), pinned resources, probes, runAsNonRoot. No ClusterRole/
 #      ClusterRoleBinding, no Ingress/NodePort/LoadBalancer in the directory.
-#   5. No credential material in infra/kafka/monitoring/ or kafka.yaml.
-#   6. Self-tests — planted tampering (a floating tag, an unbounded regex, a
+#   5. Node-exporter manifest (S15-55) — headless Service + DaemonSet in
+#      monitoring: digest-pinned image, non-root, drop ALL, read-only rootfs,
+#      read-only hostPath mounts, no privileged/hostNetwork/hostPort, pinned
+#      resources + probes, and the collector exclusions that bound the label
+#      surface (no sandbox/pod UUIDs — invariant 9).
+#   6. Alert rules (S15-55) — ConfigMap agentflow-kafka-prometheus-rules:
+#      the disk-pressure rule shape (alert name, node_filesystem expr,
+#      sustained for >= 1m, severity in the allowed set, summary/description/
+#      runbook_url annotations) + the cross-check that the scraper mounts the
+#      ConfigMap at the rule_files directory.
+#   7. No credential material in infra/kafka/monitoring/ or kafka.yaml.
+#   8. Self-tests — planted tampering (a floating tag, an unbounded regex, a
 #      metricsConfig type flip, a wrong-level kafkaExporter, twin drift, a
 #      hostPort plant, an SD namespace widening, a job rename, a verbs
 #      wildcard, a planted ClusterRole, a scraper image flip, a planted
-#      credential, a planted NodePort) must ALL be rejected. A gate that
-#      cannot fail is not a gate.
+#      credential, a planted NodePort, a node-exporter floating tag /
+#      privileged plant / writable hostPath, a rules severity flip / missing
+#      for / wrong runbook / renamed alert, an RBAC-widening node-exporter
+#      job, a wrong dns name, a rule_files path flip, a rules-volume rename)
+#      must ALL be rejected. A gate that cannot fail is not a gate.
 #
 # Exit 0 — all checks pass.
 #         Exit 1 — any check fails.
@@ -58,6 +76,8 @@ JMX_CM="$MON_DIR/jmx-exporter-configmap.yaml"
 JMX_TWIN="$MON_DIR/jmx-exporter-kafka.yaml"
 SCRAPE_CM="$MON_DIR/scrape-config.yaml"
 SCRAPER="$MON_DIR/metrics-scraper.yaml"
+NODE_EXPORTER="$MON_DIR/node-exporter.yaml"
+RULES_CM="$MON_DIR/alert-rules.yaml"
 NS_MANIFEST="$MON_DIR/namespace.yaml"
 COMPOSE="$ROOT/infra/compose/docker-compose.yml"
 
@@ -66,7 +86,7 @@ fail() { printf '  FAIL: %s\n' "$*" >&2; exit 1; }
 die() { echo "ERROR: $*" >&2; exit 2; }
 
 usage() {
-  sed -n '2,47p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,65p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -94,7 +114,7 @@ fi
   || die "no Python interpreter with PyYAML found (tried python3, python, python3.11, python3.12) — set AGENTFLOW_GATE_PYTHON to a yaml-capable interpreter"
 log "interpreter: $GATE_PYTHON ($("$GATE_PYTHON" -c 'import yaml; print("PyYAML", yaml.__version__)' 2>/dev/null))"
 
-for f in "$KAFKA_CR" "$JMX_CM" "$JMX_TWIN" "$SCRAPE_CM" "$SCRAPER" "$NS_MANIFEST" "$COMPOSE"; do
+for f in "$KAFKA_CR" "$JMX_CM" "$JMX_TWIN" "$SCRAPE_CM" "$SCRAPER" "$NODE_EXPORTER" "$RULES_CM" "$NS_MANIFEST" "$COMPOSE"; do
   [ -f "$f" ] || die "required file $f is missing"
 done
 
@@ -209,8 +229,11 @@ PYV2
 read -r -d '' V_SCRAPE <<'PYV3' || true
 import yaml
 
-EXPECTED_JOBS = {'kafka-jmx-exporter', 'kafka-exporter'}
+EXPECTED_JOBS = {'kafka-jmx-exporter', 'kafka-exporter', 'node-exporter'}
+KAFKA_JOBS = {'kafka-jmx-exporter', 'kafka-exporter'}
 COMPONENT_BY_JOB = {'kafka-jmx-exporter': 'kafka', 'kafka-exporter': 'kafka-exporter'}
+NE_DNS_NAME = 'agentflow-kafka-node-exporter.monitoring.svc.cluster.local'
+RULES_GLOB = '/etc/prometheus/rules/*.yaml'
 
 def validate_scrape(text):
     errors = []
@@ -234,40 +257,271 @@ def validate_scrape(text):
     glob = cfg.get('global') or {}
     if glob.get('scrape_interval') != '15s':
         errors.append('global.scrape_interval must be 15s (the repo-wide convention; got %r)' % glob.get('scrape_interval'))
+    # rule_files (S15-55): the in-cluster alert rules mount — the scraper's
+    # rules volume must land on the same directory (cross-checked in Gate 6).
+    rf = cfg.get('rule_files')
+    if not isinstance(rf, list) or rf != [RULES_GLOB]:
+        errors.append('rule_files must be exactly [%r] (the in-cluster rules mount; got %r)' % (RULES_GLOB, rf))
     jobs = cfg.get('scrape_configs') or []
     names = [j.get('job_name') for j in jobs]
     if set(names) != EXPECTED_JOBS:
         errors.append('job set must be exactly %s (got %r)' % (sorted(EXPECTED_JOBS), sorted(names)))
     for job in jobs:
         jn = job.get('job_name')
-        sds = job.get('kubernetes_sd_configs') or []
-        if len(sds) != 1 or sds[0].get('role') != 'pod':
-            errors.append('job %s: exactly one kubernetes_sd_configs with role: pod expected' % jn)
-            continue
-        ns = ((sds[0].get('namespaces') or {}).get('names')) or []
-        if ns != ['agentflow-kafka']:
-            errors.append('job %s: SD must be scoped to the agentflow-kafka namespace only (got %r)' % (jn, ns))
-        keeps = {}
-        targets = {}
-        for r in (job.get('relabel_configs') or []):
-            if r.get('action') == 'keep':
-                keeps[(r.get('source_labels') or [''])[0]] = r.get('regex')
-            elif r.get('target_label'):
-                targets[r.get('target_label')] = r
-        if keeps.get('__meta_kubernetes_pod_label_strimzi_io_cluster') != 'agentflow-kafka':
-            errors.append('job %s: must keep only strimzi.io/cluster=agentflow-kafka pods' % jn)
-        if keeps.get('__meta_kubernetes_pod_label_strimzi_io_component_type') != COMPONENT_BY_JOB.get(jn):
-            errors.append('job %s: component-type keep must be %r (got %r)' % (jn, COMPONENT_BY_JOB.get(jn), keeps.get('__meta_kubernetes_pod_label_strimzi_io_component_type')))
-        if keeps.get('__meta_kubernetes_pod_container_port_name') != 'tcp-prometheus':
-            errors.append('job %s: must keep only the tcp-prometheus container port (9404)' % jn)
-        if (targets.get('cluster') or {}).get('replacement') != 'agentflow-kafka':
-            errors.append('job %s: cluster label must be replaced with the fixed agentflow-kafka value' % jn)
-        if (targets.get('broker') or {}).get('source_labels') != ['__meta_kubernetes_pod_name']:
-            errors.append('job %s: broker label must come from __meta_kubernetes_pod_name (the bounded pod-set name)' % jn)
         if 'metric_relabel_configs' in job:
             errors.append('job %s: metric_relabel_configs must stay absent — series are bounded at the SOURCE (closed rule set + exporter filters)' % jn)
+        if jn in KAFKA_JOBS:
+            sds = job.get('kubernetes_sd_configs') or []
+            if len(sds) != 1 or sds[0].get('role') != 'pod':
+                errors.append('job %s: exactly one kubernetes_sd_configs with role: pod expected' % jn)
+                continue
+            ns = ((sds[0].get('namespaces') or {}).get('names')) or []
+            if ns != ['agentflow-kafka']:
+                errors.append('job %s: SD must be scoped to the agentflow-kafka namespace only (got %r)' % (jn, ns))
+            keeps = {}
+            targets = {}
+            for r in (job.get('relabel_configs') or []):
+                if r.get('action') == 'keep':
+                    keeps[(r.get('source_labels') or [''])[0]] = r.get('regex')
+                elif r.get('target_label'):
+                    targets[r.get('target_label')] = r
+            if keeps.get('__meta_kubernetes_pod_label_strimzi_io_cluster') != 'agentflow-kafka':
+                errors.append('job %s: must keep only strimzi.io/cluster=agentflow-kafka pods' % jn)
+            if keeps.get('__meta_kubernetes_pod_label_strimzi_io_component_type') != COMPONENT_BY_JOB.get(jn):
+                errors.append('job %s: component-type keep must be %r (got %r)' % (jn, COMPONENT_BY_JOB.get(jn), keeps.get('__meta_kubernetes_pod_label_strimzi_io_component_type')))
+            if keeps.get('__meta_kubernetes_pod_container_port_name') != 'tcp-prometheus':
+                errors.append('job %s: must keep only the tcp-prometheus container port (9404)' % jn)
+            if (targets.get('cluster') or {}).get('replacement') != 'agentflow-kafka':
+                errors.append('job %s: cluster label must be replaced with the fixed agentflow-kafka value' % jn)
+            if (targets.get('broker') or {}).get('source_labels') != ['__meta_kubernetes_pod_name']:
+                errors.append('job %s: broker label must come from __meta_kubernetes_pod_name (the bounded pod-set name)' % jn)
+        elif jn == 'node-exporter':
+            # S15-55: dns_sd over the headless Service — deliberately NOT
+            # kubernetes_sd: a non-Kafka job must not widen the scraper's
+            # pod-discovery RBAC surface, and DNS needs no token at all.
+            if 'kubernetes_sd_configs' in job:
+                errors.append('job node-exporter: kubernetes_sd_configs planted — a non-Kafka job must not widen the scraper\'s pod-discovery RBAC surface (dns_sd over the headless Service needs none)')
+            sds = job.get('dns_sd_configs') or []
+            if len(sds) != 1:
+                errors.append('job node-exporter: exactly one dns_sd_configs expected (got %d)' % len(sds))
+            else:
+                d = sds[0]
+                if d.get('names') != [NE_DNS_NAME]:
+                    errors.append('job node-exporter: dns_sd names must be exactly [%r] (the headless Service FQDN; got %r)' % (NE_DNS_NAME, d.get('names')))
+                if d.get('port') != 9100:
+                    errors.append('job node-exporter: dns_sd port must be 9100 (got %r)' % d.get('port'))
     return errors
 PYV3
+
+# The node-exporter manifest validator (S15-55), shared by Gate 5 and the
+# self-tests: the disk-pressure source shape — headless Service + DaemonSet,
+# least privilege, bounded label surface.
+read -r -d '' V_NODE_EXPORTER <<'PYNE' || true
+import re, yaml
+
+def validate_node_exporter(text):
+    errors = []
+    try:
+        docs = [d for d in yaml.safe_load_all(text) if isinstance(d, dict)]
+    except Exception as e:
+        return ['node-exporter manifest is not valid YAML: %s' % e]
+    kinds = {}
+    for d in docs:
+        kinds.setdefault(d.get('kind'), []).append(d)
+    svcs = kinds.get('Service') or []
+    dss = kinds.get('DaemonSet') or []
+    if len(svcs) != 1 or len(dss) != 1:
+        errors.append('exactly one headless Service + one DaemonSet expected (got %d/%d)' % (len(svcs), len(dss)))
+        return errors
+    svc, ds = svcs[0], dss[0]
+    for doc, kind in ((svc, 'Service'), (ds, 'DaemonSet')):
+        md = doc.get('metadata') or {}
+        if md.get('name') != 'agentflow-kafka-node-exporter':
+            errors.append('%s name must be agentflow-kafka-node-exporter (the dns_sd target; got %r)' % (kind, md.get('name')))
+        if md.get('namespace') != 'monitoring':
+            errors.append('%s namespace must be monitoring (got %r)' % (kind, md.get('namespace')))
+    # Headless Service — dns_sd resolves one A record per DaemonSet pod.
+    sp = svc.get('spec') or {}
+    if sp.get('clusterIP') != 'None':
+        errors.append('the Service must be headless (clusterIP: None — dns_sd resolves one A record per pod; got %r)' % sp.get('clusterIP'))
+    if (sp.get('type') or 'ClusterIP') in ('NodePort', 'LoadBalancer'):
+        errors.append('Service/%s planted — the node metrics surface is in-cluster only' % sp.get('type'))
+    ports = sp.get('ports') or []
+    if not ports or ports[0].get('port') != 9100 or ports[0].get('targetPort') != 'http-metrics':
+        errors.append('the Service must expose port 9100 -> http-metrics (got %r)' % ports)
+    # Selector must match the DaemonSet pod labels (dns_sd finds the pods).
+    pod_labels = ((((ds.get('spec') or {}).get('template') or {}).get('metadata') or {}).get('labels')) or {}
+    sel = sp.get('selector') or {}
+    if not sel or any(v != pod_labels.get(k) for k, v in sel.items()):
+        errors.append('the Service selector must match the DaemonSet pod labels (got %r vs %r)' % (sel, pod_labels))
+    dsp = ds.get('spec') or {}
+    ds_sel = (dsp.get('selector') or {}).get('matchLabels') or {}
+    if not ds_sel or any(v != pod_labels.get(k) for k, v in ds_sel.items()):
+        errors.append('the DaemonSet selector must match the pod labels (got %r vs %r)' % (ds_sel, pod_labels))
+    pod_spec = (dsp.get('template') or {}).get('spec') or {}
+    containers = pod_spec.get('containers') or []
+    if len(containers) != 1:
+        errors.append('the DaemonSet must carry exactly one container')
+        return errors
+    c = containers[0]
+    img = c.get('image') or ''
+    if not re.fullmatch(r'prom/node-exporter@sha256:[0-9a-f]{64}', img):
+        errors.append('node-exporter image must be prom/node-exporter@sha256:<64-hex> (got %r) — never a floating tag' % img)
+    # Least privilege (the S15-45/46 posture).
+    if pod_spec.get('hostNetwork'):
+        errors.append('hostNetwork planted — the exporter reads the node mount table through hostPath mounts, not the node network namespace')
+    psc = pod_spec.get('securityContext') or {}
+    if psc.get('runAsNonRoot') is not True:
+        errors.append('the pod securityContext must pin runAsNonRoot: true')
+    csc = c.get('securityContext') or {}
+    if csc.get('privileged'):
+        errors.append('privileged: true planted — the exporter reads the mount table through read-only hostPath mounts')
+    if csc.get('allowPrivilegeEscalation') is not False:
+        errors.append('the container securityContext must pin allowPrivilegeEscalation: false')
+    if csc.get('readOnlyRootFilesystem') is not True:
+        errors.append('the container securityContext must pin readOnlyRootFilesystem: true')
+    if (csc.get('capabilities') or {}).get('drop') != ['ALL']:
+        errors.append('the container must drop ALL capabilities')
+    # hostPath mounts: the node root/proc/sys, read-only in the container.
+    vols = {v.get('name'): v for v in (pod_spec.get('volumes') or [])}
+    expected_paths = {'root': '/', 'proc': '/proc', 'sys': '/sys'}
+    for name, path in expected_paths.items():
+        if (vols.get(name, {}).get('hostPath') or {}).get('path') != path:
+            errors.append('volume %s must be the hostPath %s (got %r)' % (name, path, vols.get(name, {}).get('hostPath')))
+    mounts = {m.get('name'): m for m in (c.get('volumeMounts') or [])}
+    for name in expected_paths:
+        if (mounts.get(name) or {}).get('readOnly') is not True:
+            errors.append('the %s hostPath mount must be readOnly in the container' % name)
+    if any('hostPort' in p for p in (c.get('ports') or [])):
+        errors.append('hostPort planted — the node metrics surface is in-cluster only')
+    # Resources + probes.
+    res = c.get('resources') or {}
+    if 'limits' not in res or 'requests' not in res:
+        errors.append('the node-exporter container resources must be pinned (requests + limits)')
+    if not c.get('readinessProbe') or not c.get('livenessProbe'):
+        errors.append('the node-exporter container must carry readiness + liveness probes')
+    # Bounded label surface (invariant 9): the collector exclusions must drop
+    # the containerd/kubelet mount trees (sandbox/pod UUIDs would reach label
+    # values — measured on the kind node) and the pseudo filesystems.
+    args = c.get('args') or []
+    mpe = [a for a in args if a.startswith('--collector.filesystem.mount-points-exclude=')]
+    fte = [a for a in args if a.startswith('--collector.filesystem.fs-types-exclude=')]
+    if not mpe:
+        errors.append('--collector.filesystem.mount-points-exclude missing — the containerd/kubelet mount trees (sandbox/pod UUIDs) would reach label values')
+    elif 'var/lib/kubelet' not in mpe[0] or 'run/containerd' not in mpe[0]:
+        errors.append('the mount-points exclusion must cover var/lib/kubelet and run/containerd (the UUID-bearing trees; got %r)' % mpe[0])
+    if not fte:
+        errors.append('--collector.filesystem.fs-types-exclude missing — pseudo filesystems would reach label values')
+    elif 'overlay' not in fte[0]:
+        errors.append('the fs-types exclusion must cover overlay (got %r)' % fte[0])
+    return errors
+PYNE
+
+# The alert-rules validator (S15-55), shared by Gate 6 and the self-tests:
+# the disk-pressure rule shape + the scraper/rules cross-checks.
+read -r -d '' V_RULES <<'PYRULES' || true
+import re, yaml
+
+ALLOWED_SEVERITIES = {'info', 'warning', 'critical'}
+ALERT_NAME = 'AgentFlowKafkaNodeDiskPressure'
+
+def _duration_seconds(val):
+    """Parse a Prometheus duration string ('5m') to seconds; None if invalid."""
+    if not isinstance(val, str):
+        return None
+    m = re.fullmatch(r'(\d+)([smhdwy])', val.strip())
+    if not m:
+        return None
+    mult = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400, 'w': 604800, 'y': 31536000}
+    return int(m.group(1)) * mult[m.group(2)]
+
+def validate_rules(rules_text, scrape_text, scraper_text):
+    errors = []
+    try:
+        cm = yaml.safe_load(rules_text)
+    except Exception as e:
+        return ['alert-rules manifest is not valid YAML: %s' % e]
+    md = cm.get('metadata') or {}
+    if md.get('name') != 'agentflow-kafka-prometheus-rules':
+        errors.append('ConfigMap name must be agentflow-kafka-prometheus-rules (the name the scraper mounts; got %r)' % md.get('name'))
+    if md.get('namespace') != 'monitoring':
+        errors.append('ConfigMap namespace must be monitoring (got %r)' % md.get('namespace'))
+    data = cm.get('data') or {}
+    if 'disk-pressure-rules.yaml' not in data:
+        errors.append('ConfigMap data must carry the key disk-pressure-rules.yaml (got %r)' % sorted(data))
+        return errors
+    try:
+        rules = yaml.safe_load(data['disk-pressure-rules.yaml'])
+    except Exception as e:
+        return ['the rules file is not valid YAML: %s' % e]
+    groups = rules.get('groups') or []
+    if len(groups) != 1 or groups[0].get('name') != 'agentflow-kafka-disk-pressure':
+        errors.append('exactly one group agentflow-kafka-disk-pressure expected (got %r)' % [g.get('name') for g in groups])
+        return errors
+    by_name = {}
+    for r in (groups[0].get('rules') or []):
+        an = r.get('alert')
+        if an in by_name:
+            errors.append('duplicate alert name %r' % an)
+        by_name[an] = r
+    if ALERT_NAME not in by_name:
+        errors.append('the disk-pressure alert %s must exist (got %r)' % (ALERT_NAME, sorted(by_name)))
+        return errors
+    r = by_name[ALERT_NAME]
+    expr = r.get('expr') or ''
+    if 'node_filesystem' not in expr:
+        errors.append('the alert expr must consume node_filesystem_* (the node filesystem source; got %r)' % expr[:80])
+    fs = _duration_seconds(r.get('for'))
+    if fs is None:
+        errors.append('the alert must carry a sustained for: duration (got %r)' % r.get('for'))
+    elif fs < 60:
+        errors.append('the alert for: duration must be >= 1m (sustained pressure, not a spike; got %r)' % r.get('for'))
+    sev = (r.get('labels') or {}).get('severity')
+    if sev not in ALLOWED_SEVERITIES:
+        errors.append('severity must be one of %s (got %r)' % (sorted(ALLOWED_SEVERITIES), sev))
+    ann = r.get('annotations') or {}
+    for key in ('summary', 'description', 'runbook_url'):
+        if not ann.get(key):
+            errors.append('the alert annotations must carry %s (the triage + response entry point)' % key)
+    if 'docs/runbooks/kafka-operations.md' not in (ann.get('runbook_url') or ''):
+        errors.append('runbook_url must point at docs/runbooks/kafka-operations.md (got %r)' % ann.get('runbook_url'))
+    # Cross-check 1: the directories the scrape config's rule_files globs live in.
+    try:
+        cfg = yaml.safe_load((yaml.safe_load(scrape_text).get('data') or {}).get('prometheus.yml'))
+        rf = cfg.get('rule_files') or []
+    except Exception:
+        rf = []
+    rule_dirs = {e.rsplit('/', 1)[0] if '/' in e else '.' for e in rf if isinstance(e, str)}
+    # Cross-check 2: the scraper mounts THIS ConfigMap on those directories.
+    try:
+        sdocs = [d for d in yaml.safe_load_all(scraper_text) if isinstance(d, dict)]
+    except Exception:
+        sdocs = []
+    rules_vols = set()
+    deploys = []
+    for d in sdocs:
+        if d.get('kind') != 'Deployment':
+            continue
+        deploys.append(d)
+        ps = ((d.get('spec') or {}).get('template') or {}).get('spec') or {}
+        for v in (ps.get('volumes') or []):
+            if (v.get('configMap') or {}).get('name') == 'agentflow-kafka-prometheus-rules':
+                rules_vols.add(v.get('name'))
+    if not rules_vols:
+        errors.append('the scraper must mount the agentflow-kafka-prometheus-rules ConfigMap (the rules volume)')
+    else:
+        mounted = set()
+        for d in deploys:
+            ps = ((d.get('spec') or {}).get('template') or {}).get('spec') or {}
+            for cont in (ps.get('containers') or []):
+                for m in (cont.get('volumeMounts') or []):
+                    if m.get('name') in rules_vols:
+                        mounted.add(m.get('mountPath'))
+        for rd in rule_dirs:
+            if rd not in mounted:
+                errors.append('the rules volume must be mounted at the rule_files directory %s (the ConfigMap must land where the glob reads; got mounts %r)' % (rd, sorted(mounted)))
+    return errors
+PYRULES
 
 # The scraper-workload + RBAC validator, shared by Gate 4 and the self-tests.
 # Cross-checks the Prometheus digest pin against the Compose store.
@@ -427,7 +681,7 @@ def scan_exposure(root):
     return hits
 PYEXP
 
-log "-- Gate 1/6: kafka.yaml monitoring surface — metricsConfig + spec-level kafkaExporter, digest pins, bounded filters"
+log "-- Gate 1/8: kafka.yaml monitoring surface — metricsConfig + spec-level kafkaExporter, digest pins, bounded filters"
 "$GATE_PYTHON" - "$(win "$KAFKA_CR")" <<PYEOF || fail "Gate 1: kafka.yaml monitoring surface check failed"
 $V_KAFKA
 
@@ -442,7 +696,7 @@ if errors:
 print('==> kafka.yaml: metricsConfig (javaagent) + spec.kafkaExporter (bounded, digest-pinned), no floating tag: OK')
 PYEOF
 
-log "-- Gate 2/6: JMX twin consistency — ConfigMap ruleset == compose twin, no hostPort in the ConfigMap"
+log "-- Gate 2/8: JMX twin consistency — ConfigMap ruleset == compose twin, no hostPort in the ConfigMap"
 "$GATE_PYTHON" - "$(win "$JMX_CM")" "$(win "$JMX_TWIN")" <<PYEOF || fail "Gate 2: JMX twin consistency check failed"
 $V_TWINS
 
@@ -460,7 +714,7 @@ if errors:
 print('==> JMX twin: identical bounded rules in both stores, javaagent shape (no hostPort): OK')
 PYEOF
 
-log "-- Gate 3/6: scrape config — job set, 15s, SD scoped to agentflow-kafka, bounded relabeling, no metric_relabel"
+log "-- Gate 3/8: scrape config — job set + node-exporter dns_sd, 15s, SD scoped to agentflow-kafka, rule_files glob, bounded relabeling"
 "$GATE_PYTHON" - "$(win "$SCRAPE_CM")" <<PYEOF || fail "Gate 3: scrape config check failed"
 $V_SCRAPE
 
@@ -472,10 +726,10 @@ if errors:
     for e in errors:
         print('FAIL: ' + e, file=sys.stderr)
     sys.exit(1)
-print('==> scrape config: jobs {kafka-jmx-exporter, kafka-exporter}, SD scoped, bounded labels, source-bounded series: OK')
+print('==> scrape config: jobs {kafka-jmx-exporter, kafka-exporter, node-exporter}, dns_sd node job (no RBAC widening), rule_files glob, SD scoped, source-bounded series: OK')
 PYEOF
 
-log "-- Gate 4/6: scraper workload + RBAC + compose-pin cross-check + no exposure kinds"
+log "-- Gate 4/8: scraper workload + RBAC + compose-pin cross-check + no exposure kinds"
 "$GATE_PYTHON" - "$(win "$SCRAPER")" "$(win "$NS_MANIFEST")" "$(win "$COMPOSE")" "$(win "$MON_DIR")" <<PYEOF || fail "Gate 4: scraper workload check failed"
 $V_SCRAPER
 $EXPOSURE_SCANNER
@@ -499,8 +753,43 @@ if errors:
 print('==> scraper: Namespace/SA/Role(pods get/list/watch)/RoleBinding/ClusterIP Service, digest pin == compose pin, no ClusterRole/exposure: OK')
 PYEOF
 
-log "-- Gate 5/6: no credential material in the monitoring tree or kafka.yaml"
-"$GATE_PYTHON" - "$(win "$MON_DIR")" "$(win "$KAFKA_CR")" <<PYEOF || fail "Gate 5: credential scan failed"
+log "-- Gate 5/8: node-exporter manifest — headless Service + DaemonSet, least privilege, bounded label surface"
+"$GATE_PYTHON" - "$(win "$NODE_EXPORTER")" <<PYEOF || fail "Gate 5: node-exporter manifest check failed"
+$V_NODE_EXPORTER
+
+import sys
+
+with open(sys.argv[1], encoding='utf-8') as f:
+    errors = validate_node_exporter(f.read())
+if errors:
+    for e in errors:
+        print('FAIL: ' + e, file=sys.stderr)
+    sys.exit(1)
+print('==> node-exporter: headless Service + DaemonSet, digest-pinned, non-root, read-only hostPaths, collector exclusions bound the labels: OK')
+PYEOF
+
+log "-- Gate 6/8: alert rules — disk-pressure rule shape + rules-volume/rule_files cross-checks"
+"$GATE_PYTHON" - "$(win "$RULES_CM")" "$(win "$SCRAPE_CM")" "$(win "$SCRAPER")" <<PYEOF || fail "Gate 6: alert rules check failed"
+$V_RULES
+
+import sys
+
+with open(sys.argv[1], encoding='utf-8') as f:
+    rules_text = f.read()
+with open(sys.argv[2], encoding='utf-8') as f:
+    scrape_text = f.read()
+with open(sys.argv[3], encoding='utf-8') as f:
+    scraper_text = f.read()
+errors = validate_rules(rules_text, scrape_text, scraper_text)
+if errors:
+    for e in errors:
+        print('FAIL: ' + e, file=sys.stderr)
+    sys.exit(1)
+print('==> alert rules: AgentFlowKafkaNodeDiskPressure (node_filesystem expr, sustained for, severity, runbook), rules volume mounted at the rule_files dir: OK')
+PYEOF
+
+log "-- Gate 7/8: no credential material in the monitoring tree or kafka.yaml"
+"$GATE_PYTHON" - "$(win "$MON_DIR")" "$(win "$KAFKA_CR")" <<PYEOF || fail "Gate 7: credential scan failed"
 $CRED_SCANNER
 
 import sys
@@ -513,18 +802,20 @@ if hits:
 print('==> no credential literals, no private-key material, no API-key shapes in infra/kafka/monitoring/ or kafka.yaml: OK')
 PYEOF
 
-log "-- Gate 6/6: self-tests — planted tampering must FAIL (in memory, never a file edit)"
-"$GATE_PYTHON" - "$(win "$KAFKA_CR")" "$(win "$JMX_CM")" "$(win "$JMX_TWIN")" "$(win "$SCRAPE_CM")" "$(win "$SCRAPER")" "$(win "$NS_MANIFEST")" "$(win "$COMPOSE")" <<PYEOF || fail "Gate 6: self-tests rejected (the gate cannot fail — worse than no gate)"
+log "-- Gate 8/8: self-tests — planted tampering must FAIL (in memory, never a file edit)"
+"$GATE_PYTHON" - "$(win "$KAFKA_CR")" "$(win "$JMX_CM")" "$(win "$JMX_TWIN")" "$(win "$SCRAPE_CM")" "$(win "$SCRAPER")" "$(win "$NODE_EXPORTER")" "$(win "$RULES_CM")" "$(win "$NS_MANIFEST")" "$(win "$COMPOSE")" <<PYEOF || fail "Gate 8: self-tests rejected (the gate cannot fail — worse than no gate)"
 $V_KAFKA
 $V_TWINS
 $V_SCRAPE
 $V_SCRAPER
+$V_NODE_EXPORTER
+$V_RULES
 $CRED_SCANNER
 $EXPOSURE_SCANNER
 
 import os, sys, tempfile
 
-kafka_path, cm_path, twin_path, scrape_path, scraper_path, ns_path, compose_path = sys.argv[1:8]
+kafka_path, cm_path, twin_path, scrape_path, scraper_path, ne_path, rules_path, ns_path, compose_path = sys.argv[1:10]
 with open(kafka_path, encoding='utf-8') as f:
     kafka_original = f.read()
 with open(cm_path, encoding='utf-8') as f:
@@ -535,6 +826,10 @@ with open(scrape_path, encoding='utf-8') as f:
     scrape_original = f.read()
 with open(scraper_path, encoding='utf-8') as f:
     scraper_original = f.read()
+with open(ne_path, encoding='utf-8') as f:
+    ne_original = f.read()
+with open(rules_path, encoding='utf-8') as f:
+    rules_original = f.read()
 with open(ns_path, encoding='utf-8') as f:
     ns_original = f.read()
 with open(compose_path, encoding='utf-8') as f:
@@ -616,6 +911,54 @@ if not hits:
     sys.exit(1)
 print('  %-38s — REJECTED (scanner finds %d hit(s))' % ('planted NodePort', len(hits)))
 
+# --- S15-55 plantings: the node-exporter source + the in-cluster rules. ---
+
+# 6n. node-exporter floating tag.
+planted_ne_tag = planted(ne_original,
+    'prom/node-exporter@sha256:dbb30baa213b9a8c9aff7fe00c124ec371752c92215f014ec6f26159e9c55ff3',
+    'prom/node-exporter:v1.10.0')
+cases.append(('node-exporter floating tag', validate_node_exporter(planted_ne_tag)))
+
+# 6o. privileged plant in the node-exporter container.
+planted_ne_priv = planted(ne_original, 'allowPrivilegeEscalation: false', 'allowPrivilegeEscalation: false\n            privileged: true')
+cases.append(('node-exporter privileged plant', validate_node_exporter(planted_ne_priv)))
+
+# 6p. writable hostPath mount (the first readOnly: true is the root mount).
+planted_ne_ro = planted(ne_original, 'readOnly: true', 'readOnly: false')
+cases.append(('node-exporter writable hostPath', validate_node_exporter(planted_ne_ro)))
+
+# 6q. rules severity flip.
+planted_sev = planted(rules_original, '              severity: warning', '              severity: bogus')
+cases.append(('rules severity flip', validate_rules(planted_sev, scrape_original, scraper_original)))
+
+# 6r. rules for: removed — an instant alert would page on a spike.
+planted_for = planted(rules_original, '            for: 5m', '            forX: 5m')
+cases.append(('rules missing for:', validate_rules(planted_for, scrape_original, scraper_original)))
+
+# 6s. rules runbook_url pointing elsewhere.
+planted_rb = planted(rules_original, 'docs/runbooks/kafka-operations.md', 'docs/runbooks/wrong.md')
+cases.append(('rules wrong runbook_url', validate_rules(planted_rb, scrape_original, scraper_original)))
+
+# 6t. rules alert renamed — the pinned disk-pressure alert missing.
+planted_an = planted(rules_original, 'alert: AgentFlowKafkaNodeDiskPressure', 'alert: AgentFlowKafkaNodeDiskPressureX')
+cases.append(('rules alert renamed', validate_rules(planted_an, scrape_original, scraper_original)))
+
+# 6u. node-exporter scrape job widened with kubernetes_sd (RBAC posture).
+planted_sd = planted(scrape_original, '      - job_name: node-exporter\n        dns_sd_configs:', '      - job_name: node-exporter\n        kubernetes_sd_configs:\n          - role: pod\n        dns_sd_configs:')
+cases.append(('node-exporter job RBAC widening', validate_scrape(planted_sd)))
+
+# 6v. node-exporter dns name pointing elsewhere.
+planted_dns = planted(scrape_original, 'agentflow-kafka-node-exporter.monitoring.svc.cluster.local', 'agentflow-kafka-node-exporterX.monitoring.svc.cluster.local')
+cases.append(('node-exporter wrong dns name', validate_scrape(planted_dns)))
+
+# 6w. rule_files glob path flipped — the rules would never load.
+planted_rf = planted(scrape_original, '- /etc/prometheus/rules/*.yaml', '- /etc/prometheus/wrong/*.yaml')
+cases.append(('rule_files path flip', validate_scrape(planted_rf)))
+
+# 6x. scraper rules volume renamed — the ConfigMap would never mount.
+planted_rv = planted(scraper_original, 'name: agentflow-kafka-prometheus-rules', 'name: agentflow-kafka-prometheus-rulesX')
+cases.append(('scraper rules volume renamed', validate_rules(rules_original, scrape_original, planted_rv)))
+
 for name, errors in cases:
     if errors:
         print('  %-38s — REJECTED (%s)' % (name, '; '.join(errors[:1])))
@@ -623,9 +966,9 @@ for name, errors in cases:
         print('  %-38s — CHECKER ACCEPTED (self-test failure!)' % name)
         sys.exit(1)
 
-print('==> self-tests reject floating tags, unbounded filters, type/level flips, twin drift, hostPort plants, SD widening, job mutation, verbs wildcards, planted ClusterRole/credential/NodePort: OK')
+print('==> self-tests reject floating tags, unbounded filters, type/level flips, twin drift, hostPort plants, SD widening, job mutation, verbs wildcards, planted ClusterRole/credential/NodePort, node-exporter tag/privileged/writable-mount plants, rules severity/for/runbook/alert-name flips, RBAC-widening node job, wrong dns name, rule_files flip, rules-volume rename: OK')
 PYEOF
 
 echo
 echo "==> KAFKA MONITORING GATE: PASS"
-log "kafka.yaml surface, JMX twin consistency, scrape config, scraper RBAC + compose pin, no credential material, self-tests reject planted tampering"
+log "kafka.yaml surface, JMX twin consistency, scrape config, scraper RBAC + compose pin, node-exporter manifest, alert rules, no credential material, self-tests reject planted tampering"

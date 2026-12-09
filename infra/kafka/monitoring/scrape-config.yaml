@@ -3,7 +3,8 @@
 # ConfigMap agentflow-kafka-prometheus-config, mounted into the in-cluster
 # metrics scraper (metrics-scraper.yaml in this directory) as
 # /etc/prometheus/prometheus.yml. This is the Prometheus configuration for
-# the TWO Kafka metrics surfaces declared by ../cluster/kafka.yaml (S15-46),
+# the TWO Kafka metrics surfaces declared by ../cluster/kafka.yaml (S15-46)
+# plus the node filesystem surface that feeds the S15-55 disk-pressure alert,
 # mirroring the S13-24 contract that the Compose store already serves
 # (infra/observability/prometheus/prometheus.yml, jobs kafka-exporter +
 # kafka-jmx-exporter — same job names, same bounded series; the K8s path is
@@ -19,6 +20,15 @@
 #   Exporter pod, also on port 9404 (tcp-prometheus). Its own filters bound
 #   the topic/group namespace to ^agentflow\. (kafka.yaml), so only AgentFlow
 #   topics and consumer groups are reported.
+# - job node-exporter (S15-55) — the node filesystem surface: the node-
+#   exporter DaemonSet (node-exporter.yaml in this directory) on :9100.
+#   Discovered via dns_sd over the headless Service
+#   agentflow-kafka-node-exporter (one A record = one DaemonSet pod = one
+#   target per node) — deliberately NOT kubernetes_sd: a non-Kafka job must
+#   not widen the scraper's pod-discovery RBAC surface, and DNS needs none.
+#   Labels stay bounded by the DaemonSet's collector exclusions
+#   (device/fstype/mountpoint — the node's own mount table; the automatic
+#   instance is the pod IP, bounded by the node count).
 #
 # Service discovery (task: "внутри кластера", profile-independent): role: pod
 # scoped to the agentflow-kafka namespace, filtered by the Strimzi pod labels
@@ -61,6 +71,16 @@ data:
       evaluation_interval: 15s
       external_labels:
         environment: local
+
+    # The in-cluster alert rules (S15-55): ConfigMap
+    # agentflow-kafka-prometheus-rules (alert-rules.yaml in this directory),
+    # mounted at /etc/prometheus/rules (metrics-scraper.yaml). The Compose-
+    # side rules stay in Grafana provisioning (infra/observability/grafana/
+    # provisioning/alerting/) — the two stores never share rule files, and a
+    # node-disk rule can only live here (the Compose store never sees
+    # node_filesystem_* — S15-54 measured).
+    rule_files:
+      - /etc/prometheus/rules/*.yaml
 
     scrape_configs:
       # --- Broker-side JMX view (javaagent on the broker pods, :9404) -----
@@ -112,3 +132,18 @@ data:
             replacement: agentflow-kafka
           - source_labels: [__meta_kubernetes_pod_name]
             target_label: broker
+      # --- Node filesystem surface (node-exporter DaemonSet, :9100) -------
+      # S15-55: the disk-pressure source for the Kubernetes path. The broker
+      # PVCs are local-path volumes = directories on the kind node's
+      # filesystem, so the node filesystem IS the disk holding the broker
+      # data (the per-PVC capacity source does not exist on this stack —
+      # S15-54 measured). dns_sd over the headless Service: one target per
+      # DaemonSet pod, no kubernetes_sd RBAC surface for a non-Kafka job.
+      # No relabel/metric_relabel: the DaemonSet's collector exclusions
+      # already bound the label surface (device/fstype/mountpoint).
+      - job_name: node-exporter
+        dns_sd_configs:
+          - names:
+              - agentflow-kafka-node-exporter.monitoring.svc.cluster.local
+            type: A
+            port: 9100

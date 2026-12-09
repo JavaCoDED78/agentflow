@@ -9,7 +9,9 @@
 # new). It scrapes the two Kafka surfaces declared by ../cluster/kafka.yaml
 # with the config in scrape-config.yaml (ConfigMap
 # agentflow-kafka-prometheus-config): job kafka-jmx-exporter (broker javaagent,
-# :9404) + job kafka-exporter (built-in exporter pod, :9404).
+# :9404) + job kafka-exporter (built-in exporter pod, :9404), plus job
+# node-exporter (S15-55 — the node filesystem surface on :9100, the disk-
+# pressure signal source).
 #
 # Image: the SAME digest pin as the Compose Prometheus (infra/compose/
 # docker-compose.yml — prom/prometheus@sha256:76947e7e…); the gate
@@ -18,8 +20,9 @@
 #
 # This is a LOCAL/DRILL scraper for the Kafka path — not the production
 # monitoring stack (that composes its own config across targets with S15-47+;
-# this manifest's job set is deliberately Kafka-only, matching the ownership
-# of infra/kafka/monitoring/). It exposes only a ClusterIP Service — never a
+# the job set is deliberately the two Kafka surfaces + the S15-55 node
+# filesystem source — still no application scrape jobs, matching the
+# ownership of infra/kafka/monitoring/). It exposes only a ClusterIP Service — never a
 # NodePort/LoadBalancer/Ingress (the gate rejects exposure kinds in this
 # directory): the "outside access is excluded" rule of the task.
 #
@@ -36,6 +39,13 @@
 # cluster-scoped bindings planted in this directory). The SA token is mounted
 # (SD needs it) — unlike the application workloads, whose tokens are never
 # auto-mounted (the app chart's policy); this SA can do nothing but list pods.
+#
+# Rules: the alert rules ride in as a second ConfigMap volume
+# (agentflow-kafka-prometheus-rules, alert-rules.yaml in this directory)
+# mounted at /etc/prometheus/rules — the path the config's rule_files glob
+# references. Prometheus picks the rules up at startup; after a rules edit,
+# restart the Deployment (kubectl -n monitoring rollout restart
+# deploy/agentflow-kafka-metrics).
 #
 # Apply order: namespace.yaml → this file (after the cluster exists, so the
 # targets are real; the scraper starts fine without targets and reports them
@@ -153,6 +163,9 @@ spec:
             - name: config
               mountPath: /etc/prometheus
               readOnly: true
+            - name: rules
+              mountPath: /etc/prometheus/rules
+              readOnly: true
             - name: data
               mountPath: /prometheus
           readinessProbe:
@@ -186,5 +199,8 @@ spec:
             items:
               - key: prometheus.yml
                 path: prometheus.yml
+        - name: rules
+          configMap:
+            name: agentflow-kafka-prometheus-rules
         - name: data
           emptyDir: {}

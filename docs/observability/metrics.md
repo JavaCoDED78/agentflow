@@ -260,7 +260,7 @@ The primary metrics consumed by the dashboard (`agentflow-postgresql.json`, S13-
 
 ## Kafka broker/cluster metrics (`S13-24`, `S15-46`)
 
-- **Owner:** infra (the `kafka-exporter` and `kafka-jmx-exporter` services in the local `messaging`/`full` compose profile, and the Kubernetes path — the broker javaagent + the built-in Strimzi Kafka Exporter + the in-cluster scraper, S15-46 — configuration as code under [`infra/kafka/monitoring/`](../../infra/kafka/monitoring/)). These are NOT `agentflow.*` custom metrics — they are the exporters' own bounded series, documented without a catalogue entry (same posture as the Boot-native meters and the PostgreSQL exporter).
+- **Owner:** infra (the `kafka-exporter` and `kafka-jmx-exporter` services in the local `messaging`/`full` compose profile, and the Kubernetes path — the broker javaagent + the built-in Strimzi Kafka Exporter + the in-cluster scraper + the node-exporter DaemonSet and its alert rule (S15-55) — configuration as code under [`infra/kafka/monitoring/`](../../infra/kafka/monitoring/)). These are NOT `agentflow.*` custom metrics — they are the exporters' own bounded series, documented without a catalogue entry (same posture as the Boot-native meters and the PostgreSQL exporter).
 - **The split rule (S13-24):** application-level messaging signals live in the `messaging` family above (`agentflow.messaging.*` — the outbox backlog *before* Kafka, the ingester's consumer-lag gauge, the processing failures); broker/cluster signals live here. The acceptance shape: **broker health, KRaft health, replication health and consumer lag are distinguishable from the outbox backlog and the app processing errors** — three different surfaces, never conflated.
 
 ### kafka-exporter — the client-side view (`danielqsj/kafka-exporter` v1.12.0)
@@ -317,13 +317,31 @@ Strimzi 1.3.1 (2026-12-08):
   `^agentflow\.` topic/group filters, dialing the bootstrap on `9091` with an
   operator-generated mTLS client certificate.
 - **Scrape:** the in-cluster Prometheus scraper (`metrics-scraper.yaml`, `monitoring`
-  namespace) — jobs `kafka-jmx-exporter` / `kafka-exporter`, `15s`, pod SD bounded to
+  namespace) — jobs `kafka-jmx-exporter` / `kafka-exporter` / `node-exporter` (since
+  S15-55), `15s`, pod SD bounded to
   `strimzi.io/cluster=agentflow-kafka` + the component-type labels, bounded `cluster`/
   `broker` identity labels (the pod-set name), no `metric_relabel_configs` (series
-  bounded at the source). Least-privilege RBAC: a namespaced Role (`pods` get/list/watch)
+  bounded at the source); `rule_files` loads the Git rule file since S15-55.
+  Least-privilege RBAC: a namespaced Role (`pods` get/list/watch)
   in the target namespace + a cross-namespace RoleBinding; ClusterIP Service; the same
   Prometheus digest pin as the Compose store (cross-checked between the two files by the
   gate).
+- **Node disk (S15-55):** the node-exporter DaemonSet
+  ([`node-exporter.yaml`](../../infra/kafka/monitoring/node-exporter.yaml) —
+  digest-pinned `prom/node-exporter` v1.10.0, host mounts `/` + `/proc` with
+  `--path.rootfs=/host/root`, collector exclusions for the containerd/kubelet
+  trees) serves `:9100` on the kind node; discovered via `dns_sd` over the
+  headless Service (no RBAC, no NetworkPolicy admission — the exporter reads
+  the node, not the brokers). It is the disk source for the in-cluster rule
+  `AgentFlowKafkaNodeDiskPressure`
+  ([`alert-rules.yaml`](../../infra/kafka/monitoring/alert-rules.yaml):
+  >80% node-filesystem usage sustained for 5m, severity warning, labels
+  `device`/`instance`/`severity` only, runbook link) — the node filesystem
+  being the disk that holds the local-path broker PVCs. Measured 2026-12-09:
+  all three jobs `up`, dns_sd re-resolution verified across a pod restart,
+  zero `device_error`/sandbox-UUID series after the exclusions, and the
+  disposable-loopback drill drove the rule pending → firing → resolved with
+  rendered annotations (devlog S15-55).
 - **Network:** the scraper reaches the two `9404` surfaces only (NetworkPolicy —
   [`infra/kafka/security/`](../../infra/kafka/security/)); the operator's `8443` metrics
   agent stays operator-only; no data port is ever open to a monitoring identity.
@@ -338,7 +356,7 @@ Strimzi 1.3.1 (2026-12-08):
 
 - Bounded labels only: `request`, `quantile` (JMX side) and `consumergroup`/`topic`/`partition`/`address`/`id` (kafka-exporter, enumerable from Git via the `agentflow.*` filters). No tenant/run/user/document/topic-key/payload identifiers, ever (invariant 9).
 - Deliberate exclusions, verified on 4.3.1 and documented in the rule-set header — not oversights: `RequestsPerSec` (unbounded `version` property), `KafkaRequestHandlerPool`/`Acceptor` idle ratios (4.x exposes only ambiguous Meter-style attributes, no plain Value gauge), per-topic aggregate MBeans (the `topic` label is out of the bounded set).
-- Known honest gaps: `election-latency-*` are NaN until the first leader election (a fresh single-node cluster never elects); disk/PVC utilization is not a broker JMX metric — it stays a host/node-level concern (S15-47 documented the gap: manual diagnostics in `docs/runbooks/kafka-operations.md`; an automated disk-pressure alert needs a node/PVC metrics source — follow-up recorded as **S15-55**).
+- Known honest gaps: `election-latency-*` are NaN until the first leader election (a fresh single-node cluster never elects); per-PVC disk utilization is not a broker JMX metric — it stays a host/node-level concern (S15-47 documented the gap; S15-54 closed the local Compose profile as N/A; **S15-55 wired the Kubernetes node-filesystem layer** — node-exporter + `AgentFlowKafkaNodeDiskPressure`, drill-verified, see above; a true per-PVC signal still has no source on this stack and the kubelet/cAdvisor wiring would need an ADR — registered follow-up; manual per-PVC diagnostics stay in `docs/runbooks/kafka-operations.md`).
 - Dashboard and alert rules landed with **S15-47**: the `agentflow-kafka-cluster` dashboard + the six rules in `infra/observability/grafana/provisioning/alerting/kafka-alerts.yaml` (brokers down, monitoring exporter down, offline/under-replicated partitions, summed consumer lag, unclean elections); thresholds follow the measured baseline, never copied universal numbers (the lag rule keeps the S13-17 baseline unit on purpose — the S13-24 drill measured a 7-record transient backlog). The Workflow/Kafka dashboard (S13-15) keeps consuming the app-side `agentflow.messaging.*` family; the Kafka cluster dashboard mirrors the pre-Kafka backlog row (outbox pending/age, processing failures) so the three surfaces stay separable (S13-24).
 - The exporters are **separate services**, not part of the app: not in `TelemetryCatalogue`, not in the machine-checked S13-19 check. Same posture as the PostgreSQL exporter. They live in the `messaging`/`full` profiles (the broker's profiles); with the `observability` profile alone the two Prometheus targets are honestly unreachable (DOWN) — the same posture as `agentflow-api` while the app is not running.
 
