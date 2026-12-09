@@ -58,8 +58,8 @@ manifest is written against v1 directly. The v1beta2→v1 conversion tool is not
 known field-preservation defects (a reported issue silently dropped
 `spec.storage.volumes[].deleteClaim` during conversion), so conversion is never part of the
 path. The chart owns the CRD lifecycle — uninstall does not delete the CRDs (`S15-36`) — and
-operator upgrades follow the CRD/operator path documented there, separately from broker
-upgrades (§12, `S15-51`).
+operator upgrades follow the CRD/operator path documented there and in
+`docs/runbooks/kafka-upgrade.md` (S15-51), separately from broker upgrades (§12).
 
 **2. Kafka version and image pinning.**
 
@@ -307,8 +307,9 @@ Schema Registry is a later increment after a stable envelope (`kafka-topics.md`)
     users/ACL, TLS/SASL, Spring Kafka client wiring, NetworkPolicy, metrics, dashboards/alerts,
     smoke, failover tests, DR policy + runbook, upgrades, Argo CD, operations guide).
   - The access matrix (per-identity ACLs) lands in `kafka-kubernetes.md` with `S15-42`; the
-    failure-test doc landed with `S15-49` (`docs/testing/kafka-kubernetes-failure-tests.md`); the runbooks (`kafka-operations`, `kafka-recovery`,
-    `kafka-upgrade`) and the operations-guide extension of `kafka-kubernetes.md` land with
-    `S15-53`.
+    failure-test doc landed with `S15-49` (`docs/testing/kafka-kubernetes-failure-tests.md`); the
+    runbooks landed incrementally — `kafka-operations` with `S15-47`, `kafka-recovery` with
+    `S15-50`, `kafka-upgrade` with `S15-51` — and the operations-guide extension of
+    `kafka-kubernetes.md` lands with `S15-53`.
   - Version bumps (Strimzi, Kafka, Kubernetes) are coordinated PRs updating the Compose pin,
     this ADR's pin table and the compatibility re-check together — never `latest`.

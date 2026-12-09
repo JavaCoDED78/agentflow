@@ -1465,3 +1465,64 @@ outbox republish + the workflow recovery scheduler over PostgreSQL state
 (ADR-030 §12); the drill proves the mechanism boundary, not a business replay.
 The policy, the runbook and the recorded evidence live in
 [`docs/runbooks/kafka-recovery.md`](../docs/runbooks/kafka-recovery.md).
+
+## `kafka-upgrade-drill.sh` (S15-51)
+
+The rolling-upgrade rehearsal + the supported-rollback drill — the "change it"
+surface the failure drill (S15-49) and the recovery drill (S15-50) deliberately
+did not cover. It proves the upgrade procedure in
+[`docs/runbooks/kafka-upgrade.md`](../docs/runbooks/kafka-upgrade.md) is
+repeatable: a 4.3.1 -> 4.3.2 rolling upgrade with `metadataVersion` held at
+4.3-IV0 (a verified no-op for a same-series pair), then the binary-only rollback
+to the recorded committed pins — the officially supported downgrade path (no
+metadata changes between the two versions inside the series; a cross-series
+downgrade is refused, never attempted).
+
+Phases: **P** pre-flight (node/K8s floor, operator Ready + the live supported
+version map, CR Ready at the committed pins — pins recorded as the rollback
+target, target supported + digest verified, HA overlay in effect, baseline
+surface counts, smoke gate green) -> **B** baseline drill surface + ledger
+(scratch topic/user/client pod on the CURRENT image; acks=all produce +
+consume-verify on the current pair; the stability consumer group starts,
+bounded 1800s, spanning the whole run) -> **U** rolling upgrade (version+image
+merge patch ONLY; per-pod replacement monitoring — new uid + target image +
+Ready; mid-roll probes inside the non-ready window: ISR >= minISR, zero
+leaderless, an acks=all batch acknowledged, the stability group described;
+post-roll assertions; the ledger on the mixed pair — current tools <-> target
+brokers) -> **C** client upgrade (the client pod moves to the target image;
+ledger on the new pair) -> **R** rollback (R1 downgrade guard: REFUSES when
+`metadataVersion` drifted — a cross-series downgrade is not automatic; patch
+back to the recorded pins; the same monitoring; the ledger on the reverse
+mixed pair; smoke gate; the client pod restored) -> **X** finalize (final
+health at the committed pins, pin-restoration assertion, explicit scratch
+cleanup + zero-residue counts).
+
+Every stage runs the committed promotion gate (`kafka-smoke.sh`) after the
+baseline, after the upgrade and after the rollback. The drill never touches the
+committed topics/users: a dedicated scratch surface
+(`agentflow.s15-51-upgrade-drill.v1`), a hardened digest-pinned client pod and
+the narrowest scratch ACLs (Write/Read/Describe/DescribeConfigs on one topic,
+Read/Describe on one group prefix); the client config is assembled inside the
+pod (no credential material is ever printed). Everything scratch is deleted by
+an EXIT trap on every exit path plus the asserted cleanup in finalize. Exit 0 —
+all phases passed (skips reported, never faked); exit 1 — a phase failed,
+diagnostics printed; exit 2 — usage / missing tool / unreachable cluster.
+Safe to re-run: the rollback restores the committed pins and finalize asserts
+zero residue.
+
+```bash
+bash scripts/k8s/kafka-upgrade-drill.sh
+bash scripts/k8s/kafka-upgrade-drill.sh --target-version 4.3.1 --target-image-digest <sha256>  # custom target
+bash scripts/k8s/kafka-upgrade-drill.sh --help
+```
+
+**Honest limits.** kind is a SINGLE node: the 3-broker roll is a pod-level
+demonstration on one host; the timings are warm-kind observations — an
+accounting envelope, never production guarantees. The rehearsed pair is
+4.3.1 <-> 4.3.2 (same metadata series); a cross-series upgrade changes
+`metadataVersion` and loses the automatic rollback (runbook §5) — the drill
+refuses that shape by design (the R1 guard). ISR/leaderless observations are
+sampled on a bounded probe cadence (~every 20s), not continuously — a violation
+between samples would be missed; the deterministic claims are the post-roll
+assertions and the ledgers. The measured evidence lives in
+[`docs/runbooks/kafka-upgrade.md`](../docs/runbooks/kafka-upgrade.md) §7.

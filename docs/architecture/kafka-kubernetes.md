@@ -368,8 +368,9 @@ from a guaranteed-retained source. PVC snapshots and the replication factor are 
 backups** — they protect against pod/node loss, not logical corruption or deletion.
 Inter-cluster replication (MirrorMaker2) is adopted only under a separate, stated RPO/RTO
 requirement; `S15-50` landed the `kafka-recovery` runbook and the accepted policy
-(`ADR-030` §12 implementation note with the measured RPO/RTO), and `S15-51` will land the
-upgrade order (CRD/operator → Kafka version → node pools/brokers, no unsupported downgrade).
+(`ADR-030` §12 implementation note with the measured RPO/RTO), and `S15-51` landed the
+upgrade order (CRD/operator → Kafka version → node pools/brokers, no unsupported downgrade)
+as `docs/runbooks/kafka-upgrade.md` + `scripts/k8s/kafka-upgrade-drill.sh`.
 
 ---
 
@@ -432,7 +433,8 @@ upgrade order (CRD/operator → Kafka version → node pools/brokers, no unsuppo
   provisioning + end-to-end smoke — **landed: the smoke topic CR, the correlation smoke Job
   (`infra/kafka/smoke/job.yaml`) + `scripts/k8s/kafka-smoke.sh` and the `kafka-smoke-gate`** · `S15-49` broker restart / node loss / KRaft failover tests — **landed:
   `scripts/k8s/kafka-failure-drill.sh` + `docs/testing/kafka-kubernetes-failure-tests.md`** · `S15-50` DR/replay policy +
-  `docs/runbooks/kafka-recovery.md` · `S15-51` upgrade documentation and checks · `S15-52`
+  `docs/runbooks/kafka-recovery.md` · `S15-51` upgrade documentation and checks — **landed:
+  `docs/runbooks/kafka-upgrade.md` + `scripts/k8s/kafka-upgrade-drill.sh`** · `S15-52`
   Argo CD GitOps lifecycle · `S15-53` the operations guide + `kafka-operations`/`kafka-upgrade`
   runbooks — **extending this document** with the clean-deployment runbook.
 - **Version bumps** (Strimzi, Kafka, Kubernetes) are coordinated PRs updating §3's pin table,
