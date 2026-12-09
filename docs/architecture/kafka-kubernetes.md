@@ -430,8 +430,8 @@ unsupported downgrade).
   `S15-47` dashboards + alerts as code — **landed: the `agentflow-kafka-cluster` dashboard + the
   six rules in `kafka-alerts.yaml` + the `kafka-operations` runbook** · `S15-48`
   provisioning + end-to-end smoke — **landed: the smoke topic CR, the correlation smoke Job
-  (`infra/kafka/smoke/job.yaml`) + `scripts/k8s/kafka-smoke.sh` and the `kafka-smoke-gate`** · `S15-49` broker restart / node loss / KRaft failover tests
-  (`docs/testing/kafka-kubernetes-failure-tests.md`) · `S15-50` DR/replay policy +
+  (`infra/kafka/smoke/job.yaml`) + `scripts/k8s/kafka-smoke.sh` and the `kafka-smoke-gate`** · `S15-49` broker restart / node loss / KRaft failover tests — **landed:
+  `scripts/k8s/kafka-failure-drill.sh` + `docs/testing/kafka-kubernetes-failure-tests.md`** · `S15-50` DR/replay policy +
   `docs/runbooks/kafka-recovery.md` · `S15-51` upgrade documentation and checks · `S15-52`
   Argo CD GitOps lifecycle · `S15-53` the operations guide + `kafka-operations`/`kafka-upgrade`
   runbooks — **extending this document** with the clean-deployment runbook.
