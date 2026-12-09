@@ -12,7 +12,8 @@
 #
 #   1. per runtime role (api / workflow-worker / ingestion-worker):
 #      '<prefix>-<role>-credentials' ← the User Operator-generated KafkaUser
-#      Secret '<role>' in the cluster namespace, single key `sasl.jaas.config`
+#      Secret 'agentflow-<role>' in the cluster namespace (the Secret carries
+#      the KafkaUser/CR name), single key `sasl.jaas.config`
 #      re-keyed to AGENTFLOW_KAFKA_SASL_JAAS_CONFIG — the ready-made SCRAM JAAS
 #      config the kubernetes profile binds (application-kubernetes.yml). The
 #      source `password` key is NEVER mirrored (the app consumes the
@@ -77,6 +78,12 @@ ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 NAMESPACE="agentflow-local"
 KAFKA_NAMESPACE="agentflow-kafka"
 PREFIX="agentflow-kafka"
+# The KafkaUser names (infra/kafka/users/) — the User Operator generates the
+# credential Secret under the CR name, so the SOURCE secrets are
+# 'agentflow-<role>' (NOT the bare role name). Pinned by
+# scripts/check-kafka-users.sh; no flag on purpose — the identity set is a
+# committed surface, not a knob.
+IDENTITY_PREFIX="agentflow"
 TRUSTSTORE_SECRET="agentflow-kafka-truststore"
 TRUSTSTORE_PASSWORD_SECRET="agentflow-kafka-truststore-password"
 CA_SECRET="agentflow-kafka-cluster-ca-cert"
@@ -86,7 +93,7 @@ CA_SECRET="agentflow-kafka-cluster-ca-cert"
 ROLES="api workflow-worker ingestion-worker"
 
 usage() {
-  sed -n '2,71p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,72p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -149,7 +156,8 @@ raw = sys.stdin.read().strip()
 if not raw:
     print("")
 else:
-    print(",".join(sorted((json.loads(raw).get("data") or {}).keys())))' 2>/dev/null)"
+    # The jsonpath {.data} IS the data map — parse it directly (no .get("data")).
+    print(",".join(sorted(json.loads(raw))))' 2>/dev/null)"
 if [[ -z "$CA_KEYS" ]]; then
   fail "CA secret '$CA_SECRET' not found in namespace '$KAFKA_NAMESPACE'"
   echo "       hint: the Strimzi cluster generates it with the Kafka CR — check 'kubectl get secret -n $KAFKA_NAMESPACE'." >&2
@@ -276,8 +284,10 @@ PY
 }
 
 # 5) Mirror the three runtime-role credentials (the per-role SCRAM JAAS config).
+#    The source Secret carries the KafkaUser name ('agentflow-<role>') — the
+#    User Operator generates it under the CR name.
 for role in $ROLES; do
-  if ! mirror_secret "$role" "sasl.jaas.config" "${PREFIX}-${role}-credentials" "AGENTFLOW_KAFKA_SASL_JAAS_CONFIG" "$role"; then
+  if ! mirror_secret "$IDENTITY_PREFIX-$role" "sasl.jaas.config" "${PREFIX}-${role}-credentials" "AGENTFLOW_KAFKA_SASL_JAAS_CONFIG" "$role"; then
     exit 1
   fi
 done
@@ -301,7 +311,8 @@ verify_keys() {
   keys="$(kubectl get secret "$secret" -n "$NAMESPACE" -o jsonpath='{.data}' 2>/dev/null \
     | python3 -c 'import json,sys
 raw = sys.stdin.read().strip()
-print(",".join(sorted((json.loads(raw).get("data") or {}).keys())) if raw else "")' 2>/dev/null)"
+# The jsonpath {.data} IS the data map — parse it directly (no .get("data")).
+print(",".join(sorted(json.loads(raw))) if raw else "")' 2>/dev/null)"
   if [[ "$keys" != "$expected" ]]; then
     fail "mirror '$NAMESPACE/$secret' carries keys '$keys' — expected exactly '$expected'"
     echo "       recovery: delete the mirror (kubectl delete secret $secret -n $NAMESPACE) and re-run this script." >&2

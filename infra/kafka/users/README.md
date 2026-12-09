@@ -60,7 +60,8 @@ manifest edit:
    with a delay).
 3. Therefore rotation = delete the Secret + roll out the affected roles. This
    is the mechanism summary; the full runbook (cadence, verification,
-   rollback) lands with S15-53 (`kafka-operations.md`).
+   rollback) lives in [`docs/runbooks/kafka-operations.md`](../../../docs/runbooks/kafka-operations.md)
+   (S15-53).
 
 Do **not** put `spec.authentication.password` (or any credential value) into
 a CR — the gate rejects any password field. The BYO-password variant
@@ -76,7 +77,9 @@ kubectl apply --filename infra/kafka/users/   # after the cluster exists (S15-37
 bash scripts/check-kafka-users.sh             # static gate: identity set, ACL matrix pin, catalogue cross-check, no credentials
 ```
 
-Out of scope here (later tasks): the operator runbook (S15-53). The smoke
+The operator runbook (rotation cadence/verification/rollback) landed with
+S15-53 in [`docs/runbooks/kafka-operations.md`](../../../docs/runbooks/kafka-operations.md).
+The smoke
 topic declaration landed with S15-48 (infra/kafka/topics/smoke-topics.yaml and
 the S15-48 smoke Job). The client wiring landed with S15-44
 (the chart `kafka` block, `scripts/kafka-provision-k8s.sh`, gate

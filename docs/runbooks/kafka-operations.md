@@ -3,8 +3,8 @@
 > **Status:** Accepted
 > **Owner:** engineering (on-call)
 > **Alerts:** the six Kafka cluster rules in [`infra/observability/grafana/provisioning/alerting/kafka-alerts.yaml`](../../infra/observability/grafana/provisioning/alerting/kafka-alerts.yaml) (S15-47): `agentflow-kafka-brokers-down` (critical), `agentflow-kafka-exporter-down` (warning), `agentflow-kafka-offline-partitions` (critical), `agentflow-kafka-under-replicated` (warning), `agentflow-kafka-consumer-lag` (warning), `agentflow-kafka-unclean-elections` (critical)
-> **Task:** `S15-47`
-> **Upstream reference:** the Kafka cluster dashboard (`agentflow-kafka-cluster`, [`infra/observability/grafana/dashboards/agentflow-kafka-cluster.json`](../../infra/observability/grafana/dashboards/agentflow-kafka-cluster.json)), the exporter rule sets ([`infra/kafka/monitoring/jmx-exporter-kafka.yaml`](../../infra/kafka/monitoring/jmx-exporter-kafka.yaml) and the kafka-exporter sidecar in [`infra/compose/docker-compose.yml`](../../infra/compose/docker-compose.yml)), the app-side lag runbook ([`kafka-lag.md`](kafka-lag.md)), the disaster-recovery runbook ([`kafka-recovery.md`](kafka-recovery.md), landed with S15-50) and the upgrade runbook (planned: `kafka-upgrade.md` with S15-51), the storage contract ([`infra/kafka/cluster/storage/`](../../infra/kafka/cluster/storage/)) and the architecture docs ([`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md), [`../architecture/kafka-topics.md`](../architecture/kafka-topics.md)).
+> **Task:** `S15-47` — extended by `S15-53` (the Kubernetes-profile operations surface + the rotation runbook)
+> **Upstream reference:** the Kafka cluster dashboard (`agentflow-kafka-cluster`, [`infra/observability/grafana/dashboards/agentflow-kafka-cluster.json`](../../infra/observability/grafana/dashboards/agentflow-kafka-cluster.json)), the exporter rule sets ([`infra/kafka/monitoring/jmx-exporter-kafka.yaml`](../../infra/kafka/monitoring/jmx-exporter-kafka.yaml) and the kafka-exporter sidecar in [`infra/compose/docker-compose.yml`](../../infra/compose/docker-compose.yml)), the app-side lag runbook ([`kafka-lag.md`](kafka-lag.md)), the disaster-recovery runbook ([`kafka-recovery.md`](kafka-recovery.md), landed with S15-50) and the upgrade runbook ([`kafka-upgrade.md`](kafka-upgrade.md), landed with S15-51), the storage contract ([`infra/kafka/cluster/storage/`](../../infra/kafka/cluster/storage/)), the clean-deployment runbook ([`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) §11, S15-53), the committed drill scripts ([`../../scripts/k8s/kafka-smoke.sh`](../../scripts/k8s/kafka-smoke.sh), [`../../scripts/k8s/kafka-failure-drill.sh`](../../scripts/k8s/kafka-failure-drill.sh)) and the architecture docs ([`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md), [`../architecture/kafka-topics.md`](../architecture/kafka-topics.md)).
 
 This runbook is for the operator who receives a Kafka cluster page. It says what
 each signal means, what is affected, how to confirm it, what is safe to do, and
@@ -32,6 +32,12 @@ Localize the backlog before acting: outbox age high + lag low = publisher
 problem; outbox age low + lag high = consumer problem; `dead_letter`
 dominating = processing errors (see `ingestion-failures.md`).
 
+On the **Kubernetes profile** the same six signals are read through `kubectl` +
+the in-cluster metrics scraper, and the `kafka-*` tools run under the
+operations identity — the "Kubernetes profile" section below carries that
+command set; the clean deployment itself is
+[`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) §11.
+
 ## The dashboard
 
 Open the **AgentFlow / Kafka Cluster** dashboard (uid `agentflow-kafka-cluster`,
@@ -55,7 +61,8 @@ running app/ingester.
 
 ## Per-rule diagnostics
 
-All commands run from the repo root against the local stack (default ports).
+All commands run from the repo root against the local stack (default ports) —
+the Compose profile; the Kubernetes-profile surface is the section below.
 The broker is `agentflow-kafka`, the exporters are `agentflow-kafka-exporter`
 (:9308, client side) and `agentflow-kafka-jmx-exporter` (:5556, broker JMX).
 
@@ -173,6 +180,185 @@ ships yet — follow-up task **S15-54**, same posture as the disk-pressure gap
 above. Until such a source exists, certificate rotation health is checked via
 the operator/Strimzi surfaces, not via a Grafana rule.
 
+## Kubernetes profile — safe commands and diagnostics (S15-53)
+
+The Compose per-rule diagnostics above run against the local Compose stack. The
+Kubernetes profile (`agentflow-local` kind cluster — the clean-deployment
+procedure is
+[`../architecture/kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) §11)
+has its own surface: the same six signals read through `kubectl` + the in-cluster
+metrics scraper, and the same `kafka-*` tools under the operations identity.
+The namespaces:
+
+| Namespace | What lives there |
+|---|---|
+| `strimzi-system` | the Strimzi operator (Deployment + Lease + RBAC) — never an app workload |
+| `agentflow-kafka` | the `Kafka` CR, the node pool, the broker/entity-operator/exporter pods, the topic/user CRs, the generated credential Secrets, the broker PVCs, the broker NetworkPolicy |
+| `monitoring` | the in-cluster metrics scraper (Prometheus-shaped, Service `agentflow-kafka-metrics`, port 9090) |
+
+### Broker / controller health
+
+```bash
+kubectl -n agentflow-kafka get kafka agentflow-kafka            # READY column + version/metadata version
+kubectl -n agentflow-kafka get kafka agentflow-kafka \
+  -o jsonpath='{.status.conditions}'                            # Ready=True is the gate; conditions carry the reason
+kubectl -n agentflow-kafka get kafkanodepools,pods -o wide      # pool desired vs running; pod restart counts
+kubectl -n agentflow-kafka get pvc                              # every broker PVC Bound
+kubectl -n agentflow-kafka get events --sort-by=.lastTimestamp | tail -n 20
+kubectl -n strimzi-system get deployment strimzi-cluster-operator   # the operator itself
+kubectl -n agentflow-kafka logs <broker-pod> -c kafka --tail=100    # broker log (the container is `kafka`)
+```
+
+The metrics read-out (the six rules' signals, through the in-cluster scraper):
+
+```bash
+kubectl -n monitoring port-forward svc/agentflow-kafka-metrics 9090:9090   # separate terminal
+curl -s 'http://localhost:9090/api/v1/query?query=kafka_brokers'
+curl -s 'http://localhost:9090/api/v1/query?query=kafka_controller_activecontrollercount'
+curl -s 'http://localhost:9090/api/v1/query?query=kafka_controller_offlinepartitionscount'
+curl -s 'http://localhost:9090/api/v1/query?query=kafka_server_replicamanager_underreplicatedpartitions'
+```
+
+`kafka_brokers = 1` is the healthy value on the `local` profile (one combined
+node); on `ha-test` expect 3. An offline/under-replicated partition follows the
+same escalation as the Compose rules above (broker health first;
+`kafka-recovery.md` when the leader does not return).
+
+### Topics
+
+```bash
+kubectl -n agentflow-kafka get kafkatopic                       # the declared surface — 17 CRs, all Ready
+kubectl -n agentflow-kafka get kafkatopic \
+  agentflow-workflow-run-requested-v1 -o jsonpath='{.spec}'     # partitions/retention of one topic
+```
+
+The CRs are the desired state; the Topic Operator owns the lifecycle. A topic
+missing here is a Git change, not a `kafka-topics --create` (auto-creation is
+off cluster-wide — the architecture doc §6). Tool-level describe
+(per-partition leaders/ISR) runs under the operations identity through the
+committed drill pattern (below).
+
+### Consumer lag
+
+Metrics path (the broker-side lag series, the same PromQL as the Compose rules):
+
+```bash
+curl -s 'http://localhost:9090/api/v1/query?query=sum(kafka_consumergroup_lag)'
+curl -s 'http://localhost:9090/api/v1/query?query=kafka_consumergroup_lag'   # per group/topic/partition
+```
+
+Tool path — `kafka-consumer-groups --describe` under the operations identity
+(the matrix grants it group `Read`): the committed, drill-verified shape is
+[`../../scripts/k8s/kafka-failure-drill.sh`](../../scripts/k8s/kafka-failure-drill.sh)
+— an in-cluster client pod whose `--command-config` file is generated from the
+Secret at runtime (the value is never echoed; the tools live in
+`/opt/kafka/bin`, which the Strimzi image's default PATH does not include).
+Parsing caveat measured in the S15-49 drill: in the `--describe` table the topic
+is column 2 and LAG is column 6. The three-surface localization (outbox age vs
+broker lag vs processing failures) is unchanged on Kubernetes — the pre-Kafka
+and consumer-side signals are the app's own metrics.
+
+### Rebalance
+
+```bash
+# group state + membership under the operations identity (same drill pattern as lag):
+kafka-consumer-groups.sh --bootstrap-server agentflow-kafka-kafka-bootstrap.agentflow-kafka.svc:9093 \
+  --describe --state --members --group agentflow.workflow-worker --command-config <the generated client config>
+```
+
+Reading: `STATE=Stable` with the expected member count is healthy;
+`CompletingRebalance`/`Empty` during a rollout is transient (the pod restart
+moves membership); a recurring rebalance loop points at the app side —
+`max.poll.interval.ms` exceeded by slow processing, a session timeout, or
+member churn (the tuning keys and their defaults are
+`docs/deployment/configuration.md`, "the app-side contract"). Safe actions: fix
+the root cause and let the group settle; never hand-edit offsets or group
+membership — the redrive/idempotency contract is `dlq-redrive.md` /
+`kafka-lag.md`.
+
+### The `kafka-*` tools — the committed pattern (never a new one)
+
+The tools (`kafka-topics`, `kafka-consumer-groups`, `kafka-configs`, the console
+producer/consumer) run inside the cluster under a least-privilege identity —
+the operations identity for read-only investigation, the smoke identity for the
+correlation probe. The committed reference implementation of the pattern is
+`scripts/k8s/kafka-failure-drill.sh` (its `run_client` helper): a client pod in
+`agentflow-kafka`, the `--command-config` client config generated from the
+generated Secret at runtime, `--bootstrap-server` always explicit,
+`/opt/kafka/bin` on PATH. Do not invent a one-off exec with credentials on a
+command line (invariant 8 — the command line and the shell history are not
+secret-safe).
+
+### Secret rotation — SCRAM credentials (cadence, verification, rollback)
+
+The mechanics (the User Operator regenerates on Secret deletion; the
+release-namespace mirrors follow the source) live in
+`infra/kafka/users/README.md`; the listener-side trust material landed with
+S15-43. This is the operator procedure.
+
+**Cadence — when to rotate.** No fixed cadence is enforced by the repository —
+Strimzi regenerates on demand. Rotate on a trigger: suspected credential
+exposure, an identity's scope changing (a runtime role or team changes), a
+compromised release namespace, or policy. The generated Secret is the single
+source — a BYO password (`spec.authentication.password`) is rejected by the
+gate and never adopted. The cluster CA / trust anchor is a separate, heavier
+surface: after a total loss it is regenerated by the rebuild
+(`kafka-recovery.md` §B.5); the `strimzi.io/force-renew` annotation renews TLS
+user certificates, NOT SCRAM passwords.
+
+**Procedure (per identity).**
+
+1. Delete the generated Secret — the User Operator regenerates it on the next
+   reconciliation and updates the broker-side SCRAM credentials:
+
+   ```bash
+   kubectl delete secret agentflow-<role> -n agentflow-kafka
+   ```
+
+2. Re-run the mirror provisioning so the release-namespace mirrors follow the
+   new source (names and keys only; the value is never decoded or printed):
+
+   ```bash
+   bash scripts/kafka-provision-k8s.sh --namespace <release-ns>
+   ```
+
+3. Roll out the affected roles — `envFrom` picks the new value up on the new
+   pod:
+
+   ```bash
+   kubectl -n <release-ns> rollout restart deployment/<role-deployment>
+   ```
+
+   The old password is invalid from step 1's reconciliation onward: clients
+   holding it fail authentication until the rollout completes — expect a short
+   auth-failure window between steps 1 and 3 and schedule it like any
+   credential change.
+
+**Verification.**
+
+- `kubectl -n agentflow-kafka get kafkauser agentflow-<role>` → `READY=True`;
+  the generated Secret exists again:
+  `kubectl -n agentflow-kafka get secret agentflow-<role>`.
+- The provision script reports the mirrors in sync (re-running it is
+  idempotent).
+- The role authenticates again: the runtime role's own path is the proof
+  (outbox drains, lag drains, the pod passes readiness); the cluster-wide
+  proof is `bash scripts/k8s/kafka-smoke.sh` (the smoke identity round-trip).
+- Never verify by echoing a password value — names and Ready states only
+  (invariant 8).
+
+**Rollback — the honest limit.** There is no rollback to the previous password:
+SCRAM credentials are regenerated forward-only and the old value is
+unrecoverable. A botched rotation is fixed by rotating forward again (steps
+1–3) and re-syncing the mirrors. A stale mirror (step 2 skipped) locks the app
+out after the rollout — the fix is re-running the provision script + restart,
+never hand-editing a Secret value.
+
+**Never.** Put a credential value into a CR, Git, values, logs or a command
+line; delete a `KafkaUser` CR to "rotate" (that deletes the identity and its
+ACLs — rotation is the Secret, not the CR); rotate by hand-editing the
+generated Secret (the operator owns it).
+
 ## Safe operations
 
 - Restarting the broker container is safe: the outbox/inbox are durable and
@@ -182,6 +368,13 @@ the operator/Strimzi surfaces, not via a Grafana rule.
   declared in `infra/kafka/topics/`).
 - Upgrades and recovery drills belong to `kafka-upgrade.md` /
   `kafka-recovery.md`.
+- On Kubernetes the same rules hold with `kubectl`: a broker restart is a pod
+  replacement the StrimziPodSet owns (`kubectl -n agentflow-kafka delete pod
+  <broker-pod>` — the controller recreates it and the PVC re-attaches,
+  S15-39/S15-49 verified); on the `local` profile (quorum 1) it is a brief
+  full-cluster outage by design, and the outbox keeps the events (nothing is
+  lost). The never-do list is the architecture doc §11 ("Never") + the
+  rotation "Never" above.
 
 ## Recovery criterion
 

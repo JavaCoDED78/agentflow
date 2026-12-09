@@ -13,8 +13,8 @@
 > transactional outbox) · [`kafka-topics.md`](./kafka-topics.md) (the topic catalogue) ·
 > `S01-12` (the Compose profile, the source of truth for the pinned stack)
 > **Purpose:** the operational reference for how the Kafka event transport runs in the local
-> Kubernetes profile — what is managed, what is not, how the versions are pinned, and what the
-> local profile explicitly does **not** promise.
+> Kubernetes profile — what is managed, what is not, how the versions are pinned, the
+> clean-deployment procedure (§11) and what the local profile explicitly does **not** promise.
 
 ---
 
@@ -32,10 +32,12 @@ The app chart is **stateless** and renders no Kafka infrastructure; the cluster 
 dedicated infrastructure namespaces, not the app chart. The compose profile is unchanged by this
 document — `S01-12` is still the default local development path (a single PLAINTEXT node). This
 document governs the Kubernetes profile: the same Kafka version (4.3.1), the stricter security
-path (internal TLS + SCRAM-SHA-512 + ACL — §5) and the operator-managed lifecycle. The local
-kind demo has no broker today — "the local demo has no broker, so the overlay disables the
-publisher bean" (`docs/deployment/configuration.md`) — and the Sprint 15 tasks land the broker
-into that profile.
+path (internal TLS + SCRAM-SHA-512 + ACL — §5) and the operator-managed lifecycle. The Sprint 15
+tasks landed the broker into the kind profile (`S15-38`+ — the cluster runs on `agentflow-local`
+since the S15-48/S15-52 drills); the local demo **render** still keeps the app-side publisher off
+(`values-local.yaml`: `AGENTFLOW_KAFKA_PRODUCER_ENABLED: "false"` — the demo render proves the pod
+contract and the rollout procedure, never a live message flow). Wiring a release to the broker is
+the opt-in procedure — §11 step 8 + `docs/deployment/configuration.md` ("Kafka client wiring").
 
 ---
 
@@ -224,8 +226,9 @@ Strimzi Operator/CRD Ready
   the User Operator generates them into the Secret named after the user (landed with `S15-42`).
   Rotation goes through deleting the generated Secret — the operator regenerates the password and
   updates the broker-side SCRAM credentials, then the affected roles roll out; no manual
-  credential copying, and the full runbook lands with `S15-53` (`kafka-operations.md`). The
-  mechanics are documented in `infra/kafka/users/README.md`.
+  credential copying. The full rotation runbook (cadence, verification, rollback) lives in
+  [`kafka-operations.md`](../runbooks/kafka-operations.md) (S15-53); the mechanics are documented
+  in `infra/kafka/users/README.md`.
 - **Client wiring in the app chart (S15-44, landed)**: the chart's `kafka` block (default
   `enabled: false`) renders the non-secret client configuration only — the bootstrap Service DNS
   (`AGENTFLOW_KAFKA_BOOTSTRAP`, the cluster's internal `agentflow-kafka-kafka-bootstrap`
@@ -421,7 +424,172 @@ as `docs/runbooks/kafka-upgrade.md` + `scripts/k8s/kafka-upgrade-drill.sh`.
 
 ---
 
-## 11. Trace to plan and follow-ups
+## 11. Clean deployment — from an empty kind cluster to a verified stack (S15-53)
+
+The reproducible local deployment path: what an operator runs to bring the whole Kafka surface up
+on a disposable kind cluster, in the GitOps order (§4). This section is a **consolidation, never a
+second source** — every command below is the committed one from the cited stage contracts
+(`infra/kafka/operator/README.md` install/verify, `infra/argocd/README.md` "The cluster stage
+without Argo CD", `scripts/k8s/kafka-smoke.sh`), verified live on a clean-room rebuild (the
+devlog, S15-53). The everyday operations surface (diagnostics, lag, rotation) is
+[`kafka-operations.md`](../runbooks/kafka-operations.md).
+
+**Prerequisites:** Docker running, `kind` + `kubectl` + `helm` on PATH, cgroup v2 (the
+`kind-cluster.sh` contract — a cgroup v1 Docker Desktop host cannot start a k8s ≥ 1.35 kubelet),
+the repo checked out at the commit being deployed.
+
+### Step 0 — the cluster (disposable by design)
+
+```bash
+bash scripts/kind-cluster.sh up       # idempotent: creates agentflow-local (single control-plane,
+                                      # digest-pinned node image) or reuses an existing cluster
+bash scripts/kind-cluster.sh status
+```
+
+Teardown is `bash scripts/kind-cluster.sh down` (also idempotent) — the cluster carries no data
+platform and no unique state: Kafka is the transport, PostgreSQL is the source of truth (§9).
+
+### Step 1 — the step-0 namespace (before the operator)
+
+```bash
+kubectl apply -f infra/kafka/cluster/namespace.yaml
+```
+
+`agentflow-kafka` must exist **before** the operator install: the chart renders the watch-scope
+RBAC (`RoleBinding`s) into it. A total namespace loss destroys those bindings with it — the
+operator then answers 403 on watch and no CR reconciles until this step re-renders them (the
+S15-50 finding; the operator-first order is real, not decorative).
+
+### Step 2 — the Strimzi operator (stage 1)
+
+```bash
+helm repo add strimzi https://strimzi.io/charts/
+helm repo update strimzi
+
+helm upgrade --install strimzi \
+  --version 1.3.1 \
+  --namespace strimzi-system \
+  --create-namespace \
+  -f infra/kafka/operator/values.yaml \
+  strimzi/strimzi-kafka-operator
+```
+
+The `--version` pin and `-f .../values.yaml` are both mandatory; re-applying the exact same
+command is a no-op (idempotent upgrade). Verify before any Kafka CR:
+
+```bash
+kubectl -n strimzi-system wait --for=condition=Available --timeout=180s \
+  deployment/strimzi-cluster-operator
+kubectl api-resources --api-group=kafka.strimzi.io    # the 9 kafka.strimzi.io CRDs (+ core.strimzi.io)
+kubectl get ingress --all-namespaces                  # expect: no resources found
+```
+
+**CRD-first contract:** the chart installs the CRDs on install only (never upgrades them on
+`helm upgrade`, never deletes them on uninstall); do not apply a `KafkaNodePool`/`Kafka` manifest
+while the operator is not Ready (`infra/kafka/operator/README.md`).
+
+### Step 3 — the whole stack from the composition root (stages 2–4)
+
+```bash
+kubectl kustomize infra/kafka | kubectl apply -f -
+```
+
+The composition root (`infra/kafka/kustomization.yaml`) selects exactly the local-profile resource
+set (17 files — the mutually exclusive HA profiles and the Compose twin are excluded) and stamps
+the sync waves: **10** prerequisites (JMX ConfigMap + NetworkPolicies) → **20** node pool +
+`Kafka` CR → **30** topics (17 CRs) → **40** users (5 CRs) → **50** monitoring. Strimzi
+reconciles the CRs with retries until Ready — convergence is the documented behavior, not a race.
+
+### Step 4 — convergence + idempotency
+
+```bash
+kubectl -n agentflow-kafka wait --for=condition=Ready kafka/agentflow-kafka --timeout=10m
+kubectl kustomize infra/kafka | kubectl diff -f -    # expect empty — a re-apply reports no change
+```
+
+Strimzi 1.3.1 reports **no** `Ready` condition on a `KafkaNodePool` — gate on the `Kafka` CR +
+the StrimziPodSet pods instead (the `infra/argocd/README.md` note).
+
+### Step 5 — the surface
+
+```bash
+kubectl -n agentflow-kafka get kafka,kafkanodepools,pods,pvc     # CR Ready, pool pods, PVCs Bound
+kubectl -n agentflow-kafka get kafkatopic,kafkauser              # 17 topic CRs + 5 user CRs, all Ready
+```
+
+### Step 6 — the smoke gate (the promotion contract)
+
+```bash
+bash scripts/k8s/kafka-smoke.sh
+```
+
+Gate A (readiness: CRDs, operator, Kafka CR, pool pods, bootstrap Service, the TLS+SCRAM pins,
+topics, users, PVCs) + Gate B (the correlation round-trip over TLS+SASL on the smoke topic under
+the restricted `agentflow-smoke` identity). Exit 0 = the Kafka transport the release depends on is
+proven on the live cluster (`scripts/k8s/kafka-smoke.sh` header — the honest scope).
+
+### Step 7 — monitoring (wave 50 deployed it; verify the surfaces)
+
+```bash
+kubectl -n monitoring get pods,svc          # the in-cluster metrics scraper (Prometheus-shaped)
+kubectl -n agentflow-kafka get pods         # the Kafka Exporter pod
+```
+
+Querying lag/health through the scraper and the tool-level diagnostics are the operations
+runbook's job: [`kafka-operations.md`](../runbooks/kafka-operations.md) ("Kubernetes profile").
+
+### Step 8 — wiring the application (opt-in)
+
+The demo render keeps the app-side publisher off (`values-local.yaml`). A profile that wires the
+app to the broker follows the S15-44 contract — the full values surface is
+`docs/deployment/configuration.md` ("Kafka client wiring — the chart → app connection"):
+
+```bash
+# 1. the credential/trust mirrors into the release namespace (names/keys only, idempotent,
+#    follows the source on rotation drift):
+bash scripts/kafka-provision-k8s.sh --namespace <release-ns>
+```
+
+2. The wiring is a **values overlay** (Git-first — `values.schema.json` requires
+   `configMap.data` values to be strings, so `--set ...=true` is refused and the quoted
+   form embeds literal quote characters; both verified):
+
+   ```yaml
+   # the profile's values overlay, merged over values-local.yaml:
+   kafka:
+     enabled: true   # the mirrors must exist (step 1) — REQUIRED refs, fail-loud
+     bootstrapServers: "agentflow-kafka-kafka-bootstrap.agentflow-kafka.svc:9093"
+     # the internal Service DNS — never a hardcoded broker address, never a Pod IP
+   configMap:
+     data:
+       AGENTFLOW_KAFKA_PRODUCER_ENABLED: "true"
+   ```
+
+   ```bash
+   helm upgrade agentflow infra/helm/agentflow -n <release-ns> \
+     -f infra/helm/agentflow/values-local.yaml \
+     -f <the-profile-overlay>.yaml
+   ```
+
+`enabled: true` means the mirrors exist — the refs are REQUIRED, so a missing mirror leaves the
+pod in `CreateContainerConfigError` (fail-loud, never a silent fallback). Run the provision
+script **before** the release deploy.
+
+### Never (the clean-deployment surface)
+
+- Never apply the HA profiles (`ha-test.yaml`, `prod-like.yaml`) together with the local profile
+  — one explicit environment choice per composition (`node-pools/README.md`: "never apply both").
+- Never hand-create/edit topics or users at the broker (`kafka-topics --create`,
+  `kafka-configs --alter`) — GitOps is the only write path (§6); a hand edit is silently reverted
+  by the operators and ships no evidence.
+- Never delete a broker PVC to "fix" a broker — volume-loss scenarios are owned by
+  [`kafka-recovery.md`](../runbooks/kafka-recovery.md).
+- Never skip the operator-Ready gate (step 2) — CRs applied before the CRDs/operator exist fail
+  to reconcile.
+
+---
+
+## 12. Trace to plan and follow-ups
 
 - **Decision anchor:** this document and [`ADR-030`](../adr/ADR-030-kafka-kubernetes.md) close
   the Sprint 2 gate's open Kafka lifecycle decision (`S02-23`); the topic semantics stay in
@@ -448,8 +616,9 @@ as `docs/runbooks/kafka-upgrade.md` + `scripts/k8s/kafka-upgrade-drill.sh`.
   composition root (`infra/kafka/kustomization.yaml` — 17-file local-profile set, sync waves
   10/20/30/40/50, `SkipHealthCheck` on CR waves), the operator manifests moved to
   `infra/argocd/` and the `kafka-gitops-gate`** · `S15-53` the operations guide +
-  `kafka-operations`/`kafka-upgrade` runbooks — **extending this document** with the
-  clean-deployment runbook.
+  clean-deployment runbook — **landed: §11 (the clean-deployment procedure) + the
+  Kubernetes operations surface and the rotation runbook in
+  [`kafka-operations.md`](../runbooks/kafka-operations.md)**.
 - **Version bumps** (Strimzi, Kafka, Kubernetes) are coordinated PRs updating §3's pin table,
   the Compose pin and the compatibility re-check together.
 

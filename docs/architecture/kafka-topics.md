@@ -92,8 +92,10 @@ commits the DLQ topics as bounded, investigation-only surface):
 
 What a DLQ topic is **not**: not a retry queue. Its retention is bounded by
 time AND bytes (30 days / 128 MiB — the table below), evidence expires by
-design, and draining/reprocessing is an explicit operator action
-(`docs/runbooks/kafka-operations.md`, planned with S15-53), never automatic. What it is **not**
+design, and draining/reprocessing is an explicit operator action, never
+automatic (the disposition path is below; reading `.dlq` topic contents is the
+operations identity's bounded investigation scope —
+[`kafka-operations.md`](../runbooks/kafka-operations.md), S15-53). What it is **not**
 either: public — the cluster exposes one internal TLS listener (S15-38), and
 the access restriction is real with S15-42 (KafkaUser ACLs pinned by
 `scripts/check-kafka-users.sh`: no runtime identity holds any ACL on the
