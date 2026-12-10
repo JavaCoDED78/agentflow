@@ -13,6 +13,7 @@ Documentation as code: current, verifiable, one owner per topic. General rules a
 | `threat-model/` | threat model of agent execution (assets, trust boundaries, mitigations) |
 | `workflows/` | `dsl-v1.md` and workflow examples |
 | `tools/`, `ai/`, `rag/`, `evaluation/` | tool registry, provider configuration, RAG pipeline, eval sets |
+| `demo/` | safe demo dataset: synthetic sample PDFs + deterministic generator, expected results, tool fixtures, demo account map (S16-01) |
 | `observability/` | standards, metric catalogue, SLOs |
 | `storage/` | Garage adapter developer guide (`garage-s3.md`, S07-06J + S10-02H) |
 | `deployment/` | the deployment guide (`README.md`) + the configuration reference (`configuration.md`) |

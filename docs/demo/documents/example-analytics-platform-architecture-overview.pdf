@@ -1,0 +1,84 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 1153 >>
+stream
+BT
+/F1 10 Tf
+1 0 0 1 50 742 Tm (Example Analytics Inc.) Tj
+1 0 0 1 50 728 Tm (PLATFORM ARCHITECTURE OVERVIEW) Tj
+1 0 0 1 50 714 Tm (Synthetic demo data - no real persons, companies or figures.) Tj
+1 0 0 1 50 686 Tm (Document version: 2026.2 \(synthetic\)) Tj
+1 0 0 1 50 672 Tm (Audience: internal engineering readers and the AgentFlow demo scenario.) Tj
+1 0 0 1 50 644 Tm (SERVICES) Tj
+1 0 0 1 50 630 Tm (analytics-api: REST API, authentication, catalogue and run status.) Tj
+1 0 0 1 50 616 Tm (workflow-worker: durable workflow execution, leases and retries.) Tj
+1 0 0 1 50 602 Tm (ingestion-worker: document extract, chunk, embed and index pipeline.) Tj
+1 0 0 1 50 574 Tm (DATA AND MESSAGING) Tj
+1 0 0 1 50 560 Tm (PostgreSQL: source of truth for workflow and catalogue state.) Tj
+1 0 0 1 50 546 Tm (Kafka: event transport between the API, workers and consumers.) Tj
+1 0 0 1 50 532 Tm (S3-compatible object storage: document originals and large artifacts.) Tj
+1 0 0 1 50 504 Tm (NOTE) Tj
+1 0 0 1 50 490 Tm (The platform described here is fictitious. It mirrors the AgentFlow) Tj
+1 0 0 1 50 476 Tm (demo scenario for demonstration purposes only.) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 1025 >>
+stream
+BT
+/F1 10 Tf
+1 0 0 1 50 742 Tm (PLATFORM ARCHITECTURE OVERVIEW - RELIABILITY TARGETS) Tj
+1 0 0 1 50 714 Tm (SERVICE LEVEL TARGETS \(synthetic\)) Tj
+1 0 0 1 50 700 Tm (API availability: 99.5% per month) Tj
+1 0 0 1 50 686 Tm (API p95 latency: below 300 ms) Tj
+1 0 0 1 50 672 Tm (Workflow completion p95: below 60 s) Tj
+1 0 0 1 50 644 Tm (INCIDENT RESPONSE) Tj
+1 0 0 1 50 630 Tm (Severity 1: acknowledge within 15 minutes, 24/7) Tj
+1 0 0 1 50 616 Tm (Severity 2: acknowledge within 4 business hours) Tj
+1 0 0 1 50 602 Tm (Severity 3: next business day) Tj
+1 0 0 1 50 574 Tm (BACKUP AND RECOVERY \(synthetic targets\)) Tj
+1 0 0 1 50 560 Tm (Database backups: daily full backup, WAL archived continuously) Tj
+1 0 0 1 50 546 Tm (Recovery point objective: 15 minutes) Tj
+1 0 0 1 50 532 Tm (Recovery time objective: 1 hour) Tj
+1 0 0 1 50 504 Tm (NOTE) Tj
+1 0 0 1 50 490 Tm (All targets are synthetic demo values, not real commitments.) Tj
+1 0 0 1 50 476 Tm (This document is part of the AgentFlow demo dataset \(task S16-01\).) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Title (Example Analytics Inc. Platform Architecture Overview) /Author (AgentFlow demo dataset generator) /Creator (generate-demo-pdfs.py) /Producer (generate-demo-pdfs.py) >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000224 00000 n 
+0000000350 00000 n 
+0000001555 00000 n 
+0000001681 00000 n 
+0000002758 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R /Info 8 0 R >>
+startxref
+2952
+%%EOF

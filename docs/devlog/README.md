@@ -1,9 +1,10 @@
 # Devlog (detailed changelog, recent)
 
-Detailed per-task changelog records for recent work (Sprint 6 messaging through Sprint 15 container hardening / Helm / Kubernetes / GitOps). Slim one-line summaries with links are in the root [`CHANGELOG.md`](../../CHANGELOG.md).
+Detailed per-task changelog records for recent work (Sprint 6 messaging through Sprint 16 E2E, documentation and release candidate). Slim one-line summaries with links are in the root [`CHANGELOG.md`](../../CHANGELOG.md).
 
 ## Contents
 
+- [Sprint 16 — E2E, documentation and release candidate](sprint-16-e2e-documentation-release-candidate.md) — S16-01
 - [Sprint 15 — Container hardening, Helm, Kubernetes and GitOps](sprint-15-containers-helm-kubernetes-gitops.md) — S15-01 …
 - [Sprint 14 — Resilience, security testing and load baseline](sprint-14-resilience.md) — S14-01, S14-02 …
 - [Sprint 13 — Observability: metrics pipeline as code](sprint-13-observability.md) — S13-01 …
