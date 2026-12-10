@@ -1,0 +1,80 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [4 0 R 6 0 R] /Count 2 >>
+endobj
+3 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>
+endobj
+5 0 obj
+<< /Length 691 >>
+stream
+BT
+/F1 10 Tf
+1 0 0 1 50 742 Tm (Example Analytics Inc.) Tj
+1 0 0 1 50 728 Tm (Q1 2026 FINANCIAL SUMMARY) Tj
+1 0 0 1 50 714 Tm (Synthetic demo data - no real persons, companies or figures.) Tj
+1 0 0 1 50 686 Tm (Reporting period: January 1 - March 31, 2026) Tj
+1 0 0 1 50 672 Tm (All figures in USD thousands unless stated otherwise.) Tj
+1 0 0 1 50 644 Tm (REVENUE BY SEGMENT) Tj
+1 0 0 1 50 630 Tm (Platform subscriptions: 3,400) Tj
+1 0 0 1 50 616 Tm (Professional services: 800) Tj
+1 0 0 1 50 602 Tm (Total revenue: 4,200) Tj
+1 0 0 1 50 574 Tm (This document is part of the AgentFlow demo dataset \(task S16-01\).) Tj
+1 0 0 1 50 560 Tm (Example Analytics Inc. is a fictitious company.) Tj
+ET
+endstream
+endobj
+6 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R >> >> /Contents 7 0 R >>
+endobj
+7 0 obj
+<< /Length 840 >>
+stream
+BT
+/F1 10 Tf
+1 0 0 1 50 742 Tm (Q1 2026 FINANCIAL SUMMARY - COSTS AND PROFITABILITY) Tj
+1 0 0 1 50 714 Tm (OPERATING COSTS) Tj
+1 0 0 1 50 700 Tm (Cloud infrastructure: 980) Tj
+1 0 0 1 50 686 Tm (Personnel: 1,650) Tj
+1 0 0 1 50 672 Tm (Marketing and sales: 320) Tj
+1 0 0 1 50 658 Tm (General and administrative: 150) Tj
+1 0 0 1 50 644 Tm (Total operating costs: 3,100) Tj
+1 0 0 1 50 616 Tm (PROFITABILITY) Tj
+1 0 0 1 50 602 Tm (Total revenue: 4,200) Tj
+1 0 0 1 50 588 Tm (Operating profit: 1,100) Tj
+1 0 0 1 50 574 Tm (Operating margin: 26.2%) Tj
+1 0 0 1 50 546 Tm (RESEARCH AND DEVELOPMENT) Tj
+1 0 0 1 50 532 Tm (R&D spend: 850) Tj
+1 0 0 1 50 504 Tm (HEADCOUNT) Tj
+1 0 0 1 50 490 Tm (Employees at quarter end: 48) Tj
+1 0 0 1 50 462 Tm (NOTE) Tj
+1 0 0 1 50 448 Tm (All figures are synthetic and created for the AgentFlow demo dataset.) Tj
+ET
+endstream
+endobj
+8 0 obj
+<< /Title (Example Analytics Inc. Q1 2026 Financial Summary) /Author (AgentFlow demo dataset generator) /Creator (generate-demo-pdfs.py) /Producer (generate-demo-pdfs.py) >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000064 00000 n 
+0000000127 00000 n 
+0000000224 00000 n 
+0000000350 00000 n 
+0000001092 00000 n 
+0000001218 00000 n 
+0000002109 00000 n 
+trailer
+<< /Size 9 /Root 1 0 R /Info 8 0 R >>
+startxref
+2298
+%%EOF

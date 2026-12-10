@@ -9,8 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   This file is a slim, navigable index — ONE LINE PER TASK. The detailed record
   (What changed / Why / Verification / Tests / Docs) is never duplicated inline.
   It lives in:
-    - docs/devlog/<sprint>-*.md    — recent work (Sprint 6 messaging through Sprint 15 container hardening /
-      Helm / Kubernetes / GitOps)
+    - docs/devlog/<sprint>-*.md    — recent work (Sprint 6 messaging through Sprint 16 E2E, documentation /
+      release candidate)
     - docs/changelog/<category>.md — archived releases (≤ 0.9.3, tasks S01 … S05)
   See docs/devlog/README.md and docs/changelog/README.md.
 -->
@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S16-01 — Safe demo dataset: three synthetic PDFs with a deterministic generator, expected results, pinned tool fixtures and the demo account map** — [detailed](docs/devlog/sprint-16-e2e-documentation-release-candidate.md#s16-01--safe-demo-dataset-three-synthetic-pdfs-with-a-deterministic-generator-expected-results-pinned-tool-fixtures-and-the-demo-account-map-p0)
 - **S15-55 — Disk and certificate expiration in Kubernetes/production: the node-filesystem disk source wired and drill-verified, certificate expiry measured and closed as N/A for this stack** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-55--disk-and-certificate-expiration-in-kubernetesproduction-the-node-filesystem-disk-source-wired-and-drill-verified-certificate-expiry-measured-and-closed-as-na-for-this-stack-p2)
 - **S15-54 — Kafka disk pressure and certificate expiry: metric sources investigated, local profile closed as N/A, Kubernetes path registered as S15-55** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-54--kafka-disk-pressure-and-certificate-expiry-metric-sources-investigated-local-profile-closed-as-na-kubernetes-path-registered-as-s15-55-p1)
 - **S15-53 — Kafka operations guide and clean deployment runbook: the Kubernetes operations surface, the rotation runbook and the clean-deployment procedure** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#s15-53--kafka-operations-guide-and-clean-deployment-runbook-the-kubernetes-operations-surface-the-rotation-runbook-and-the-clean-deployment-procedure-p1)
