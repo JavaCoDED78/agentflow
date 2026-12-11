@@ -29,9 +29,9 @@ import org.springframework.stereotype.Component;
  *       (and any future one) grants nothing until an explicit rule is added here.
  *   <li><b>Separated admin/operator operations.</b> User operations ({@code workflow:*}, {@code
  *       document:*}, {@code run:*}) are the rules below; <em>operator</em> operations that require
- *       the {@code ops:dlq} permission (dead-letter queue inspection) form a separate group, kept
- *       apart in the matrix and documented as such. A new operator/admin endpoint is a new rule
- *       here, never an ad-hoc exception in the security chain.
+ *       the {@code ops:dlq} permission (dead-letter queue inspection and redrive) form a separate
+ *       group, kept apart in the matrix and documented as such. A new operator/admin endpoint is a
+ *       new rule here, never an ad-hoc exception in the security chain.
  * </ul>
  *
  * <p>The matrix is a plain, framework-agnostic data structure ({@code method} + {@code pathPattern}
@@ -61,8 +61,8 @@ public final class AccessMatrix {
 
   /**
    * Builds the current access matrix. User operations are listed explicitly; the {@code ops:dlq}
-   * operator rule (S12-11) is added as new {@link EndpointRule}s for the DLQ inspection endpoints,
-   * kept after the user operations and documented as operator-only.
+   * operator rules (S12-11 inspection, S12-12 redrive) are added as new {@link EndpointRule}s, kept
+   * after the user operations and documented as operator-only.
    */
   public AccessMatrix() {
     this.rules =
@@ -70,16 +70,45 @@ public final class AccessMatrix {
             new EndpointRule("POST", API_V1 + "/workflows", Permission.WORKFLOW_WRITE),
             new EndpointRule("GET", API_V1 + "/workflows", Permission.WORKFLOW_READ),
             new EndpointRule("GET", API_V1 + "/workflows/*", Permission.WORKFLOW_READ),
+            // S05-12 (surfaced by the S16-02 WS4 happy path): creating a draft version is a
+            // workflow write — the same least-privilege capability as creating a definition draft
+            // (no new permission is introduced for it).
+            new EndpointRule(
+                "POST", API_V1 + "/workflows/{workflowId}/versions", Permission.WORKFLOW_WRITE),
             new EndpointRule(
                 "POST",
                 API_V1 + "/workflows/{workflowId}/versions/{versionId}/activate",
                 Permission.WORKFLOW_ACTIVATE),
             new EndpointRule("POST", API_V1 + "/runs/*/approvals/*", Permission.RUN_APPROVE),
+            // S16-02 follow-up (access-matrix drift): the run-read family (WS3) is the
+            // "read run status/steps/result" half of the catalogue's run:execute permission —
+            // no new permission is introduced. Cross-tenant reads stay masked 404 at the
+            // application layer (invariant 1); the matrix gates the capability only.
+            new EndpointRule("GET", API_V1 + "/runs/*", Permission.RUN_EXECUTE),
+            new EndpointRule("GET", API_V1 + "/runs/*/steps", Permission.RUN_EXECUTE),
+            new EndpointRule("GET", API_V1 + "/runs/*/result", Permission.RUN_EXECUTE),
+            // S16-02: knowledge-base creation is a document write — the only KB-adjacent write
+            // permission in the catalogue (no new permission is introduced for it).
+            new EndpointRule("POST", API_V1 + "/knowledge-bases", Permission.DOCUMENT_WRITE),
+            // S16-02 follow-up (access-matrix drift): the document upload is the catalogue's
+            // document:write permission verbatim ("upload documents") — the same KB-adjacent
+            // write capability as knowledge-base creation (no new permission is introduced).
+            new EndpointRule(
+                "POST", API_V1 + "/knowledge-bases/*/documents", Permission.DOCUMENT_WRITE),
+            // S16-02 WS1b: reading a document's ingestion status (GET /api/v1/documents/
+            // {documentId}) is a document read — the only KB-adjacent read permission in the
+            // catalogue (no new permission is introduced for it).
+            new EndpointRule("GET", API_V1 + "/documents/*", Permission.DOCUMENT_READ),
             // S12-11: the operator DLQ inspection endpoints (read-only, paginated + audited
             // detail),
             // gated by the ops:dlq permission.
             new EndpointRule("GET", API_V1 + "/ops/dlq", Permission.OPS_DLQ),
-            new EndpointRule("GET", API_V1 + "/ops/dlq/*", Permission.OPS_DLQ));
+            new EndpointRule("GET", API_V1 + "/ops/dlq/*", Permission.OPS_DLQ),
+            // S16-02 follow-up (access-matrix drift): the operator redrive (S12-12) is the
+            // "reprocess" half of the catalogue's ops:dlq permission ("inspect and reprocess
+            // dead-letter queue messages") — the same operator capability as the DLQ inspection
+            // reads (no new permission is introduced).
+            new EndpointRule("POST", API_V1 + "/ops/dlq/*/redrive", Permission.OPS_DLQ));
   }
 
   /**

@@ -1,5 +1,7 @@
 package com.example.agentflow.config;
 
+import com.example.agentflow.common.ErrorClass;
+import com.example.agentflow.common.ProblemDetails;
 import com.example.agentflow.identity.application.ClaimsToAuthoritiesMapper;
 import com.example.agentflow.identity.application.authorization.AccessMatrix;
 import com.nimbusds.jose.KeySourceException;
@@ -16,14 +18,20 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
 import org.springframework.security.oauth2.jwt.JwtAudienceValidator;
@@ -33,6 +41,8 @@ import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationConverter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.AccessDeniedHandler;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * HTTP security for the AgentFlow API (S04-03).
@@ -46,6 +56,11 @@ import org.springframework.security.web.SecurityFilterChain;
  * <p>The diagnostics endpoints under {@code /actuator/health} and {@code /actuator/info} are left
  * reachable without a token so the liveness/readiness probes work; every other request is
  * authenticated.
+ *
+ * <p>A permission denial inside the chain — a verified token that does not hold the single
+ * permission a rule requires — is rendered as the same RFC 9457 Problem Details envelope the global
+ * error handler ({@code common.error.GlobalExceptionHandler}) uses, never an empty body (S16-02
+ * follow-up, the WS4 live finding). The {@code 401} path is unchanged.
  *
  * <p>Two {@link SecurityFilterChain}s are registered and split by the Spring profile:
  *
@@ -62,12 +77,22 @@ import org.springframework.security.web.SecurityFilterChain;
 @Configuration
 class SecurityConfiguration {
 
+  private static final Logger log = LoggerFactory.getLogger(SecurityConfiguration.class);
+
   /**
    * How long a thread waits for another thread's in-flight JWK-set refresh before giving up and
    * failing closed. The fetch itself is bounded by the client's 5 s connect timeout; the refresh
    * timeout covers the lock-wait.
    */
   private static final long REFRESH_TIMEOUT_MS = 5_000;
+
+  /**
+   * The one, action-agnostic denial detail: it names neither the resource, the tenant nor the
+   * permission, so a {@code 403} reveals nothing beyond "the caller lacks the permission" (the
+   * {@code 401/403/404} masking policy, S04-09).
+   */
+  private static final String ACCESS_DENIED_DETAIL =
+      "The caller does not hold the permission required for this action";
 
   private final AgentFlowProperties properties;
 
@@ -252,6 +277,7 @@ class SecurityConfiguration {
    * @param jwtAuthenticationConverter the claims-to-authorities converter (S04-04)
    * @param accessMatrix the endpoint access matrix (S04-08) mapping each {@code /api/v1} action to
    *     the permission it requires
+   * @param objectMapper the JSON mapper the deny path serializes its Problem Details body with
    * @return the {@link SecurityFilterChain}
    * @throws Exception if the chain cannot be built
    */
@@ -261,13 +287,22 @@ class SecurityConfiguration {
       HttpSecurity http,
       JwtDecoder decoder,
       JwtAuthenticationConverter jwtAuthenticationConverter,
-      AccessMatrix accessMatrix)
+      AccessMatrix accessMatrix,
+      ObjectMapper objectMapper)
       throws Exception {
     // Default-deny with an explicit access matrix (S04-08). The diagnostics endpoints stay
     // reachable for the liveness/readiness probes; every authenticated endpoint is gated on its
     // single least-privilege permission from the {@link AccessMatrix}; and everything else is
     // authenticated, so no endpoint is reachable without an explicit rule here.
     http.csrf(AbstractHttpConfigurer::disable);
+    // The deny path renders the same RFC 9457 Problem Details envelope as the global error
+    // handler (S03-11): Spring Security's default AccessDeniedHandler answers a permission
+    // denial with an empty body, breaking the API's 4xx contract (S16-02 follow-up, the WS4
+    // live finding). The masking policy is untouched: the body never names the resource, the
+    // tenant or the permission, and cross-tenant resource reads never reach this handler —
+    // they are masked 404 at the application layer (the tenant-scoped query), S04-09.
+    http.exceptionHandling(
+        handling -> handling.accessDeniedHandler(problemDetailsAccessDeniedHandler(objectMapper)));
     http.authorizeHttpRequests(
         authz -> {
           // Public for the liveness/readiness/info probes and the OpenAPI description. The
@@ -299,5 +334,57 @@ class SecurityConfiguration {
                 jwt ->
                     jwt.decoder(decoder).jwtAuthenticationConverter(jwtAuthenticationConverter)));
     return http.build();
+  }
+
+  /**
+   * The security-layer {@link AccessDeniedHandler}: renders a permission denial as the same RFC
+   * 9457 Problem Details envelope the global error handler (S03-11) uses — the taxonomy's {@code
+   * 403} class ({@link ErrorClass#AUTHORIZATION}, {@code authorization}), never an empty body. The
+   * detail is generic by design ({@link #ACCESS_DENIED_DETAIL}): it names neither the resource, the
+   * tenant nor the permission, so a denial reveals nothing beyond "the caller lacks the permission"
+   * (the {@code 401/403/404} masking policy, S04-09). Cross-tenant resource reads never reach this
+   * handler — they are masked {@code 404} at the application layer (the tenant-scoped query), which
+   * this change does not touch. The {@code 401} path is untouched: unauthenticated requests go to
+   * the entry point, never to the access-denied handler.
+   */
+  private AccessDeniedHandler problemDetailsAccessDeniedHandler(ObjectMapper objectMapper) {
+    return (request, response, denied) -> {
+      if (response.isCommitted()) {
+        return;
+      }
+      log.debug("Access denied for {} {}", request.getMethod(), request.getRequestURI());
+      ErrorClass errorClass = ErrorClass.AUTHORIZATION;
+      ProblemDetails body =
+          new ProblemDetails(
+              "about:blank",
+              errorClass.httpStatus().getReasonPhrase(),
+              errorClass.httpStatus().value(),
+              errorClass.errorClass(),
+              ACCESS_DENIED_DETAIL,
+              request.getRequestURI(),
+              correlationId(),
+              errorClass.isRetryable());
+      response.setStatus(errorClass.httpStatus().value());
+      response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+      response.setCharacterEncoding(StandardCharsets.UTF_8.name());
+      response.getWriter().write(objectMapper.writeValueAsString(body));
+      response.flushBuffer();
+    };
+  }
+
+  /**
+   * The request's correlation id, mirroring the global error handler's resolution (S03-11): the
+   * filter-seeded {@code correlationId}, then the {@code traceId} when tracing is wired, then a
+   * fresh UUID. A denial is answered inside the security filter chain — which runs before the
+   * correlation filter (a plain {@code Filter} bean registers at the lowest precedence) — so a
+   * denial normally takes the fresh-UUID branch.
+   */
+  private static String correlationId() {
+    String correlationId = MDC.get("correlationId");
+    if (correlationId != null && !correlationId.isBlank()) {
+      return correlationId;
+    }
+    String traceId = MDC.get("traceId");
+    return (traceId != null && !traceId.isBlank()) ? traceId : UUID.randomUUID().toString();
   }
 }

@@ -87,6 +87,54 @@ The connect/read timeouts below are applied to the underlying OpenAI SDK HTTP cl
 place the SDK client is constructed, `OpenAiChatModelConfiguration`); the overall timeout, the
 bounded retry and the parallel-call cap are enforced by the resilient wrapper, not the client.
 
+## The embedding provider (opt-in, S16-02)
+
+Embeddings are a second, independent opt-in gate behind the neutral
+[`EmbeddingPort`](../../apps/agentflow-app/src/main/java/com/example/agentflow/ai/application/EmbeddingPort.java):
+the beans exist only when `agentflow.ai.provider.openai.embedding.enabled=true` (default off). The
+default, local and integration/smoke runs never set it, so the app boots exactly as before with an
+empty port seam, and the consumers (`knowledgebase`'s indexing and retrieval paths) fail loudly at
+call time when they need an embedding (ADR-014) — never silently. The gate is a sibling of the chat
+gate, not the same property: an embedding-only run (the local E2E against Ollama) enables embeddings
+without also switching on the chat provider.
+
+| Setting | `application.yml` key | Environment variable | Default |
+|---|---|---|---|
+| Enable the embedding provider | `agentflow.ai.provider.openai.embedding.enabled` | — | unset = off |
+| Provider API key | `agentflow.ai.provider.openai.embedding.api-key` | `OPENAI_API_KEY` | — (resolved at call time) |
+| Base URL (compatible endpoint) | `agentflow.ai.provider.openai.embedding.base-url` | — | OpenAI public endpoint |
+| Model id (fallback) | `agentflow.ai.provider.openai.embedding.model` | — | `text-embedding-3-small` |
+
+The wiring mirrors the chat configuration (`OpenAiEmbeddingModelConfiguration`, the ADR-014 idiom):
+`openAiEmbeddingModel` →
+[`OpenAiEmbeddingModelAdapter`](../../apps/agentflow-app/src/main/java/com/example/agentflow/ai/provider/OpenAiEmbeddingModelAdapter.java)
+(the neutral `EmbeddingPort` over the Spring AI `EmbeddingModel` interface) → the `@Primary`
+`embeddingPort` wrapped with the same resilience layer (`ResilientEmbeddingModel`, the S09-09 bounds
+below).
+
+**The per-request model wins.** The effective embedding model is the knowledge-base pin
+(`knowledge_bases.embedding_model`, pinned at creation by `POST /api/v1/knowledge-bases`) that
+ingestion and retrieval pass on every `EmbeddingRequest.model`; the configured `model` is a
+documented fallback, never an override. A dimension mismatch is rejected loudly by the pipeline's
+`vector(768)` width guard.
+
+A missing key does not fail boot — the OpenAI client resolves `OPENAI_API_KEY` from the environment
+at call time (a local endpoint such as Ollama ignores auth entirely), but the call itself is rejected
+by the provider without a key: the correct fail-fast for a missing secret.
+
+```yaml
+# local development — Ollama embeddings, no key
+agentflow:
+  ai:
+    provider:
+      openai:
+        embedding:
+          enabled: true
+          base-url: http://localhost:11434/v1
+          model: nomic-embed-text
+          # with Ollama the api-key can be left unset
+```
+
 ## Resilience around every model call
 
 A model call is **bounded**: a finite number of attempts, an upper bound on the total wait, a
@@ -181,6 +229,7 @@ All `agentflow.ai.*` keys are bound, Jakarta-validated, and never hard-coded in 
 
 - Provider selection: `agentflow.ai.provider` (`openai` | `fake`, unset = no provider).
 - OpenAI secret + endpoint: `agentflow.ai.provider.openai.{api-key|model|base-url}` (+ `OPENAI_API_KEY`).
+- Embedding provider (opt-in): `agentflow.ai.provider.openai.embedding.{enabled|api-key|base-url|model}` — `enabled` default off; the per-request knowledge-base pin wins over the configured `model`.
 - Fake fixture: `agentflow.ai.provider.fake.mode` (default `valid-plan`).
 - Resilience: `agentflow.ai.timeout.*`, `agentflow.ai.retry.*`, `agentflow.ai.max-parallel-calls`.
 - Prompts: `ai.prompt.prompts[]` — the versioned prompt catalogue (below and in `../ai/README.md`).

@@ -74,7 +74,7 @@ class MigrationsTest {
               "3.3.0", "3.3.1", "3.3.2", "3.3.3", "3.3.4", "3.3.5", "3.3.6", "3.3.7", "3.3.8",
               "3.3.9", "3.3.10", "3.3.11", "3.3.12", "3.3.13", "3.3.14", "3.3.15", "3.3.16",
               "3.3.17", "3.3.18", "3.3.19", "3.3.20", "3.3.21", "3.3.22", "3.3.23", "3.3.24",
-              "3.3.25", "3.3.26", "3.3.27", "3.3.28", "3.3.29", "3.3.30", "3.3.31");
+              "3.3.25", "3.3.26", "3.3.27", "3.3.28", "3.3.29", "3.3.30", "3.3.31", "3.3.32");
     }
   }
 
@@ -289,6 +289,22 @@ class MigrationsTest {
   @Test
   void lease_recovery_index_exists() throws SQLException {
     assertThat(indexes("workflow_runs")).contains("workflow_runs_lease_until_idx");
+  }
+
+  /**
+   * The legacy {@code workflow_runs.result_ref} column is gone (S16-02 follow-up, {@code V3_3_32}):
+   * no write path ever populated it — the run result reads the FINALIZE step's checkpoint ({@code
+   * S07-07}) — and the contract migration drops it. The run's remaining externalized payload ref is
+   * {@code input_ref}, untouched.
+   */
+  @Test
+  void legacy_run_result_ref_column_is_dropped() throws SQLException {
+    assertThat(columnExists("workflow_runs", "result_ref")).isFalse();
+    // The surviving externalized input ref is untouched (S05-08).
+    assertThat(columnExists("workflow_runs", "input_ref")).isTrue();
+    // The table COMMENT no longer advertises the dropped ref; it still attributes the table to
+    // S05-08 / workflowexecution (checked by migration_comments_record_owner_and_task).
+    assertThat(tableComment("workflow_runs")).doesNotContain("result_ref");
   }
 
   /**
@@ -1779,6 +1795,22 @@ class MigrationsTest {
                     + column
                     + "'")) {
       return rs.next() && "YES".equals(rs.getString("is_nullable"));
+    }
+  }
+
+  /** Whether {@code column} exists on {@code table} at all (false once a migration drops it). */
+  private static boolean columnExists(String table, String column) throws SQLException {
+    try (Connection conn = connection();
+        Statement statement = conn.createStatement();
+        ResultSet rs =
+            statement.executeQuery(
+                "SELECT count(*) FROM information_schema.columns "
+                    + "WHERE table_schema = 'public' AND table_name = '"
+                    + table
+                    + "' AND column_name = '"
+                    + column
+                    + "'")) {
+      return rs.next() && rs.getInt(1) > 0;
     }
   }
 

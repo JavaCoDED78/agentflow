@@ -116,6 +116,17 @@ public final class FakeModelProvider implements ChatModelPort {
   }
 
   /**
+   * Resets the call counter to zero — a test-isolation hook. The wired fake-provider bean is a
+   * context singleton shared by every {@code @SpringBootTest} with the same configuration, so a
+   * test class that makes model calls through the wired port must reset the counter before and
+   * after its methods; otherwise its calls leak into the next class and break the exact call-count
+   * evidence (the S09-11 acceptance asserts {@code calls() == 1}).
+   */
+  public void resetCalls() {
+    calls.set(0);
+  }
+
+  /**
    * Reproduce the configured fixture. The request is already validated by {@link ChatRequest}'s
    * canonical constructor, so the fake never re-validates it; every call is counted.
    *

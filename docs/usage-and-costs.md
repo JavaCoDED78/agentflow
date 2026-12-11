@@ -11,7 +11,7 @@ This is **not** a billing document: the platform records measurements, not invoi
 is a ledger of what was consumed, not a bill sent to a tenant (glossary §10, `docs/product-scope.md`
 §5). The **usage** module owns all of this; it never writes to any other module's table.
 
-> Read this alongside [`docs/domain-glossary.md` §10](domain-glossary.md#section-10-usage-budgets-and-audit)
+> Read this alongside [`docs/domain-glossary.md` §10](domain-glossary.md#10-usage-budgets-and-audit-modules-usage-audit)
 > (the value vocabulary) and [`docs/devlog/sprint-12-usage-metering-cost.md`](devlog/sprint-12-usage-metering-cost.md)
 > (the change history: S12-01…S12-14).
 
@@ -27,7 +27,7 @@ is a ledger of what was consumed, not a bill sent to a tenant (glossary §10, `d
 - [Ambiguous provider billing failure](#ambiguous-provider-billing-failure)
 - [Guard wiring: the execution-SPI adapter pattern](#guard-wiring-the-execution-spi-adapter-pattern)
 - [Observability and the no-billing boundary](#observability-and-the-no-billing-boundary)
-- [The dead-letter inspection and operator redrive](#the dead-letter-inspection-and-operator-redrive)
+- [The dead-letter inspection and operator redrive](#the-dead-letter-inspection-and-operator-redrive)
 - [Module ownership](#module-ownership)
 - [Migrations](#migrations)
 - [Verification](#verification)

@@ -93,10 +93,31 @@ Each rule (`AccessMatrix.EndpointRule`) is an HTTP `method`, an Ant-style
 | `POST`  | `/api/v1/workflows`    | `workflow:write`  |
 | `GET`   | `/api/v1/workflows`    | `workflow:read`   |
 | `GET`   | `/api/v1/workflows/*`  | `workflow:read`   |
+| `POST`  | `/api/v1/workflows/{workflowId}/versions` | `workflow:write` |
+| `POST`  | `/api/v1/workflows/{workflowId}/versions/{versionId}/activate` | `workflow:activate` |
 | `POST`  | `/api/v1/runs/*/approvals/*` | `run:approve` |
+| `GET`   | `/api/v1/runs/*` | `run:execute` |
+| `GET`   | `/api/v1/runs/*/steps` | `run:execute` |
+| `GET`   | `/api/v1/runs/*/result` | `run:execute` |
+| `POST`  | `/api/v1/knowledge-bases` | `document:write` |
+| `POST`  | `/api/v1/knowledge-bases/*/documents` | `document:write` |
+| `GET`   | `/api/v1/documents/*` | `document:read` |
 | `GET`   | `/api/v1/ops/dlq`            | `ops:dlq`       |
 | `GET`   | `/api/v1/ops/dlq/*`          | `ops:dlq`       |
 | `POST`  | `/api/v1/ops/dlq/*/redrive`  | `ops:dlq`       |
+
+S16-02 follow-up (access-matrix drift): the run-read family (`GET /api/v1/runs/{runId}`,
+`/steps`, `/result` — S16-02 WS3), the document upload (`POST
+/api/v1/knowledge-bases/{knowledgeBaseId}/documents`) and the operator redrive (`POST
+/api/v1/ops/dlq/{dlqId}/redrive` — S12-12) were absent from the matrix and fell through to
+`anyRequest().authenticated()`, so any authenticated caller could reach them. They are now
+gated by **reusing existing catalogue permissions** — no new permission, no realm change:
+run-read → `run:execute` (the catalogue grants "read run status/steps/result"), upload →
+`document:write` (the catalogue grants "upload a document to the knowledge base", the same
+KB-adjacent write capability as knowledge-base creation), redrive → `ops:dlq` (the catalogue
+grants "reprocess dead-letter queue messages", the same operator capability as the DLQ
+inspection reads). Cross-tenant resource reads stay masked `404` at the application layer
+(invariant 1) — the matrix gates the capability, never the tenant.
 
 The chain applies the matrix by iterating its rules and gating each action on its
 own permission (`authorize.requestMatchers(method, pattern).hasAuthority(requiredPermission.id())`),

@@ -46,6 +46,22 @@ class CheckpointRedactorTest {
   }
 
   @Test
+  void keeps_a_decimal_fraction_of_a_json_number_intact() {
+    // S16-02 WS6 regression: a retrieval score serialized at full double precision is a number's
+    // fraction, never a card number; masking its digits replaced part of a JSON numeric literal
+    // with an unquoted token and the checkpoint stopped parsing.
+    String raw = "{\"score\":0.8734291827364512,\"page\":1}";
+    assertThat(CheckpointRedactor.redact(raw)).isEqualTo(raw);
+  }
+
+  @Test
+  void still_redacts_a_quoted_card_number() {
+    String raw = "{\"card\":\"4111111111111111\"}";
+    String redacted = CheckpointRedactor.redact(raw);
+    assertThat(redacted).contains("\"card\":\"" + CheckpointRedactor.REDACTED + "\"");
+  }
+
+  @Test
   void redacts_a_secret_http_header_and_keeps_other_headers() {
     String raw = "X-Api-Key: top-secret, X-Trace: keep-me";
     String redacted = CheckpointRedactor.redact(raw);

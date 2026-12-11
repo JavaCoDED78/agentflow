@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.example.agentflow.config.props.KafkaProps;
 import com.example.agentflow.messaging.application.MessageDeliverer;
 import com.example.agentflow.messaging.domain.OutboxEvent;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
@@ -37,8 +38,9 @@ import org.testcontainers.utility.DockerImageName;
  * apache/kafka:4.3.1}. It exercises the reliability contract the publisher relies on:
  *
  * <ul>
- *   <li>The envelope is forwarded with its topic, per-aggregate partition key, value and
- *       correlation headers intact &mdash; the transport adapter forwards the outbox row as-is.
+ *   <li>The envelope is forwarded with its topic, per-aggregate partition key and correlation
+ *       headers intact, and the record value is the {@code envelope-v1} envelope composed from the
+ *       outbox row (the business payload nested as its {@code payload} object, S16-02 WS6).
  *   <li>A broker that is <b>unreachable</b> is classified {@link
  *       MessageDeliverer.DeliverResult#TRANSIENT_FAILURE} (retryable, bounded) &mdash; never
  *       delivered, never a hang.
@@ -89,7 +91,12 @@ public class KafkaMessageDelivererIT {
       ConsumerRecord<String, String> record = records.records(event.topic()).iterator().next();
       assertThat(record.topic()).isEqualTo(event.topic());
       assertThat(record.key()).isEqualTo(event.eventKey());
-      assertThat(record.value()).isEqualTo(event.payloadJson());
+      // The wire value is the envelope-v1 envelope composed from the row (S16-02 WS6): the
+      // business payload rides as its payload object, never bare.
+      var envelope = new ObjectMapper().readTree(record.value());
+      assertThat(envelope.path("eventId").asText()).isEqualTo(event.eventId().toString());
+      assertThat(envelope.path("tenantId").asText()).isEqualTo(event.tenantId().toString());
+      assertThat(envelope.path("payload").path("runId").asText()).isEqualTo("run-42");
       assertThat(headerValue(record, "correlationId")).isEqualTo("abc-123");
       assertThat(headerValue(record, "causationId")).isEqualTo("def-456");
       assertThat(headerValue(record, "traceparent")).isEqualTo("00-0af7651916cd43ddb403ba");

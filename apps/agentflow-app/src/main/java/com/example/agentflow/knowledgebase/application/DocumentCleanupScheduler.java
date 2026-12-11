@@ -94,7 +94,7 @@ public class DocumentCleanupScheduler {
    * logged and swallowed so one transient error does not break the schedule; the next cadence
    * re-scans the pending rows (idempotent — at-least-once, ADR-003).
    */
-  @Scheduled(fixedRateString = "${agentflow.worker.cleanup-sweep-fixed-rate-ms}")
+  @Scheduled(fixedRateString = "${agentflow.worker.cleanup-sweep-fixed-rate-ms:5000}")
   public void sweepPendingDeletions() {
     try {
       int completedCount = sweepPass();

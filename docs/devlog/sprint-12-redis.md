@@ -2,7 +2,7 @@
 
 Detailed per-task changelog records for the Redis thread. Slim one-line summaries with links are in the root [`CHANGELOG.md`](../../CHANGELOG.md).
 
-This thread is bounded by [`ADR-021`](../../adr/ADR-021-redis-role.md): Redis is a **helper / caddy component** — a rate-limit store, a rebuildable cache, or short-lived coordination — never the source of truth. `ADR-021` lists every task of the thread (S12-16 … S12-21, S13-22, S14-08, S14-18, S15-20) so each can be checked against the same written boundary.
+This thread is bounded by [`ADR-021`](../adr/ADR-021-redis-role.md): Redis is a **helper / caddy component** — a rate-limit store, a rebuildable cache, or short-lived coordination — never the source of truth. `ADR-021` lists every task of the thread (S12-16 … S12-21, S13-22, S14-08, S14-18, S15-20) so each can be checked against the same written boundary.
 
 ## Contents
 
@@ -62,7 +62,7 @@ DB-free suites, JUnit-XML-verified, **fresh this run**:
 
 ### Documentation
 
-- [`ADR-021`](../../adr/ADR-021-redis-role.md) — Redis as helper/caddy component; the `S12-16` follow-up entry ("Redis client + `enabled` flag and typed config").
+- [`ADR-021`](../adr/ADR-021-redis-role.md) — Redis as helper/caddy component; the `S12-16` follow-up entry ("Redis client + `enabled` flag and typed config").
 - This file (`docs/devlog/sprint-12-redis.md`).
 - [`CHANGELOG.md`](../../CHANGELOG.md) — the S12-16 entry.
 

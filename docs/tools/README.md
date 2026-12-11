@@ -40,7 +40,7 @@ flowchart TD
 |---|---|---|---|
 | Resolve | `ToolRegistry.resolve(name, version)` | A descriptor is registered for the pair | `Optional.empty()` — unknown tool is denied, never invoked |
 | Policy | `ToolInvocationPolicy.decide(...)` | Risk class known, caller holds every required scope **now**, human approval attested when required | `PermissionDecision.DENIED` with a stable `reason()` (`unknown_tool`, `missing_scope`, `unknown_risk_class`, `missing_approval`) |
-| Input gate | `SchemaValidator.validate(argument)` | The parsed argument conforms to `ToolDescriptor.inputSchema()` (plus payload node/depth limits) | `SchemaValidationException` with a stable `reason()` (`type-mismatch`, `missing-required`, `unknown-property`, `payload-too-large`, `payload-too-deep`) — **before any side effect** |
+| Input gate | `SchemaValidator.validate(argument)` | The parsed argument conforms to `ToolDescriptor.inputSchema()` (plus payload node/depth limits) | `SchemaValidationException` with a stable `reason()` (`type-mismatch`, `missing-required`, `unknown-property`, `pattern-mismatch`, `payload-too-large`, `payload-too-deep`) — **before any side effect** |
 | Bounded call | `BoundedToolExecutor.execute(...)` | The call answers within `descriptor.timeout()` under the global / per-tenant concurrency caps | `ToolExecutionThrottleException` with `reason()` `tool_timeout` (ambiguous, retryable — invariant 6) or `concurrency_limited` (rejected before start, retryable); the tool's own fault is rethrown unchanged |
 | Output gate | `SchemaValidator.validate(result)` | The produced result conforms to `ToolDescriptor.outputSchema()` | `SchemaValidationException` — the result is never accepted or checkpointed as a success |
 | History | `ToolInvocationHistoryService` (the `ToolInvocationListener` seam) | Exactly one metadata row per concluded call: `(name, version)`, attempt, latency, outcome (`SUCCEEDED` / `THROTTLED` / `TIMED_OUT` / `FAULTED`), `step-run:` output reference | Never changes the call outcome; never stores arguments, payload or exception messages |
@@ -93,16 +93,19 @@ factory, so the Spring context fails to start.
    `required` and `additionalProperties: false`, and hold them as
    [`JsonSchema`](../../apps/agentflow-app/src/main/java/com/example/agentflow/toolexecution/domain/JsonSchema.java)
    values (`JsonSchema.of(Map)`). A strict contract rejects unknown arguments before the tool body
-   ever runs. (The shipped v1 calculator/report descriptors use a permissive bare-object root; the
-   `ticket` descriptor shows the strict shape to copy — see §5.)
+   ever runs. Every shipped v1 built-in declares a typed strict schema (§6); the `ticket`
+   descriptor is the reference shape to copy.
 3. **Add the descriptor factory** to `BuiltInTools` (or a sibling factory class) and include it in
    `builtinDescriptors()` so the registry seeds it at startup.
 4. **Wire the executor adapter by name.** The runtime adapter for a tool is a
    [`ToolInvocation<T>`](../../apps/agentflow-app/src/main/java/com/example/agentflow/toolexecution/application/ToolInvocation.java)
    lambda keyed by the descriptor `name`, composed as the pipeline in §1: resolve the descriptor,
    re-check `ToolInvocationPolicy`, validate the input, run the body through
-   `BoundedToolExecutor`, validate the output. The `TOOL_CALL` `StepHandler` (workflowexecution
-   SPI) is the production composer; see `ToolErrorMatrixTest#invokeAutomatic` for the canonical
+   `BoundedToolExecutor`, validate the output. The shipped built-in seam is
+   [`BuiltInToolInvocations`](../../apps/agentflow-app/src/main/java/com/example/agentflow/toolexecution/application/BuiltInToolInvocations.java)
+   (S16-02) and the production composer is the `TOOL_CALL` `StepHandler`
+   [`ToolCallStepHandler`](../../apps/agentflow-app/src/main/java/com/example/agentflow/toolexecution/application/ToolCallStepHandler.java)
+   (workflowexecution SPI); see `ToolErrorMatrixTest#invokeAutomatic` for the canonical
    composition order.
 5. **Choose the risk class honestly.** `READ_ONLY` observes data only (repeatable, no scope, no
    approval). `WRITE` changes tenant-scoped state; `EXTERNAL_SIDE_EFFECT` acts on the outside world
@@ -196,7 +199,46 @@ For the strict-schema shape to copy for a **new** tool, see the `ticket` descrip
 `BuiltInTools` (`tool-ticket-lookup-1`, `ticket` / `1`): a required `ticketId` string with
 `additionalProperties: false` in, and a closed set of answer fields out.
 
-## 6. Hard rules (never break)
+## 6. The shipped built-in input schemas (v1)
+
+Every built-in descriptor declares a **typed** input schema, so the §1 input gate checks the
+argument *shape*, not just "is it a JSON object". The shipped contract is strict at every level —
+`additionalProperties: false` everywhere — because each tool's seam
+([`BuiltInToolInvocations`](../../apps/agentflow-app/src/main/java/com/example/agentflow/toolexecution/application/BuiltInToolInvocations.java))
+reads exactly the declared keys: an undeclared property is a typo or an injection attempt, never a
+contract. The engine supports exactly the keywords these schemas use: `type`, `required`,
+`properties`, `items`, `additionalProperties: false` and `pattern` (the draft 2020-12 unanchored
+match — a contract that needs an exact shape anchors its own pattern).
+
+| Tool | Input contract | Required | Pattern |
+|---|---|---|---|
+| `calculator` v1 | `expression`: string | `expression` | — |
+| `report` v1 | `format`: string; `facts`: array of `{ text: string, citations: array of { source: string, url: string } }` | none at the root — an empty report is a valid call; `source` inside every citation | — |
+| `ticket` v1 | `ticketId`: string | `ticketId` | `^TKT-\d{4}$` |
+
+Design notes:
+
+- **A blank `expression` passes the gate.** The schema types it as a string; the tool's own
+  `empty-expression` contract fault answers it — the gate never pre-empts the tool's verdict.
+- **`format` and `facts` are optional.** The seam defaults the format to `MARKDOWN` and rejects an
+  unknown format value with its own safe failure: the schema types the value, the seam judges it.
+- **A well-formed but unknown ticket id still answers `NOT_FOUND`.** The pattern types the demo
+  dataset's id shape (`TKT-` plus four digits, as pinned in
+  [`docs/demo/tool-fixtures.md`](../demo/tool-fixtures.md)); a malformed id is rejected by the gate
+  before the tool body runs.
+- **The output schemas are typed too** — `calculator` answers a number, `report` answers `{ text,
+  format, charCount, truncated }`, `ticket` answers `{ ticketId, found, attempts }` plus the
+  answered ticket's `customer`, `status` and `amount` — so the §1 output gate checks the produced
+  result with the same rigor.
+
+Proof:
+[`BuiltInToolInputSchemasTest`](../../apps/agentflow-app/src/test/java/com/example/agentflow/toolexecution/application/BuiltInToolInputSchemasTest.java)
+pins every S16-01 argument set (the guide examples, the demo fixture ids, the E2E workflow's
+calculator expression) against the registered schemas and rejects malformed arguments per tool;
+[`SchemaValidatorTest`](../../apps/agentflow-app/src/test/java/com/example/agentflow/toolexecution/domain/SchemaValidatorTest.java)
+pins the engine's `pattern` semantics.
+
+## 7. Hard rules (never break)
 
 - **No arbitrary code execution.** No `eval`, shell, scripting engine, reflection trick or class
   loading. A tool is a closed dialect over declared inputs — if the task needs general code, it is
@@ -222,14 +264,19 @@ For the strict-schema shape to copy for a **new** tool, see the `ticket` descrip
 - **No surprise egress.** A tool that calls an external service is a separate design review
   (SSRF, allowlisted targets, timeouts); it is not covered by this guide.
 
-## 7. Verification
+## 8. Verification
 
 The examples in §4–§5 are pinned to the real descriptors and tools by
 [`ToolAuthoringGuideExamplesTest`](../../apps/agentflow-app/src/test/java/com/example/agentflow/toolexecution/application/ToolAuthoringGuideExamplesTest.java):
 each example payload is validated against the registered input schema and executed through the real
 domain tool, and the descriptor tables are asserted against the registered values — so this guide
-cannot silently drift from the code. Run:
+cannot silently drift from the code. The §6 built-in input schemas are pinned by
+[`BuiltInToolInputSchemasTest`](../../apps/agentflow-app/src/test/java/com/example/agentflow/toolexecution/application/BuiltInToolInputSchemasTest.java):
+every S16-01 argument set (guide examples, demo fixture ids, the E2E workflow's calculator
+expression) passes the registered schemas, and malformed arguments are rejected per tool before
+the call is made. Run:
 
 ```bash
 ./gradlew :apps:agentflow-app:test --tests '*ToolAuthoringGuideExamplesTest'
+./gradlew :apps:agentflow-app:test --tests '*BuiltInToolInputSchemasTest'
 ```

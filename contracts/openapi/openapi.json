@@ -72,6 +72,43 @@
         }
       }
     },
+    "/api/v1/workflows/{workflowId}/versions" : {
+      "post" : {
+        "tags" : [ "workflow-definition-controller" ],
+        "operationId" : "createVersion",
+        "parameters" : [ {
+          "name" : "workflowId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "type" : "string"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "description" : "OK",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/WorkflowVersionDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/workflows/{workflowId}/versions/{versionId}/activate" : {
       "post" : {
         "tags" : [ "workflow-definition-controller" ],
@@ -464,6 +501,76 @@
         }
       }
     },
+    "/api/v1/knowledge-bases" : {
+      "post" : {
+        "tags" : [ "knowledge-base-controller" ],
+        "summary" : "Create a knowledge base",
+        "description" : "Creates a tenant-owned knowledge base with a unique, immutable name and pins the embedding model the collection's chunks are vectorised with. The tenant is never derived from the request or body.",
+        "operationId" : "create_2",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/CreateKnowledgeBaseRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "201" : {
+            "description" : "the collection was created; the body carries the server-issued id, the name, the status, the creation instant and the pinned embedding model",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/KnowledgeBaseDto"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "validation failure (blank or oversized name, blank or oversized embedding model)",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/KnowledgeBaseDto"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "the request carries no verifiable tenant context (invariant 1)",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/KnowledgeBaseDto"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "a knowledge base with this name already exists for this tenant (unique (tenant_id, name); the same name under another tenant is allowed)",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/KnowledgeBaseDto"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/KnowledgeBaseDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/knowledge-bases/{knowledgeBaseId}/documents" : {
       "post" : {
         "tags" : [ "document-upload-controller" ],
@@ -608,6 +715,144 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/RunDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{runId}/steps" : {
+      "get" : {
+        "tags" : [ "workflow-run-controller" ],
+        "summary" : "List a run's steps (paginated)",
+        "description" : "Returns one page of the run's steps (StepPageDto): stepKey (the graph node the step runs), status, attempt, the safe error category (ErrorClass token + redacted reason), the redacted inline output with its schema version and the row timestamps. Internal fields (output_ref, input_hash, lease_epoch, created_by) are never exposed; an externalized output travels as the outputExternalized marker only. Ordered by created_at then step_key; page/size follow the repo pagination convention (size clamped to the maximum, 100). Tenant-scoped (invariant 1): a run of another tenant is indistinguishable from a missing run and is a 404, never a leak.",
+        "operationId" : "getRunSteps",
+        "parameters" : [ {
+          "name" : "runId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "page",
+          "in" : "query",
+          "description" : "zero-based page index; defaults to 0",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 0
+          }
+        }, {
+          "name" : "size",
+          "in" : "query",
+          "description" : "page size; defaults to 20 and is clamped to the maximum (100). A page of 0 and a size of 1..100 are the valid range; anything else is a 400",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 20
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "the page of step records (StepPageDto)",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StepPageDto"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "malformed pagination: page < 0 or size < 1",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StepPageDto"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "no run matches the (tenant_id, runId) the API was asked to read",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StepPageDto"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/StepPageDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/runs/{runId}/result" : {
+      "get" : {
+        "tags" : [ "workflow-run-controller" ],
+        "summary" : "Read a run's final result",
+        "description" : "Returns the run's final result (RunResultDto): the redacted checkpoint output of the run's FINALIZE step (the run's final answer), with the step that produced it and the output-schema version. The engine does not parse the output at the HTTP boundary - the JSON contract belongs to the handler that produced it (invariant 7). An externalized result is an outputExternalized marker only; the internal storage reference is never exposed. Available only once the run has SUCCEEDED: a run in another state is a 409, a succeeded run without a result is a 404. Tenant-scoped (invariant 1): a run of another tenant is indistinguishable from a missing run and is a 404, never a leak.",
+        "operationId" : "getRunResult",
+        "parameters" : [ {
+          "name" : "runId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "the run's final result (RunResultDto)",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RunResultDto"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "no run matches the (tenant_id, runId), or the succeeded run produced no result",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RunResultDto"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "the run has not reached SUCCEEDED yet; no result exists to read",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RunResultDto"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RunResultDto"
                 }
               }
             }
@@ -792,6 +1037,75 @@
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/DlqMessageDetailDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/documents/{documentId}" : {
+      "get" : {
+        "tags" : [ "document-status-controller" ],
+        "summary" : "Read a document's ingestion status",
+        "description" : "Returns the lifecycle state and the honest, non-sensitive metadata of one document: the status the ingestion pipeline moves UPLOADED -> QUEUED -> PROCESSING -> INDEXED through, plus display fields. The tenant is never derived from the request; a cross-tenant id answers exactly like a missing one (404).",
+        "operationId" : "status",
+        "parameters" : [ {
+          "name" : "documentId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "the document was found for this tenant; the body carries the server-issued id, the parent knowledge base, the status and the safe display fields — never a key or a digest",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentStatusDto"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "the path value is not a UUID",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentStatusDto"
+                }
+              }
+            }
+          },
+          "401" : {
+            "description" : "the request carries no verifiable tenant context (invariant 1)",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentStatusDto"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "no document for this tenant (invariant 1 — a cross-tenant id is indistinguishable from a missing one)",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentStatusDto"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DocumentStatusDto"
                 }
               }
             }
@@ -1035,6 +1349,44 @@
           }
         }
       },
+      "CreateKnowledgeBaseRequest" : {
+        "type" : "object",
+        "properties" : {
+          "name" : {
+            "type" : "string",
+            "maxLength" : 200,
+            "minLength" : 0
+          },
+          "embeddingModel" : {
+            "type" : "string",
+            "maxLength" : 100,
+            "minLength" : 0
+          }
+        },
+        "required" : [ "embeddingModel", "name" ]
+      },
+      "KnowledgeBaseDto" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "name" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "embeddingModel" : {
+            "type" : "string"
+          }
+        }
+      },
       "DocumentDto" : {
         "type" : "object",
         "properties" : {
@@ -1082,6 +1434,101 @@
           },
           "hasPrevious" : {
             "type" : "boolean"
+          }
+        }
+      },
+      "StepPageDto" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/StepRecord"
+            }
+          },
+          "page" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "size" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "totalElements" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "totalPages" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "hasNext" : {
+            "type" : "boolean"
+          },
+          "hasPrevious" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "StepRecord" : {
+        "type" : "object",
+        "properties" : {
+          "stepKey" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "attempt" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "errorCode" : {
+            "type" : "string"
+          },
+          "errorSummary" : {
+            "type" : "string"
+          },
+          "outputInline" : {
+            "type" : "string"
+          },
+          "outputExternalized" : {
+            "type" : "boolean"
+          },
+          "outputSchemaVersion" : {
+            "type" : "string"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
+      "RunResultDto" : {
+        "type" : "object",
+        "properties" : {
+          "runId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "status" : {
+            "type" : "string"
+          },
+          "stepKey" : {
+            "type" : "string"
+          },
+          "output" : {
+            "type" : "string"
+          },
+          "outputExternalized" : {
+            "type" : "boolean"
+          },
+          "outputSchemaVersion" : {
+            "type" : "string"
           }
         }
       },
@@ -1222,6 +1669,49 @@
             "type" : "string"
           },
           "recordedAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          }
+        }
+      },
+      "DocumentStatusDto" : {
+        "type" : "object",
+        "properties" : {
+          "documentId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "knowledgeBaseId" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "filename" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string",
+            "enum" : [ "UPLOADED", "QUEUED", "PROCESSING", "INDEXED", "FAILED", "DELETE_REQUESTED", "DELETED" ]
+          },
+          "mimeType" : {
+            "type" : "string"
+          },
+          "sizeBytes" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "pageCount" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "version" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "updatedAt" : {
             "type" : "string",
             "format" : "date-time"
           }

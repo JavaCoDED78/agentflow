@@ -5,6 +5,7 @@ import com.example.agentflow.workflowexecution.domain.Checkpoint;
 import com.example.agentflow.workflowexecution.domain.ConflictException;
 import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
 import java.sql.Types;
+import java.time.OffsetDateTime;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -438,6 +439,83 @@ public class WorkflowStepRunRepository {
         runId,
         tenantId);
     return outputs;
+  }
+
+  /**
+   * Read one page of a run's step rows, tenant-scoped, for the run's step-list API (S16-02 WS3,
+   * plan §9.2). The {@code tenant_id} predicate is part of the {@code JOIN ... WHERE} clause
+   * (invariant 1), so a run owned by another tenant yields no rows — indistinguishable from a run
+   * with no steps.
+   *
+   * <p>The ordering is {@code created_at ASC, step_key ASC}: the node creation order — for a
+   * freshly materialized run, the graph's definition order — with the {@code step_key} as the
+   * deterministic tie-break (steps materialized in one worker pass share the transaction timestamp,
+   * so the tie-break is what makes the order total and stable across pages). The page is bounded by
+   * {@code size} rows starting at {@code offset}.
+   *
+   * <p>The projection carries only the safe HTTP-boundary fields ({@link StepReadRow}): the {@code
+   * output_ref} value is never selected — its presence travels as the {@code output_externalized}
+   * boolean computed in the SQL itself, so the internal storage reference never leaves the database
+   * (the repo's no-internal-keys-at-the-HTTP-boundary convention).
+   *
+   * @param tenantId the owning tenant (matched against the parent run in the {@code WHERE})
+   * @param runId the run whose step rows to list
+   * @param size the maximum number of rows in the page (the caller caps it)
+   * @param offset the number of rows to skip (the caller computes it from the page index)
+   * @return the step rows of the page, in {@code created_at ASC, step_key ASC} order (empty when
+   *     the run has no steps for this tenant or the page is past the end)
+   */
+  public List<StepReadRow> findStepPage(UUID tenantId, UUID runId, int size, int offset) {
+    return jdbc.query(
+        "SELECT s.step_key, s.status, s.attempt, s.error_code, s.error_summary,"
+            + " s.output_inline, s.output_schema_version, s.created_at, s.updated_at,"
+            + " (s.output_ref IS NOT NULL) AS output_externalized"
+            + " FROM "
+            + TABLE
+            + " s"
+            + " JOIN workflow_runs r ON s.run_id = r.id"
+            + " WHERE s.run_id = ? AND r.tenant_id = ?"
+            + " ORDER BY s.created_at ASC, s.step_key ASC"
+            + " LIMIT ? OFFSET ?",
+        (rs, rowNum) ->
+            new StepReadRow(
+                rs.getString("step_key"),
+                WorkflowStepState.valueOf(rs.getString("status")),
+                rs.getInt("attempt"),
+                rs.getString("error_code"),
+                rs.getString("error_summary"),
+                rs.getString("output_inline"),
+                rs.getBoolean("output_externalized"),
+                rs.getString("output_schema_version"),
+                rs.getObject("created_at", OffsetDateTime.class),
+                rs.getObject("updated_at", OffsetDateTime.class)),
+        runId,
+        tenantId,
+        size,
+        offset);
+  }
+
+  /**
+   * Count a run's step rows, tenant-scoped — the pagination metadata companion of {@link
+   * #findStepPage} (S16-02 WS3). The {@code tenant_id} predicate is part of the {@code JOIN ...
+   * WHERE} clause (invariant 1): a run owned by another tenant counts zero steps, exactly like a
+   * run with no steps.
+   *
+   * @param tenantId the owning tenant (matched against the parent run in the {@code WHERE})
+   * @param runId the run whose step rows to count
+   * @return the number of step rows of the run for this tenant
+   */
+  public long countSteps(UUID tenantId, UUID runId) {
+    Long count =
+        jdbc.queryForObject(
+            "SELECT COUNT(*) FROM "
+                + TABLE
+                + " s JOIN workflow_runs r ON s.run_id = r.id"
+                + " WHERE s.run_id = ? AND r.tenant_id = ?",
+            Long.class,
+            runId,
+            tenantId);
+    return count == null ? 0L : count;
   }
 
   /**

@@ -247,7 +247,14 @@ The topics exist to carry the boundary that the durable engine closes (`S06-05`�
 - **Transactional outbox.** A run/step state change and its `outbox_events` row are
   written in **one transaction**; the publisher polls `outbox_events` and publishes —
   it never writes the row and publishes later. Publish is **idempotent by `event_id`**
-  (`outbox_events.event_id`), so a publisher restart after a crash is safe.
+  (`outbox_events.event_id`), so a publisher restart after a crash is safe. The poll loop
+  has a production driver (`messaging.worker.OutboxPublisherLifecycle`, S06-07): a
+  daemon `SmartLifecycle` gated by `agentflow.kafka.producer.enabled` +
+  `agentflow.database.enabled` (both off by default) that calls the publisher every
+  `agentflow.outbox.publisher.poll-interval-ms` (default 1 s, floor 100 ms, oldest-first
+  bounded batches of `batch-size`); a failing pass is logged and swallowed so the loop
+  survives, and shutdown is a stop flag plus a bounded join. Without a role enabling both
+  gates, nothing polls — the rows simply accumulate (PostgreSQL is the source of truth).
 - **Reliable producer (S06-09).** The outbound adapter
   (`com.example.agentflow.messaging.worker.KafkaMessageDeliverer`) builds its client from
   `KafkaProducerProps`. `acks=all` means the broker confirms only once every

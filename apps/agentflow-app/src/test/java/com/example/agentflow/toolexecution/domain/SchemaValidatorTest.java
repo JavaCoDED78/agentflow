@@ -14,8 +14,9 @@ import org.junit.jupiter.api.Test;
  * <p>They verify the S08-03 acceptance criterion — an invalid payload is blocked <em>before any
  * tool side effect</em> — by checking the subset of JSON Schema a tool call needs: {@code type}
  * matching for every JSON value type, {@code required} fields, {@code properties} typing, {@code
- * items} typing for arrays, and {@code additionalProperties: false} (the strict contract that
- * rejects unknown properties). They also cover the two protective payload limits (node count and
+ * items} typing for arrays, {@code additionalProperties: false} (the strict contract that rejects
+ * unknown properties), and the {@code pattern} keyword for strings (including the draft's
+ * unanchored-match semantics). They also cover the two protective payload limits (node count and
  * nesting depth), the injectable limits, the stable {@link SchemaValidationException#reason()}
  * code, and — with a recording executor — that a valid input reaches the tool while an invalid one
  * does not. DB-free (no database, Kafka, model or system clock).
@@ -251,6 +252,56 @@ class SchemaValidatorTest {
     // address.city must be a string, but it is an integer.
     assertThat(invalid(validator, Map.of("address", Map.of("city", 5))).reason())
         .isEqualTo("type-mismatch");
+  }
+
+  // ---- string patterns -------------------------------------------------
+
+  @Test
+  void a_string_pattern_is_enforced_and_reports_pattern_mismatch() {
+    SchemaValidator validator =
+        SchemaValidator.of(
+            objectSchema(
+                "properties",
+                Map.of("ticketId", Map.of("type", "string", "pattern", "^TKT-\\d{4}$"))));
+
+    assertThatCode(() -> validator.validate(Map.of("ticketId", "TKT-1001")))
+        .doesNotThrowAnyException();
+    assertThat(invalid(validator, Map.of("ticketId", "TKT-12")).reason())
+        .isEqualTo("pattern-mismatch");
+  }
+
+  @Test
+  void a_pattern_is_not_implicitly_anchored_so_a_contract_anchors_itself() {
+    // Draft 2020-12 semantics: the regex must match some part of the string, so an unanchored
+    // pattern matches anywhere inside it; a contract that needs an exact shape anchors its own
+    // pattern (as the shipped ticket-id contract does).
+    SchemaValidator unanchored =
+        SchemaValidator.of(
+            objectSchema("properties", Map.of("code", Map.of("type", "string", "pattern", "TKT"))));
+
+    assertThatCode(() -> unanchored.validate(Map.of("code", "XTKT-1"))).doesNotThrowAnyException();
+    assertThat(invalid(unanchored, Map.of("code", "ABC")).reason()).isEqualTo("pattern-mismatch");
+  }
+
+  @Test
+  void a_pattern_only_constrains_string_values() {
+    // The keyword constrains strings; a non-string value is unconstrained by it (the declared
+    // type, when present, is what rejects the value).
+    SchemaValidator untyped =
+        SchemaValidator.of(objectSchema("properties", Map.of("code", Map.of("pattern", "^A$"))));
+
+    assertThatCode(() -> untyped.validate(Map.of("code", 42))).doesNotThrowAnyException();
+    assertThat(invalid(untyped, Map.of("code", "B")).reason()).isEqualTo("pattern-mismatch");
+  }
+
+  @Test
+  void an_invalid_pattern_is_reported_as_an_invalid_schema() {
+    // A malformed pattern is a programming error in the schema, not a payload verdict.
+    SchemaValidator validator =
+        SchemaValidator.of(
+            objectSchema("properties", Map.of("code", Map.of("type", "string", "pattern", "["))));
+
+    assertThat(invalid(validator, Map.of("code", "x")).reason()).isEqualTo("invalid-schema");
   }
 
   // ---- protective payload limits ---------------------------------------

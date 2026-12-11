@@ -5,13 +5,18 @@ import com.example.agentflow.messaging.application.OutboxService;
 import com.example.agentflow.messaging.domain.OutboxEvent;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionDto;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionService;
+import com.example.agentflow.workflowdefinition.domain.WorkflowGraph;
+import com.example.agentflow.workflowdefinition.domain.WorkflowNode;
 import com.example.agentflow.workflowexecution.domain.BudgetCheckResult;
 import com.example.agentflow.workflowexecution.domain.QuotaCheckResult;
 import com.example.agentflow.workflowexecution.domain.WorkflowRunState;
+import com.example.agentflow.workflowexecution.persistence.CheckpointSnapshot;
 import com.example.agentflow.workflowexecution.persistence.IdempotentRunView;
 import com.example.agentflow.workflowexecution.persistence.RunView;
+import com.example.agentflow.workflowexecution.persistence.StepReadRow;
 import com.example.agentflow.workflowexecution.persistence.WorkflowRunRepository;
 import com.example.agentflow.workflowexecution.persistence.WorkflowStepAttemptHistoryRepository;
+import com.example.agentflow.workflowexecution.persistence.WorkflowStepRunRepository;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -72,8 +77,25 @@ public class RunService {
   private final WorkflowVersionService versionService;
   private final RunStateMachineService transitionService;
   private final WorkflowStepAttemptHistoryRepository attemptHistoryRepository;
+  private final WorkflowStepRunRepository stepRepository;
   private final BudgetGuard budgetGuard;
   private final RunQuotaGuard runQuotaGuard;
+
+  /**
+   * The maximum page size of the run's step list (invariant 11 — pagination with a max size), the
+   * same cap the module list endpoints use ({@code WorkflowDefinitionService}, {@code
+   * DlqInspectionService}).
+   */
+  private static final int MAX_PAGE_SIZE = 100;
+
+  /**
+   * The {@code FINALIZE} node type — the run's final answer. The node-type vocabulary is the closed
+   * {@code WorkflowNodeTypeRegistry} of {@code workflowdefinition.domain} (edge {@code wfexc ->
+   * wfdef}); the type's owner is the {@code ai} module's finalize handler, which this module has no
+   * dependency on, so the type is referenced as the plain string {@code WorkflowNode.type()} is
+   * everywhere — the registry compares, never interprets.
+   */
+  private static final String FINALIZE_NODE_TYPE = "FINALIZE";
 
   @Autowired
   public RunService(
@@ -83,6 +105,7 @@ public class RunService {
       WorkflowVersionService versionService,
       @Autowired(required = false) RunStateMachineService transitionService,
       @Autowired(required = false) WorkflowStepAttemptHistoryRepository attemptHistoryRepository,
+      @Autowired(required = false) WorkflowStepRunRepository stepRepository,
       @Autowired(required = false) BudgetGuard budgetGuard,
       @Autowired(required = false) RunQuotaGuard runQuotaGuard) {
     this.runRepository = runRepository;
@@ -91,6 +114,7 @@ public class RunService {
     this.versionService = versionService;
     this.transitionService = transitionService;
     this.attemptHistoryRepository = attemptHistoryRepository;
+    this.stepRepository = stepRepository;
     this.budgetGuard = budgetGuard;
     this.runQuotaGuard = runQuotaGuard;
   }
@@ -231,6 +255,180 @@ public class RunService {
     return attemptHistoryRepository.findHistory(tenantId, runId).stream()
         .map(AttemptRecord::fromRow)
         .toList();
+  }
+
+  /**
+   * Read one page of a run's steps (S16-02 WS3, plan §9.2) — the {@code GET
+   * /api/v1/runs/{runId}/steps} API. Each {@link StepRecord} carries the step's public identity
+   * ({@code stepKey} — the graph node it runs), its {@code status}, {@code attempt}, the safe error
+   * category, the redacted inline output with its schema version, and the row timestamps; the
+   * internal fields ({@code output_ref}, {@code input_hash}, the {@code lease_epoch} fence, {@code
+   * created_by}) are not fields of the DTO at all, so they cannot leak (invariant 8).
+   *
+   * <p>The steps are ordered by {@code created_at ASC, step_key ASC} (the node creation order — for
+   * a freshly materialized run, the graph's definition order — with the deterministic tie-break),
+   * so paging is stable across requests. The run is loaded through the tenant-scoped {@link
+   * WorkflowRunRepository#findRun} lookup first (invariant 1): a run of another tenant is a {@code
+   * 404}, never an empty list, exactly like the attempt history. The step query is itself
+   * tenant-scoped (the {@code JOIN} filters by the parent run's {@code tenant_id}).
+   *
+   * <p>Malformed pagination ({@code page < 0} or {@code size < 1}) is a {@code 400}, never a silent
+   * empty page; {@code size} is clamped to {@link #MAX_PAGE_SIZE} (invariant 11). The pagination
+   * bounds are validated before any run lookup, so a malformed request answers {@code 400} for
+   * every caller — the run's existence is never distinguishable through the error code.
+   *
+   * @param tenantId the owning tenant (from the verified security context)
+   * @param runId the run whose steps to list
+   * @param page zero-based page index
+   * @param requestedSize the requested page size; larger values are clamped to {@link
+   *     #MAX_PAGE_SIZE}
+   * @return the page of {@link StepRecord}s plus pagination metadata
+   * @throws org.springframework.web.server.ResponseStatusException {@code 503} if no database,
+   *     {@code 400} on malformed pagination, {@code 404} when no run matches {@code (tenant_id,
+   *     runId)}
+   * @throws IllegalArgumentException when {@code tenantId} or {@code runId} is null (a malformed
+   *     call the HTTP layer never produces: the path variable is bound as a {@code UUID} or
+   *     rejected as a {@code 400})
+   */
+  public StepPageDto getSteps(UUID tenantId, UUID runId, int page, int requestedSize) {
+    requireReadRepository(runRepository, "reading a run's steps");
+    requireReadRepository(stepRepository, "reading a run's steps");
+    if (tenantId == null) {
+      throw new IllegalArgumentException(
+          "tenantId must not be null — there is no tenant to scope to");
+    }
+    if (runId == null) {
+      throw new IllegalArgumentException("runId must not be null");
+    }
+    if (page < 0 || requestedSize < 1) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "pagination must use page >= 0 and size >= 1");
+    }
+    int size = Math.min(requestedSize, MAX_PAGE_SIZE);
+    int offset = page * size;
+    // The masked 404 first (the same body as GET /runs/{runId}): a run of another tenant or a
+    // missing run is indistinguishable (invariant 1), never an empty list.
+    runRepository
+        .findRun(tenantId, runId)
+        .orElseThrow(
+            () ->
+                new ResponseStatusException(
+                    HttpStatus.NOT_FOUND, "no run with id " + runId + " for this tenant"));
+    List<StepRecord> items =
+        stepRepository.findStepPage(tenantId, runId, size, offset).stream()
+            .map(RunService::toStepRecord)
+            .toList();
+    long totalElements = stepRepository.countSteps(tenantId, runId);
+    int totalPages = (int) Math.ceil((double) totalElements / size);
+    return new StepPageDto(
+        items, page, size, totalElements, totalPages, page + 1 < totalPages, page > 0);
+  }
+
+  /**
+   * Read a run's final result (S16-02 WS3, plan §9.3) — the {@code GET /api/v1/runs/{runId}/result}
+   * API. The result is the redacted checkpoint output of the run's {@code FINALIZE} node — the
+   * graph's last link and the run's final answer — read through the tenant-scoped {@link
+   * WorkflowStepRunRepository#findCheckpoint} lookup. The engine does not parse the output at the
+   * HTTP boundary (invariant 7: step outputs are untrusted content; the JSON contract belongs to
+   * the handler that produced it), and the internal storage reference of an externalized payload is
+   * never exposed — only the {@code outputExternalized} marker.
+   *
+   * <p>The run is loaded through the tenant-scoped {@link WorkflowRunRepository#findRun} lookup
+   * first (invariant 1): a run of another tenant is a {@code 404}, never a result, exactly like the
+   * rest of the run family. A run that has not reached {@code SUCCEEDED} yet carries no result and
+   * answers {@code 409} (the repo's wrong-state vocabulary — the approval and redrive gates — the
+   * same shape); a run that succeeded without a {@code FINALIZE} node, or whose {@code FINALIZE}
+   * step persisted no output, answers {@code 404} (the result sub-resource does not exist).
+   *
+   * @param tenantId the owning tenant (from the verified security context)
+   * @param runId the run whose result to read
+   * @return the run's final result
+   * @throws org.springframework.web.server.ResponseStatusException {@code 503} if no database,
+   *     {@code 404} when no run matches {@code (tenant_id, runId)} or the succeeded run produced no
+   *     result, {@code 409} when the run has not reached {@code SUCCEEDED} yet
+   * @throws IllegalArgumentException when {@code tenantId} or {@code runId} is null (a malformed
+   *     call the HTTP layer never produces: the path variable is bound as a {@code UUID} or
+   *     rejected as a {@code 400})
+   */
+  public RunResultDto getResult(UUID tenantId, UUID runId) {
+    requireReadRepository(runRepository, "reading a run's result");
+    requireReadRepository(stepRepository, "reading a run's result");
+    if (tenantId == null) {
+      throw new IllegalArgumentException(
+          "tenantId must not be null — there is no tenant to scope to");
+    }
+    if (runId == null) {
+      throw new IllegalArgumentException("runId must not be null");
+    }
+    // The masked 404 first (the same body as GET /runs/{runId}): cross-tenant and missing are
+    // indistinguishable (invariant 1).
+    RunView run =
+        runRepository
+            .findRun(tenantId, runId)
+            .orElseThrow(
+                () ->
+                    new ResponseStatusException(
+                        HttpStatus.NOT_FOUND, "no run with id " + runId + " for this tenant"));
+    if (run.status() != WorkflowRunState.SUCCEEDED) {
+      throw new ResponseStatusException(
+          HttpStatus.CONFLICT,
+          "the run is in state "
+              + run.status()
+              + "; the result is available only once the run has SUCCEEDED");
+    }
+    // The result is the FINALIZE node's checkpoint: the run is pinned to an immutable version
+    // (invariant 13), so its stored graph is the run's own execution contract.
+    WorkflowGraph graph = versionService.loadGraph(tenantId, run.workflowVersionId());
+    String finalizeStepKey =
+        graph.nodes().stream()
+            .filter(node -> FINALIZE_NODE_TYPE.equals(node.type()))
+            .map(WorkflowNode::id)
+            .findFirst()
+            .orElse(null);
+    if (finalizeStepKey == null) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no result for run " + runId);
+    }
+    CheckpointSnapshot checkpoint =
+        stepRepository.findCheckpoint(tenantId, runId, finalizeStepKey).orElse(null);
+    if (checkpoint == null) {
+      throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no result for run " + runId);
+    }
+    if (checkpoint.outputInline() != null) {
+      return new RunResultDto(
+          runId,
+          run.status().name(),
+          finalizeStepKey,
+          checkpoint.outputInline(),
+          false,
+          checkpoint.schemaVersion());
+    }
+    if (checkpoint.ref().isPresent()) {
+      // Externalized: the marker only — the internal storage reference never crosses the HTTP
+      // boundary (the repo's no-internal-keys convention).
+      return new RunResultDto(
+          runId, run.status().name(), finalizeStepKey, null, true, checkpoint.schemaVersion());
+    }
+    throw new ResponseStatusException(HttpStatus.NOT_FOUND, "no result for run " + runId);
+  }
+
+  /**
+   * Build the API {@link StepRecord} from a tenant-scoped step read projection.
+   *
+   * @param row the tenant-scoped step row
+   * @return the API DTO
+   */
+  private static StepRecord toStepRecord(StepReadRow row) {
+    return new StepRecord(
+        row.stepKey(),
+        row.status().name(),
+        row.attempt(),
+        row.errorCode(),
+        row.errorSummary(),
+        row.outputInline(),
+        row.outputExternalized(),
+        row.outputSchemaVersion(),
+        row.createdAt(),
+        row.updatedAt());
   }
 
   /**
@@ -378,6 +576,24 @@ public class RunService {
       throw new ResponseStatusException(
           HttpStatus.SERVICE_UNAVAILABLE,
           "creating a workflow run is unavailable: no database connection is configured");
+    }
+    return repository;
+  }
+
+  /**
+   * The read-path variant of {@link #requireRepository}: the same loud {@code 503} skeleton-boot
+   * gate (S01-02), but with a reason that names the operation the caller asked for, so the run's
+   * read endpoints never answer with the create-run's message.
+   *
+   * @param repository the repository the read needs, or {@code null} when no database is configured
+   * @param operation the operation description used in the {@code 503} reason
+   * @return the repository, or a {@code 503} when no database connection is configured
+   */
+  private <T> T requireReadRepository(T repository, String operation) {
+    if (repository == null) {
+      throw new ResponseStatusException(
+          HttpStatus.SERVICE_UNAVAILABLE,
+          operation + " is unavailable: no database connection is configured");
     }
     return repository;
   }

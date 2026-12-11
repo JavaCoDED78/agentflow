@@ -36,6 +36,20 @@ public enum ErrorClass {
 
   /** Known caller without the scope for the action or resource. */
   AUTHORIZATION("authorization", HttpStatus.FORBIDDEN, "authorization_failed", false),
+  /**
+   * A tool invocation was refused by the policy guard (S08-09): an unknown tool, a disallowed risk
+   * class, a missing scope, or an approval-gated action on the automatic path. Permanent — a retry
+   * with identical input cannot succeed (the taxonomy's {@code tool_policy_denial}).
+   */
+  TOOL_POLICY_DENIAL("tool_policy_denial", HttpStatus.FORBIDDEN, "tool_denied", false),
+
+  /**
+   * The request method is not supported for the matched resource ({@code 405}): the route exists
+   * but the method does not. Permanent — retrying the identical request cannot succeed; the caller
+   * must use one of the methods the response's {@code Allow} header lists.
+   */
+  METHOD_NOT_ALLOWED(
+      "method_not_allowed", HttpStatus.METHOD_NOT_ALLOWED, "method_not_allowed", false),
 
   /** Optimistic {@code version} stale, or a duplicate under a reused {@code Idempotency-Key}. */
   CONFLICT("conflict", HttpStatus.CONFLICT, "conflict", false),
@@ -72,6 +86,7 @@ public enum ErrorClass {
           HttpStatus.BAD_REQUEST, VALIDATION,
           HttpStatus.UNAUTHORIZED, AUTHENTICATION,
           HttpStatus.FORBIDDEN, AUTHORIZATION,
+          HttpStatus.METHOD_NOT_ALLOWED, METHOD_NOT_ALLOWED,
           HttpStatus.CONFLICT, CONFLICT,
           HttpStatus.TOO_MANY_REQUESTS, PROVIDER_RATE_LIMIT,
           HttpStatus.SERVICE_UNAVAILABLE, TRANSIENT_INFRA,

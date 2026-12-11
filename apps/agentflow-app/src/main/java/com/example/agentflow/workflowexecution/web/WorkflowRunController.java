@@ -8,7 +8,9 @@ import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowexecution.application.AttemptRecord;
 import com.example.agentflow.workflowexecution.application.CreateRunRequest;
 import com.example.agentflow.workflowexecution.application.RunDto;
+import com.example.agentflow.workflowexecution.application.RunResultDto;
 import com.example.agentflow.workflowexecution.application.RunService;
+import com.example.agentflow.workflowexecution.application.StepPageDto;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.media.Content;
@@ -29,6 +31,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.ObjectMapper;
@@ -268,6 +271,130 @@ public class WorkflowRunController {
   ResponseEntity<List<AttemptRecord>> getAttemptHistory(@PathVariable UUID runId) {
     TenantContext tenant = tenant();
     return ResponseEntity.ok(runService.getAttemptHistory(tenant.tenantId(), runId));
+  }
+
+  /**
+   * Read one page of a run's steps &mdash; {@code GET /api/v1/runs/{runId}/steps} (S16-02 WS3, plan
+   * &sect;9.2).
+   *
+   * <p>Returns {@code 200 OK} with the page of {@link
+   * com.example.agentflow.workflowexecution.application.StepRecord}s: each step's public identity
+   * ({@code stepKey} &mdash; the graph node it runs), its {@code status}, {@code attempt}, the safe
+   * error category, the redacted inline output with its schema version and the row timestamps. The
+   * internal fields ({@code output_ref}, {@code input_hash}, the {@code lease_epoch} fence, {@code
+   * created_by}) are not fields of the DTO at all, so they can never leak (invariant 8); an
+   * externalized output travels as the {@code outputExternalized} marker only. The run is loaded
+   * through the tenant-scoped {@link RunService#getSteps} lookup (invariant 1): a run of another
+   * tenant is indistinguishable from a missing run and is a {@code 404}, never a leak; the call is
+   * {@code 503 unavailable} when no database is configured.
+   *
+   * <p>Pagination follows the repo convention ({@code WorkflowDefinitionController}): {@code page}
+   * defaults to {@code 0}, {@code size} to {@code 20} and is clamped to the maximum ({@code 100},
+   * invariant 11); a {@code page} of {@code 0} and a {@code size} of {@code 1..100} are the valid
+   * range, anything else is a {@code 400}.
+   *
+   * <p>The {@code tenantId} is resolved from the verified security context, exactly as {@code
+   * #create} and {@code #getRun} do (never from the request body or headers &mdash; invariant 1).
+   *
+   * @param runId the run whose steps to list
+   * @param page zero-based page index; defaults to {@code 0}
+   * @param size requested page size; defaults to {@code 20} and is clamped up to the maximum
+   * @return {@code 200 OK} with the page of step records plus pagination metadata, or:
+   *     <ul>
+   *       <li>{@code 400 bad_request} when the pagination parameters are malformed;
+   *       <li>{@code 404 not_found} when no run matches {@code (tenant_id, runId)};
+   *       <li>{@code 503 unavailable} when no database is configured.
+   *     </ul>
+   */
+  @Operation(
+      operationId = "getRunSteps",
+      summary = "List a run's steps (paginated)",
+      description =
+          "Returns one page of the run's steps (StepPageDto): stepKey (the graph node the step "
+              + "runs), status, attempt, the safe error category (ErrorClass token + redacted "
+              + "reason), the redacted inline output with its schema version and the row "
+              + "timestamps. Internal fields (output_ref, input_hash, lease_epoch, created_by) "
+              + "are never exposed; an externalized output travels as the outputExternalized "
+              + "marker only. Ordered by created_at then step_key; page/size follow the repo "
+              + "pagination convention (size clamped to the maximum, 100). Tenant-scoped "
+              + "(invariant 1): a run of another tenant is indistinguishable from a missing run "
+              + "and is a 404, never a leak.")
+  @ApiResponse(responseCode = "200", description = "the page of step records (StepPageDto)")
+  @ApiResponse(responseCode = "400", description = "malformed pagination: page < 0 or size < 1")
+  @ApiResponse(
+      responseCode = "404",
+      description = "no run matches the (tenant_id, runId) the API was asked to read")
+  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+  @GetMapping("/{runId}/steps")
+  ResponseEntity<StepPageDto> getSteps(
+      @PathVariable UUID runId,
+      @Parameter(description = "zero-based page index; defaults to 0")
+          @RequestParam(defaultValue = "0")
+          int page,
+      @Parameter(
+              description =
+                  "page size; defaults to 20 and is clamped to the maximum (100). A page of 0 "
+                      + "and a size of 1..100 are the valid range; anything else is a 400")
+          @RequestParam(defaultValue = "20")
+          int size) {
+    TenantContext tenant = tenant();
+    return ResponseEntity.ok(runService.getSteps(tenant.tenantId(), runId, page, size));
+  }
+
+  /**
+   * Read a run's final result &mdash; {@code GET /api/v1/runs/{runId}/result} (S16-02 WS3, plan
+   * &sect;9.3).
+   *
+   * <p>Returns {@code 200 OK} with the {@link RunResultDto}: the redacted checkpoint output of the
+   * run's {@code FINALIZE} step &mdash; the graph's last link and the run's final answer &mdash;
+   * with the step that produced it and the output-schema version. The engine does not parse the
+   * output at the HTTP boundary (invariant 7: step outputs are untrusted content; the JSON contract
+   * belongs to the handler that produced it). An externalized result travels as the {@code
+   * outputExternalized} marker only &mdash; the internal storage reference is never exposed. The
+   * result exists only once the run has {@code SUCCEEDED}: a run in another state is a {@code 409}
+   * (the repo's wrong-state vocabulary), a succeeded run without a {@code FINALIZE} output a {@code
+   * 404}. The run is loaded through the tenant-scoped {@link RunService#getResult} lookup
+   * (invariant 1): a run of another tenant is indistinguishable from a missing run and is a {@code
+   * 404}, never a leak; the call is {@code 503 unavailable} when no database is configured.
+   *
+   * <p>The {@code tenantId} is resolved from the verified security context, exactly as {@code
+   * #create} and {@code #getRun} do (never from the request body or headers &mdash; invariant 1).
+   *
+   * @param runId the run whose result to read
+   * @return {@code 200 OK} with the run's final result, or:
+   *     <ul>
+   *       <li>{@code 404 not_found} when no run matches {@code (tenant_id, runId)}, or the
+   *           succeeded run produced no result;
+   *       <li>{@code 409 conflict} when the run has not reached {@code SUCCEEDED} yet;
+   *       <li>{@code 503 unavailable} when no database is configured.
+   *     </ul>
+   */
+  @Operation(
+      operationId = "getRunResult",
+      summary = "Read a run's final result",
+      description =
+          "Returns the run's final result (RunResultDto): the redacted checkpoint output of the "
+              + "run's FINALIZE step (the run's final answer), with the step that produced it and "
+              + "the output-schema version. The engine does not parse the output at the HTTP "
+              + "boundary - the JSON contract belongs to the handler that produced it (invariant "
+              + "7). An externalized result is an outputExternalized marker only; the internal "
+              + "storage reference is never exposed. Available only once the run has SUCCEEDED: "
+              + "a run in another state is a 409, a succeeded run without a result is a 404. "
+              + "Tenant-scoped (invariant 1): a run of another tenant is indistinguishable from "
+              + "a missing run and is a 404, never a leak.")
+  @ApiResponse(responseCode = "200", description = "the run's final result (RunResultDto)")
+  @ApiResponse(
+      responseCode = "404",
+      description =
+          "no run matches the (tenant_id, runId), or the succeeded run produced no result")
+  @ApiResponse(
+      responseCode = "409",
+      description = "the run has not reached SUCCEEDED yet; no result exists to read")
+  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+  @GetMapping("/{runId}/result")
+  ResponseEntity<RunResultDto> getResult(@PathVariable UUID runId) {
+    TenantContext tenant = tenant();
+    return ResponseEntity.ok(runService.getResult(tenant.tenantId(), runId));
   }
 
   /**

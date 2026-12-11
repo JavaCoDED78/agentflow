@@ -403,6 +403,7 @@ class PostgresOutageUnknownCommitIT {
         null,
         null,
         null,
+        null,
         null);
   }
 

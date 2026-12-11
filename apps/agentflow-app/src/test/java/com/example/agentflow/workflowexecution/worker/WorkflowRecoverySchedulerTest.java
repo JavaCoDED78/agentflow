@@ -16,6 +16,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.scheduling.annotation.Scheduled;
 
 /**
  * Unit tests for the stale-run recovery loop ({@link WorkflowRecoveryScheduler}) — the reclaim-only
@@ -144,5 +145,30 @@ class WorkflowRecoverySchedulerTest {
                 .getId()
                 .getTags())
         .isEmpty();
+  }
+
+  @Test
+  void the_scheduled_cadence_placeholder_carries_an_inline_default_matching_the_typed_default()
+      throws Exception {
+    // The WS4 live-boot gap: @DefaultValue on a @ConfigurationProperties record is binding-time
+    // metadata and never lands in the Environment, so a placeholder without an inline default
+    // fails to resolve when recovery-enabled arrives from the command line (or an env var) and the
+    // cadence key is present nowhere. The inline default keeps the cadence resolvable in every
+    // role; an explicit property still overrides it.
+    Scheduled scheduled =
+        WorkflowRecoveryScheduler.class
+            .getMethod("recoverExpiredLeases")
+            .getAnnotation(Scheduled.class);
+
+    assertThat(scheduled).isNotNull();
+    String placeholder = scheduled.fixedRateString();
+    assertThat(placeholder).startsWith("${agentflow.worker.recovery-fixed-rate-ms:");
+    assertThat(placeholder).endsWith("}");
+    String inlineDefault =
+        placeholder.substring(placeholder.indexOf(':') + 1, placeholder.length() - 1);
+
+    // The inline default must agree with the typed WorkerProps default (single source of truth).
+    assertThat(Long.parseLong(inlineDefault))
+        .isEqualTo(properties.getWorker().getRecoveryFixedRateMs());
   }
 }

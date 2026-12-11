@@ -3,6 +3,8 @@ package com.example.agentflow.toolexecution.domain;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * A pure, dependency-free validator that checks a <em>parsed</em> JSON value — an {@code Object}
@@ -36,6 +38,12 @@ import java.util.Map;
  *       declared in {@code properties} (the "strict contract" that forbids unknown properties); the
  *       default — {@code additionalProperties} absent or {@code true} — allows them.
  *   <li><b>Array elements.</b> {@code items} subschema, so an array's elements are typed too.
+ *   <li><b>String patterns.</b> A {@code pattern} keyword constrains string values: the regular
+ *       expression must match some part of the string (draft 2020-12 semantics — the regex is not
+ *       implicitly anchored; a contract that needs an exact shape anchors its pattern itself). A
+ *       non-matching string is rejected with {@code pattern-mismatch}; a non-string value is
+ *       unconstrained by the keyword (as the specification defines); a malformed pattern is a
+ *       schema error ({@code invalid-schema}).
  * </ul>
  *
  * <p>It also enforces two protective limits on the <em>payload</em>, so a hostile or malformed
@@ -214,6 +222,35 @@ public final class SchemaValidator {
       }
       validateArray(list, schema);
       return;
+    }
+
+    // The pattern keyword constrains string values only (draft 2020-12 semantics): a non-string
+    // value is unconstrained by it, and the declared type (when present) has already been checked.
+    Object pattern = schema.get("pattern");
+    if (pattern instanceof String regex && value instanceof String text) {
+      validatePattern(regex, text);
+    }
+  }
+
+  /**
+   * Enforces the {@code pattern} keyword on a string value: the regular expression must match some
+   * part of the string — the JSON Schema draft 2020-12 semantics, so the regex is not implicitly
+   * anchored and a contract that needs an exact shape anchors its pattern itself (the shipped
+   * ticket-id contract does). A malformed pattern is a programming error in the schema, surfaced as
+   * {@code invalid-schema} rather than a payload verdict.
+   *
+   * @param regex the schema's {@code pattern} keyword
+   * @param text the string value to check
+   * @throws SchemaValidationException with {@code pattern-mismatch} when the string does not match,
+   *     or {@code invalid-schema} when the pattern itself is malformed
+   */
+  private static void validatePattern(String regex, String text) {
+    try {
+      if (!Pattern.compile(regex).matcher(text).find()) {
+        throw new SchemaValidationException("pattern-mismatch");
+      }
+    } catch (PatternSyntaxException malformedPattern) {
+      throw new SchemaValidationException("invalid-schema");
     }
   }
 

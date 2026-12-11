@@ -109,6 +109,14 @@ public final class TelemetryCatalogue {
               "count",
               label("outcome", "delivered", "transient_failure", "ambiguous", "permanent_failure")),
           metric("agentflow.messaging.outbox.publish.retries.total", MetricType.COUNTER, "count"),
+          // the S06-07 production publisher driver (OutboxPublisherLifecycle) pass counters —
+          // one increment per completed poll pass / per swallowed pass failure; label-free
+          // (invariant 9: no tenant/run/document labels on driver meters)
+          metric("agentflow.messaging.outbox.publisher.passes.total", MetricType.COUNTER, "count"),
+          metric(
+              "agentflow.messaging.outbox.publisher.pass.failures.total",
+              MetricType.COUNTER,
+              "count"),
           metric("agentflow.messaging.consumer.lag.count", MetricType.GAUGE, "count"),
           metric(
               "agentflow.messaging.consumer.processing.failures.total",

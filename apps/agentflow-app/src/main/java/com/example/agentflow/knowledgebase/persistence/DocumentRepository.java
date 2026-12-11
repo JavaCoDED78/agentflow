@@ -264,6 +264,32 @@ public class DocumentRepository {
   }
 
   /**
+   * Read one document by the {@code (tenant_id, id)} pair for the HTTP ingestion-status read
+   * ({@code GET /api/v1/documents/{documentId}}, S16-02 WS1b, plan §9.3): the safe display
+   * metadata, the lifecycle state with its timestamps and the optimistic counter — never the object
+   * key, the fingerprint, the failure diagnostics or the retention deadline. The tenant predicate
+   * is part of the query itself (invariant 1): another tenant's document is indistinguishable from
+   * a missing one, so a forged or cross-tenant id yields {@link Optional#empty()} and the caller
+   * renders the one, masked 404.
+   *
+   * @param tenantId the owning tenant (resolved from the verified security context)
+   * @param documentId the document id
+   * @return the status projection, or empty when no such tenant-owned document exists
+   */
+  public Optional<DocumentStatusRow> findStatusRowByIdAndTenant(UUID tenantId, UUID documentId) {
+    List<DocumentStatusRow> rows =
+        jdbc.query(
+            "SELECT id, knowledge_base_id, filename, mime_type, size_bytes, status, "
+                + "page_count, version, created_at, updated_at FROM "
+                + TABLE
+                + " WHERE tenant_id = ? AND id = ?",
+            documentStatusRowMapper,
+            tenantId,
+            documentId);
+    return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
+  }
+
+  /**
    * Release a {@code FAILED} document back to {@code QUEUED} for a manual re-drive (the {@code
    * S10-19} retry edge). Guarded by {@code status = 'FAILED'}: only a document in the terminal
    * failed state is released, so a call on an {@code INDEXED} / {@code PROCESSING} / other document
@@ -596,6 +622,28 @@ public class DocumentRepository {
               rs.getObject("id", UUID.class),
               rs.getObject("knowledge_base_id", UUID.class),
               DocumentUploadStatus.valueOf(rs.getString("status")));
+
+  /**
+   * Maps a {@code documents} row to the {@link DocumentStatusRow} projection the HTTP
+   * ingestion-status read ({@code S16-02 WS1b}) carries: the safe display metadata, the lifecycle
+   * state and its timestamps. {@code page_count} is nullable (extraction metadata); {@code
+   * updated_at} is nullable until the first transition runs; {@code created_at} is NOT NULL.
+   */
+  private final RowMapper<DocumentStatusRow> documentStatusRowMapper =
+      (rs, rowNum) ->
+          new DocumentStatusRow(
+              rs.getObject("id", UUID.class),
+              rs.getObject("knowledge_base_id", UUID.class),
+              rs.getString("filename"),
+              rs.getString("mime_type"),
+              rs.getLong("size_bytes"),
+              DocumentUploadStatus.valueOf(rs.getString("status")),
+              rs.getObject("page_count", Integer.class),
+              rs.getInt("version"),
+              rs.getTimestamp("created_at").toInstant(),
+              rs.getTimestamp("updated_at") == null
+                  ? null
+                  : rs.getTimestamp("updated_at").toInstant());
 
   /** Binds a nullable {@code UUID} so an absent value is stored as SQL {@code NULL}. */
   private static void bindNullableUuid(PreparedStatement ps, int index, UUID value)

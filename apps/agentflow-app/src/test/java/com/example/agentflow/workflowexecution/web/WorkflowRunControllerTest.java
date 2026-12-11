@@ -1,7 +1,10 @@
 package com.example.agentflow.workflowexecution.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.notNull;
@@ -11,6 +14,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -21,7 +25,10 @@ import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowexecution.application.AttemptRecord;
 import com.example.agentflow.workflowexecution.application.CreateRunRequest;
 import com.example.agentflow.workflowexecution.application.RunDto;
+import com.example.agentflow.workflowexecution.application.RunResultDto;
 import com.example.agentflow.workflowexecution.application.RunService;
+import com.example.agentflow.workflowexecution.application.StepPageDto;
+import com.example.agentflow.workflowexecution.application.StepRecord;
 import com.example.agentflow.workflowexecution.domain.WorkflowRunState;
 import java.time.Instant;
 import java.time.OffsetDateTime;
@@ -342,6 +349,260 @@ class WorkflowRunControllerTest {
     } finally {
       SecurityContextHolder.clearContext();
     }
+  }
+
+  // --- getSteps / getResult (S16-02 WS3, plan §9.2/§9.3) --------------------------------------
+
+  @Test
+  void get_steps_returns_the_page_with_the_safe_step_fields() throws Exception {
+    UUID runId = UUID.randomUUID();
+    StepPageDto page =
+        new StepPageDto(
+            List.of(
+                new StepRecord(
+                    "retrieve-1",
+                    "SUCCEEDED",
+                    1,
+                    null,
+                    null,
+                    "{\"query\":\"q\"}",
+                    false,
+                    "1",
+                    OffsetDateTime.now(),
+                    null),
+                new StepRecord(
+                    "tool-1",
+                    "SUCCEEDED",
+                    1,
+                    null,
+                    null,
+                    "{\"tool\":\"calculator\",\"result\":4200}",
+                    false,
+                    "1",
+                    OffsetDateTime.now(),
+                    null),
+                new StepRecord(
+                    "finalize-1",
+                    "SUCCEEDED",
+                    1,
+                    "tool_error",
+                    "redacted reason",
+                    null,
+                    true,
+                    "1",
+                    OffsetDateTime.now(),
+                    null)),
+            0,
+            20,
+            3,
+            1,
+            false,
+            false);
+    when(runService.getSteps(any(), eq(runId), eq(0), eq(20))).thenReturn(page);
+
+    mockMvc
+        .perform(get("/api/v1/runs/" + runId + "/steps"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.items[0].stepKey").value("retrieve-1"))
+        .andExpect(jsonPath("$.items[0].status").value("SUCCEEDED"))
+        .andExpect(jsonPath("$.items[0].attempt").value(1))
+        .andExpect(jsonPath("$.items[0].outputInline").value("{\"query\":\"q\"}"))
+        .andExpect(jsonPath("$.items[0].outputExternalized").value(false))
+        .andExpect(jsonPath("$.items[0].outputSchemaVersion").value("1"))
+        .andExpect(jsonPath("$.items[2].errorCode").value("tool_error"))
+        .andExpect(jsonPath("$.items[2].errorSummary").value("redacted reason"))
+        .andExpect(jsonPath("$.items[2].outputExternalized").value(true))
+        .andExpect(jsonPath("$.page").value(0))
+        .andExpect(jsonPath("$.size").value(20))
+        .andExpect(jsonPath("$.totalElements").value(3))
+        .andExpect(jsonPath("$.totalPages").value(1))
+        .andExpect(jsonPath("$.hasNext").value(false))
+        .andExpect(jsonPath("$.hasPrevious").value(false))
+        // The internal fields never surface: StepRecord declares no such fields at all, so they
+        // cannot leak into the JSON (no-internal-keys-at-the-HTTP-boundary convention).
+        .andExpect(content().string(not(containsString("outputRef"))))
+        .andExpect(content().string(not(containsString("inputHash"))))
+        .andExpect(content().string(not(containsString("leaseEpoch"))))
+        .andExpect(content().string(not(containsString("createdBy"))));
+
+    // The verified tenant (never a request-supplied one) and the default page window reach the
+    // service.
+    verify(runService).getSteps(eq(TENANT), eq(runId), eq(0), eq(20));
+  }
+
+  @Test
+  void get_steps_passes_the_pagination_parameters_to_the_service() throws Exception {
+    UUID runId = UUID.randomUUID();
+    when(runService.getSteps(any(), eq(runId), eq(2), eq(5)))
+        .thenReturn(new StepPageDto(List.of(), 2, 5, 0, 0, false, false));
+
+    mockMvc
+        .perform(get("/api/v1/runs/" + runId + "/steps").param("page", "2").param("size", "5"))
+        .andExpect(status().isOk());
+
+    verify(runService).getSteps(eq(TENANT), eq(runId), eq(2), eq(5));
+  }
+
+  @Test
+  void get_steps_malformed_pagination_is_a_bad_request() throws Exception {
+    UUID runId = UUID.randomUUID();
+    when(runService.getSteps(any(), eq(runId), eq(-1), eq(20)))
+        .thenThrow(
+            new ResponseStatusException(
+                HttpStatus.BAD_REQUEST, "pagination must use page >= 0 and size >= 1"));
+
+    // A malformed pagination request is a 400 validation problem, never a silent empty page.
+    mockMvc
+        .perform(get("/api/v1/runs/" + runId + "/steps").param("page", "-1"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error_class").value("validation"));
+
+    verify(runService).getSteps(eq(TENANT), eq(runId), eq(-1), eq(20));
+  }
+
+  @Test
+  void get_steps_cross_tenant_is_not_found_identical_to_missing() throws Exception {
+    UUID foreign = UUID.randomUUID();
+    UUID missing = UUID.randomUUID();
+    when(runService.getSteps(eq(TENANT), eq(foreign), eq(0), eq(20)))
+        .thenThrow(
+            new ResponseStatusException(
+                HttpStatus.NOT_FOUND, "no run with id " + foreign + " for this tenant"));
+    when(runService.getSteps(eq(TENANT), eq(missing), eq(0), eq(20)))
+        .thenThrow(
+            new ResponseStatusException(
+                HttpStatus.NOT_FOUND, "no run with id " + missing + " for this tenant"));
+
+    String foreignBody =
+        mockMvc
+            .perform(get("/api/v1/runs/" + foreign + "/steps"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error_class").value("not_found"))
+            .andExpect(jsonPath("$.items").doesNotExist())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String missingBody =
+        mockMvc
+            .perform(get("/api/v1/runs/" + missing + "/steps"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error_class").value("not_found"))
+            .andExpect(jsonPath("$.items").doesNotExist())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+
+    // Identical apart from the echoed requested id and the per-request correlation id: the same
+    // status, the same error class and the same problem shape — a foreign run is
+    // indistinguishable from a missing one (invariant 1, the 403/404 masking policy).
+    assertThat(maskedProblemBody(foreignBody, foreign))
+        .isEqualTo(maskedProblemBody(missingBody, missing));
+  }
+
+  @Test
+  void get_steps_with_a_malformed_run_id_is_a_bad_request() throws Exception {
+    // A non-UUID path value is a client validation error, not a 404 (the DocumentStatusController
+    // precedent): the global handler classifies the conversion failure as validation.
+    mockMvc
+        .perform(get("/api/v1/runs/not-a-uuid/steps"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error_class").value("validation"));
+
+    verify(runService, never()).getSteps(any(), any(), anyInt(), anyInt());
+  }
+
+  @Test
+  void get_result_returns_the_result_for_a_succeeded_run() throws Exception {
+    UUID runId = UUID.randomUUID();
+    RunResultDto result =
+        new RunResultDto(
+            runId,
+            "SUCCEEDED",
+            "finalize-1",
+            "{\"summary\":\"the answer\",\"citations\":[]}",
+            false,
+            "1");
+    when(runService.getResult(any(), eq(runId))).thenReturn(result);
+
+    mockMvc
+        .perform(get("/api/v1/runs/" + runId + "/result"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.runId").value(runId.toString()))
+        .andExpect(jsonPath("$.status").value("SUCCEEDED"))
+        .andExpect(jsonPath("$.stepKey").value("finalize-1"))
+        .andExpect(jsonPath("$.output").value("{\"summary\":\"the answer\",\"citations\":[]}"))
+        .andExpect(jsonPath("$.outputExternalized").value(false))
+        .andExpect(jsonPath("$.outputSchemaVersion").value("1"))
+        // The internal storage reference never surfaces (no-internal-keys convention).
+        .andExpect(content().string(not(containsString("outputRef"))))
+        .andExpect(content().string(not(containsString("bucket"))));
+
+    verify(runService).getResult(eq(TENANT), eq(runId));
+  }
+
+  @Test
+  void get_result_of_a_run_that_has_not_succeeded_is_a_conflict() throws Exception {
+    UUID runId = UUID.randomUUID();
+    when(runService.getResult(any(), eq(runId)))
+        .thenThrow(
+            new ResponseStatusException(
+                HttpStatus.CONFLICT,
+                "the run is in state RUNNING; the result is available only once the run has"
+                    + " SUCCEEDED"));
+
+    // The wrong-state gate: a run that has not reached SUCCEEDED carries no result yet.
+    mockMvc
+        .perform(get("/api/v1/runs/" + runId + "/result"))
+        .andExpect(status().isConflict())
+        .andExpect(jsonPath("$.error_class").value("conflict"));
+  }
+
+  @Test
+  void get_result_cross_tenant_is_not_found_identical_to_missing() throws Exception {
+    UUID foreign = UUID.randomUUID();
+    UUID missing = UUID.randomUUID();
+    when(runService.getResult(eq(TENANT), eq(foreign)))
+        .thenThrow(
+            new ResponseStatusException(
+                HttpStatus.NOT_FOUND, "no run with id " + foreign + " for this tenant"));
+    when(runService.getResult(eq(TENANT), eq(missing)))
+        .thenThrow(
+            new ResponseStatusException(
+                HttpStatus.NOT_FOUND, "no run with id " + missing + " for this tenant"));
+
+    String foreignBody =
+        mockMvc
+            .perform(get("/api/v1/runs/" + foreign + "/result"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error_class").value("not_found"))
+            .andExpect(jsonPath("$.output").doesNotExist())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+    String missingBody =
+        mockMvc
+            .perform(get("/api/v1/runs/" + missing + "/result"))
+            .andExpect(status().isNotFound())
+            .andExpect(jsonPath("$.error_class").value("not_found"))
+            .andExpect(jsonPath("$.output").doesNotExist())
+            .andReturn()
+            .getResponse()
+            .getContentAsString();
+
+    // Identical apart from the echoed requested id and the per-request correlation id: the same
+    // status, the same error class and the same problem shape (invariant 1).
+    assertThat(maskedProblemBody(foreignBody, foreign))
+        .isEqualTo(maskedProblemBody(missingBody, missing));
+  }
+
+  /**
+   * Normalises a Problem Details body for the masking comparison: the echoed requested run id and
+   * the per-request {@code correlation_id} (a fresh UUID per request by design, invariant 9) are
+   * the only legitimate per-request differences; everything else must match byte for byte.
+   */
+  private static String maskedProblemBody(String body, UUID echoedRunId) {
+    return body.replace(echoedRunId.toString(), "<id>")
+        .replaceAll("\"correlation_id\":\"[0-9a-f-]+\"", "\"correlation_id\":\"<cid>\"");
   }
 
   private static RunDto queuedRun() {

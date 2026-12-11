@@ -45,6 +45,7 @@ for code (`enum ErrorClass` in `common`).
 | `validation` | Validation | `400` · `code: validation_failed` | **No** — permanent. Retrying identical input cannot succeed. | A workflow graph with an unknown node type `FOOBAR`, or a missing required field. |
 | `authentication` | Authentication | `401` · `code: authentication_failed` | **No** — fix the credential/token; never retry blind. | Missing/expired/invalid JWT, wrong issuer or audience, unsigned token. |
 | `authorization` | Authorization | `403` · `code: authorization_failed` | **No** — permanent; the caller lacks the scope. | Caller holds `workflow:read` but calls `approve` needing `run:approve`. |
+| `method_not_allowed` | Method not allowed | `405` · `code: method_not_allowed` | **No** — permanent. The route matched but the method did not; retrying the identical request cannot succeed. The response carries an `Allow` header listing the supported methods. | `DELETE /api/v1/knowledge-bases` when the route only supports `POST`. |
 | `conflict` | Conflict | `409` · `code: conflict` | **No** (permanent for this request; re-fetch and re-issue with fresh state). | Optimistic `version` stale on a conditional update; duplicate run under a reused `Idempotency-Key` with a different payload. |
 | `transient_infra` | Transient infrastructure | `503` · `code: service_unavailable` | **Yes** — transient. Retry with bounded exponential backoff + jitter. | PostgreSQL connection pool exhausted, Kafka briefly unreachable, Redis down. |
 | `provider_rate_limit` | Provider rate limit | `429` · `code: rate_limit_exceeded` | **Yes** — transient. Retry with backoff; respects the provider `Retry-After`. | Model provider returns HTTP 429. |
@@ -72,7 +73,7 @@ Retry exists only for **transient** classes. This is rule 12 and the plan's
   Every other class is permanent for the request.
 - **Backoff.** Exponential with full jitter and a ceiling (per the retry policy
   value object, `S07-10`); values are configurable.
-- **Permanent → terminal.** `validation`, `authentication`, `authorization`,
+- **Permanent → terminal.** `validation`, `authentication`, `authorization`, `method_not_allowed`,
   `conflict`, `tool_policy_denial`, `permanent_infra`, `internal` do not retry:
   they end the step as `FAILED` (or the request as a client error) and, for
   workers, route to the DLQ for investigation — never a retry loop.
