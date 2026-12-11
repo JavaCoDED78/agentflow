@@ -287,14 +287,46 @@ class DocumentIndexingWorkerTest {
         .containsEntry(ConsumerConfig.GROUP_ID_CONFIG, DocumentIndexingWorker.CONSUMER_NAME)
         .containsEntry(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false")
         .containsEntry(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "earliest")
-        // Group-protocol tuning (S15-44): the poll-pass bound and the liveness pair.
-        .containsEntry(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, 300_000L)
-        .containsEntry(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, 45_000L)
-        .containsEntry(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, 3_000L)
+        // Group-protocol tuning (S15-44): the poll-pass bound and the liveness pair. The Kafka
+        // client parses INT configs strictly, so the values must be Integer, not Long.
+        .containsEntry(ConsumerConfig.MAX_POLL_INTERVAL_MS_CONFIG, 300_000)
+        .containsEntry(ConsumerConfig.SESSION_TIMEOUT_MS_CONFIG, 45_000)
+        .containsEntry(ConsumerConfig.HEARTBEAT_INTERVAL_MS_CONFIG, 3_000)
         // The development posture: no client id, no security wiring.
         .doesNotContainKey(ConsumerConfig.CLIENT_ID_CONFIG)
         .doesNotContainKey("security.protocol")
         .doesNotContainKey("sasl.jaas.config");
+  }
+
+  @Test
+  void the_tuning_values_are_of_a_type_the_kafka_client_constructor_accepts() {
+    // Regression (S16-02 E2E startup failure): the Kafka client parses INT configurations
+    // strictly — a Long value throws ConfigException ("Expected value to be a 32-bit integer,
+    // but it was a java.lang.Long") and the worker bean fails to start. Constructing the
+    // client is offline (it connects only on the first poll), so the unit level guards the
+    // typed contract end to end.
+    AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
+
+    try (KafkaConsumer<String, String> client =
+        new KafkaConsumer<>(DocumentIndexingWorker.consumerProps(properties))) {
+      // Construction alone is the assertion: every config value's type was accepted.
+      assertThat(client).isNotNull();
+    }
+  }
+
+  @Test
+  void the_spring_wired_consumer_subscribes_to_the_ingestion_topic() {
+    // Regression (S16-02 E2E): the production wiring must subscribe the consumer to TOPIC — an
+    // unsubscribed KafkaConsumer throws IllegalStateException on the first poll, so the ingestion
+    // loop could never receive a record and documents would never reach INDEXED. Construction and
+    // subscription are local operations (the broker is contacted on the first poll), so the
+    // contract is guardable at unit level without a broker.
+    AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
+
+    try (KafkaConsumer<String, String> consumer =
+        DocumentIndexingWorker.newSubscribedConsumer(properties)) {
+      assertThat(consumer.subscription()).containsExactly(DocumentIndexingWorker.TOPIC);
+    }
   }
 
   @Test
@@ -346,8 +378,7 @@ class DocumentIndexingWorkerTest {
     AgentFlowProperties properties =
         AgentFlowProperties.defaults("agentflow-app")
             .withKafka(
-                KafkaProps.defaults()
-                    .withConsumer(new KafkaConsumerProps(300_000L, 9_000L, 5_000L)));
+                KafkaProps.defaults().withConsumer(new KafkaConsumerProps(300_000, 9_000, 5_000)));
 
     assertThatThrownBy(() -> DocumentIndexingWorker.consumerProps(properties))
         .isInstanceOf(IllegalStateException.class)

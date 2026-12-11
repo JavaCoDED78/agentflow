@@ -155,8 +155,16 @@ public class WorkflowRecoveryScheduler {
    * <p>A failing pass is logged and swallowed so one transient error (a busy database, a dead
    * connection) does not break the schedule: the next cadence retries the scan. The recovery is
    * idempotent, so a re-run after a crash re-claims nothing new rather than double-processing.
+   *
+   * <p>The placeholder carries an inline default ({@code 5000}) that agrees with the typed {@code
+   * WorkerProps} default: {@code @DefaultValue} on a {@code @ConfigurationProperties} record is
+   * binding-time metadata and never lands in the {@code Environment}, so a placeholder without an
+   * inline default fails to resolve when the enable flag arrives from the command line (or an env
+   * var) without the cadence key present anywhere — the WS4 live-boot gap. The inline default keeps
+   * the cadence resolvable in every role; an explicit {@code agentflow.worker} cadence property
+   * still overrides it.
    */
-  @Scheduled(fixedRateString = "${agentflow.worker.recovery-fixed-rate-ms}")
+  @Scheduled(fixedRateString = "${agentflow.worker.recovery-fixed-rate-ms:5000}")
   public void recoverExpiredLeases() {
     try {
       int recovered = recoverPass();

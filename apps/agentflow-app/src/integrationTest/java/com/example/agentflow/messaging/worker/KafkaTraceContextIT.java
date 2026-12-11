@@ -10,6 +10,7 @@ import com.example.agentflow.messaging.application.MessagingTracing;
 import com.example.agentflow.messaging.application.OutboxService;
 import com.example.agentflow.messaging.domain.OutboxEvent;
 import com.example.agentflow.messaging.persistence.OutboxEventRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.Tracer;
@@ -171,7 +172,11 @@ public class KafkaTraceContextIT {
         ConsumerRecords<String, String> records = consumer.poll(Duration.ofSeconds(30));
         assertThat(records.count()).isGreaterThan(0);
         ConsumerRecord<String, String> record = records.records(TOPIC).iterator().next();
-        assertThat(record.value()).isEqualTo(persisted.payloadJson());
+        // The wire value is the envelope-v1 envelope composed from the row (S16-02 WS6): the
+        // trace contract under test rides the headers; the payload rides nested.
+        var envelope = new ObjectMapper().readTree(record.value());
+        assertThat(envelope.path("payload"))
+            .isEqualTo(new ObjectMapper().readTree(persisted.payloadJson()));
         traceparent = headerValue(record, "traceparent");
         recordCorrelationId = headerValue(record, "correlationId");
         recordCausationId = headerValue(record, "causationId");

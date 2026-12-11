@@ -9,7 +9,10 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
@@ -109,6 +112,26 @@ class GlobalExceptionHandlerTest {
     assertThat(body).doesNotContain("connection failed");
   }
 
+  @Test
+  void method_mismatch_maps_to_405_method_not_allowed_with_allow_header() throws Exception {
+    // S16-02 follow-up (the WS4 live finding): a method mismatch on a known route used to fall
+    // into the catch-all and render 500. It is a permanent 405 — the canonical
+    // method_not_allowed class — rendered as the Problem Details envelope with an Allow header
+    // listing the methods the matched route supports (RFC 9110 §15.5.6).
+    ResponseEntity<String> response = getEntity("/api/v1/test/valid"); // GET on a POST-only route
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.METHOD_NOT_ALLOWED);
+    assertThat(response.getHeaders().getContentType())
+        .isEqualTo(MediaType.valueOf("application/problem+json"));
+    assertThat(response.getHeaders().getAllow()).containsExactly(HttpMethod.POST);
+    JsonNode json = objectMapper.readTree(response.getBody());
+    assertThat(json.get("status").asInt()).isEqualTo(405);
+    assertThat(json.get("error_class").asString()).isEqualTo("method_not_allowed");
+    assertThat(json.get("retryable").asBoolean()).isFalse();
+    assertThat(json.get("type").asString()).isEqualTo("about:blank");
+    assertThat(json.get("instance").asString()).isEqualTo("/api/v1/test/valid");
+  }
+
   /** POSTs {@code payload} to {@code path} as {@code application/json} and returns the raw body. */
   private String post(String path, String payload) {
     String url = baseUrl() + path;
@@ -129,6 +152,21 @@ class GlobalExceptionHandlerTest {
       return rest.getForEntity(url, String.class).getBody();
     } catch (HttpClientErrorException | HttpServerErrorException ex) {
       return ex.getResponseBodyAsString();
+    }
+  }
+
+  /**
+   * GETs {@code path} and returns the full response (status, headers and body) for any status.
+   * RestTemplate's default error handler throws on 4xx/5xx; the exception carries the response —
+   * headers included — so a 405's {@code Allow} header is observable.
+   */
+  private ResponseEntity<String> getEntity(String path) {
+    try {
+      return rest.getForEntity(baseUrl() + path, String.class);
+    } catch (HttpClientErrorException ex) {
+      return ResponseEntity.status(ex.getStatusCode())
+          .headers(ex.getResponseHeaders())
+          .body(ex.getResponseBodyAsString());
     }
   }
 }

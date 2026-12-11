@@ -16,10 +16,12 @@ flowchart TB
         P["PlannerService"] -->|"typed plan (propose only)"| V["ValidationGate"]
         V -->|"authorized"| E["PlanExecutor (port)"]
         E -->|"execute a step"| H["StepHandler (SPI)"]
-        LL["LLM_EVALUATE"] --> V
+        LPH["LLM_PLAN step handler"] -->|"propose"| P
+        LEH["LLM_EVALUATE step handler"] -->|"typed verdict"| VT["verdict re-validation"]
     end
     P -->|"chat(ChatRequest)"| Port["ChatModelPort (resilient)"]
     Port --> Adapter["provider adapter (behind the port)"]
+    LEH -->|"chat(ChatRequest)"| Port
     P -->|"reserve before the call"| B["ModelBudget (pre-call guard)"]
     H -->|"TOOL_CALL / FINALIZE"| Reg["toolexecution registry"]
 ```
@@ -129,6 +131,72 @@ context, while every authorization decision stays on the backend (S09-07):
 - The `ai` module boundary is unchanged: `ai` compiles only against `ai`, `toolexecution`,
   `workflowexecution`; the `PlanExecutor` port is injected opt-in (`@Autowired(required = false)`), so a
   missing executor is a loud, call-time failure, not a boot failure.
+
+## The LLM node handlers (`LLM_PLAN` / `LLM_EVALUATE`)
+
+The two model-driven DSL node types run through step handlers in this module (the S16-02 follow-up
+that closed the gap where they had no handler). Both wrap the machinery above — neither adds a new
+model call shape of its own — and the worker discovers them exactly like the other `StepHandler`
+beans.
+
+**`LLM_PLAN`** (`LlmPlanStepHandler`) asks the model for a plan through `PlannerService` — the
+structured-output schema, the bounded repair of a malformed plan (S09-08) and the pre-call
+model-budget guard (S09-10) all apply unchanged — and hands the proposal to the `ValidationGate`
+before it becomes the step's output:
+
+- **Config** (the `dsl-v1.md` contract): `prompt` (required, non-blank) is the task;
+  `budget.max_steps` (optional, positive integer) *narrows* the system step limit — a node config
+  can never widen `PlanLimits.DEFAULT_MAX_STEPS`.
+- **The double policy gate, worker-side facts.** The structural tool allowlist is the set of tool
+  names registered at startup (`ToolRegistry` — a closed, boot-seeded set; no dynamic
+  registration exists), and every registered tool's live scope / approval policy is supplied for
+  the gate's re-check. The caller's scope set is *empty* on the worker path (a run has no human
+  subject): a tool requiring scopes is refused (fail-closed) and an approval-gated tool is never
+  authorized by a model-proposed plan — the DSL `HUMAN_APPROVAL` lifecycle is that path. A
+  per-agent allowlist (agentcatalog) is the future refinement; the registry default is the
+  server-side decision until it lands.
+- **Closed node vocabulary.** A proposed step may only carry one of the DSL's node types; the set
+  mirrors `WorkflowNodeTypeRegistry` and a sync test fails the build on drift.
+- **Output contract** (stable key order): `{"plan", "model", "promptVersion"}` — the validated
+  plan, the model that produced it and the planner prompt version (name, version, hash), so a
+  run's plan is explainable and its prompt version traceable.
+
+**`LLM_EVALUATE`** (`LlmEvaluateStepHandler`) grades content against a rubric with one model call
+through the same port: the fixed evaluator policy prompt (`resources/ai/evaluator.txt`, declared
+in `ai.prompt`) is the `SYSTEM` message; the rubric plus the graded content is the untrusted
+`USER` content.
+
+- **Config**: `rubric` (required, non-blank). **What gets graded**: the resolved `input` wiring
+  when it carries values (the declared data contract), otherwise every completed predecessor's
+  raw output document in step-key order; a node with neither has nothing to grade and fails
+  loudly — never a vacuous pass.
+- **Typed verdict, re-validated server-side**: the model is asked for `{"passed", "score",
+  "reason"}`; the handler re-parses the completion and enforces the contract (a boolean, an
+  integer score within 0–100, a non-blank reason), rejecting anything else loudly. The verdict is
+  model output, never authority — grading never executes, never authorizes.
+- **Output contract** (stable key order): `{"rubric", "passed", "score", "reason", "model",
+  "promptVersion"}`.
+- **Budget**: the optional `ModelBudget` guard is reserved before the call and settled after it,
+  exactly as `PlannerService` does it.
+
+**Failure classification (both handlers).** The handlers fail loud and let the worker's classifier
+route the failure: config errors and a missing provider are permanent `validation` failures; a
+malformed plan after the bounded repair, a refusal, an exhausted budget and a gate violation are
+permanent; a transport failure keeps the provider's own signal in its message, so the classifier
+maps a timeout / 429 / connection fault to its transient class and the step is retried — the
+attempt is persisted by the worker *before* the handler runs (invariant 6), and an ambiguous
+external outcome is marked there, never assumed to have failed.
+
+**Untrusted content.** The node's resolved input wiring and the upstream output documents are
+untrusted content (invariant 7): they are rendered as clearly labelled sections of the `USER`
+message, the policy stays the fixed `SYSTEM` message, and nothing in them is ever executed. An
+injection attempt inside them stays data; it never reaches the policy and never changes a verdict
+or a plan beyond what the gate and the typed contracts already re-check.
+
+**Verification** (no real model, no network — the fake provider is the CI gate):
+`LlmPlanStepHandlerTest`, `LlmEvaluateStepHandlerTest`, `LlmPlanNodeTypeVocabularyTest` (unit) and
+`FakeProviderLlmNodeHandlersTest` (the fake-provider context gate). Live-model verification is a
+coordinated run, never CI.
 
 ## Evaluation — scoring prompt / model changes on structure
 

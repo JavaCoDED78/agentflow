@@ -24,6 +24,13 @@ The tenant is derived from a well-formed `tenant_id` claim in the verified token
 without a `tenant_id` is **not** distinguishable from one whose tenant is unknown or
 disabled (single 403/404 masking policy, `S04-09`).
 
+Both tenants also need their `tenants`-table row (owner: the `identity` module, migration
+`V3_3_0__create_tenants.sql`) — the tenant gate (`S04-19`) matches the claimed tenant
+against an `ACTIVE` row, so a user whose tenant row is missing is rejected like a no-tenant
+one. `scripts/create-test-users.py` seeds both rows idempotently (via
+`docker exec agentflow-postgres psql`) — local bootstrap only; these rows are never a
+Flyway migration or a production seed.
+
 ## Test users
 
 | Username | Tenant | Roles | Purpose |
@@ -50,8 +57,9 @@ catalogue roles — no other realm role leaks through.
 - **Client secrets** (`agentflow-service`) are likewise environment-only; the realm import
   uses the `${AGENTFLOW_SERVICE_CLIENT_SECRET}` placeholder, resolved from the container
   environment at `--import-realm` time.
-- Realm users are created and repaired by `scripts/create-test-users.py` (idempotent —
-  re-running never removes roles a user has acquired manually). Never point it at a
+- Realm users are created and repaired, and the two demo tenants are seeded into the
+  `tenants` table, by `scripts/create-test-users.py` (idempotent — re-running never removes
+  roles a user has acquired manually and never duplicates tenant rows). Never point it at a
   non-local realm.
 
 ## Getting a user token locally
@@ -64,7 +72,7 @@ what makes the local token path reproducible for `curl` and tests:
 ```bash
 export KEYCLOAK_TEST_PASSWORD=<local throwaway password>
 TOKEN=$(python3 scripts/get-user-token.py tenant-a-member)
-curl -sS http://localhost:8080/api/v1/workflows -H "Authorization: Bearer ***"
+curl -sS http://localhost:8080/api/v1/workflows -H "Authorization: Bearer $TOKEN"
 ```
 
 `scripts/get-user-token.py` performs the full PKCE flow headlessly: generates a verifier and
@@ -86,6 +94,7 @@ After `docker compose --profile identity up -d` and `python3 scripts/create-test
 | Token `aud` | contains `agentflow-api` |
 | Token `tenant_id` | A or B for the seeded tenant-scoped users; **absent** for `no-tenant-member` |
 | Token `realm_access.roles` | exactly the user's catalogue roles (plus `offline_access`, `default-roles-agentflow`, `uma_authorization`) |
+| `tenants` table | both demo tenant rows present, `status=ACTIVE` (seeded by `scripts/create-test-users.py`) |
 | `agentflow-web` | `grant_type=authorization_code`, `standardFlowEnabled=true`, `directAccessGrantsEnabled=false` |
 | `agentflow-service` | `grant_type=client_credentials`, `standardFlowEnabled=false`, `directAccessGrantsEnabled=false` |
 | No password grant anywhere | `directAccessGrantsEnabled` is false on both clients |

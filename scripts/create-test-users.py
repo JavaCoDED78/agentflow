@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Create (or repair) the AgentFlow local-dev test users in Keycloak.
+"""Create (or repair) the AgentFlow local-dev test users in Keycloak and seed the two demo tenants.
 
 Idempotent: re-running it adds missing users, sets missing roles (never
-removes roles assigned manually) and refreshes full_name/email attributes.
+removes roles assigned manually), refreshes full_name/email attributes and
+seeds the `tenants`-table rows the tenant gate (S04-19) verifies — a re-run
+against a database that already carries them is a clean no-op.
 
 The test users are local-dev scaffolding, never production accounts:
 
@@ -12,6 +14,11 @@ The test users are local-dev scaffolding, never production accounts:
   tenant-b-admin     tenant_id=<tenant B uuid>  roles: all eight catalogue roles
   no-tenant-member   no tenant claim           roles: workflow:read
 
+The tenant rows are local demo/E2E bootstrap only (S16-02 follow-up): the
+`tenants` table is owned by the identity module's migrations
+(V3_3_0__create_tenants.sql); these rows must never become a Flyway
+migration or a production seed.
+
 Environment:
   AGENTFLOW_KEYCLOAK_BASE   default http://localhost:8083
   AGENTFLOW_KEYCLOAK_REALM  default agentflow
@@ -19,6 +26,9 @@ Environment:
   KEYCLOAK_ADMIN_PASSWORD   default admin (local only; matches the Compose default)
   KEYCLOAK_TEST_PASSWORD    REQUIRED — never stored in Git; take the value from
                             the git-ignored local .env or export it yourself.
+  AGENTFLOW_POSTGRES_CONTAINER  default agentflow-postgres (the Compose container)
+  AGENTFLOW_POSTGRES_USER       default agentflow
+  AGENTFLOW_POSTGRES_DB         default agentflow
 
 The test password is set on the users at creation time and is never printed;
 the script reports the usernames it created and the roles assigned. Never point
@@ -27,6 +37,7 @@ this at a non-local realm.
 
 import json
 import os
+import subprocess
 import sys
 import urllib.error
 import urllib.parse
@@ -43,6 +54,21 @@ TEST_PASSWORD = os.environ.get("KEYCLOAK_TEST_PASSWORD", "")
 # (invariant 1 / docs/security/tenant-claim.md).
 TENANT_A_ID = "11111111-1111-4111-8111-111111111111"
 TENANT_B_ID = "22222222-2222-4222-8222-222222222222"
+
+# The local Compose PostgreSQL the `tenants` table lives in. The rows are
+# local demo/E2E bootstrap (never a Flyway seed); the container speaks the
+# unix socket, so no credentials are needed and none are read.
+POSTGRES_CONTAINER = os.environ.get("AGENTFLOW_POSTGRES_CONTAINER", "agentflow-postgres")
+POSTGRES_USER = os.environ.get("AGENTFLOW_POSTGRES_USER", "agentflow")
+POSTGRES_DB = os.environ.get("AGENTFLOW_POSTGRES_DB", "agentflow")
+
+# The two demo tenants the realm users reference (fixed, documented UUIDs —
+# docs/security/test-users.md). The slugs are the human-facing tenant
+# identifiers of the `tenants` table (V3_3_0: unique slug, ACTIVE default).
+TENANTS = [
+    {"id": TENANT_A_ID, "slug": "tenant-a"},
+    {"id": TENANT_B_ID, "slug": "tenant-b"},
+]
 
 ALL_ROLES = [
     "workflow:read",
@@ -194,6 +220,73 @@ def assign_role(token, user_id, role):
     )
 
 
+def psql(sql):
+    """Runs one SQL statement against the local Compose PostgreSQL.
+
+    Uses `docker exec ... psql` — the local convention (the container's unix
+    socket needs no credentials, so none are read or passed). The statements
+    are fixed literals from this script; no external input ever reaches them.
+    """
+    cmd = [
+        "docker",
+        "exec",
+        POSTGRES_CONTAINER,
+        "psql",
+        "-U",
+        POSTGRES_USER,
+        "-d",
+        POSTGRES_DB,
+        "-v",
+        "ON_ERROR_STOP=1",
+        "-tAc",
+        sql,
+    ]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except FileNotFoundError:
+        raise RuntimeError(
+            "docker is not on PATH — the tenant seeding needs the local Compose "
+            "stack (docker compose --profile core up -d)"
+        ) from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("psql via docker exec timed out") from None
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()
+        raise RuntimeError(
+            f"psql failed in container {POSTGRES_CONTAINER!r} (is the core "
+            f"profile up?): {detail or 'no error output'}"
+        )
+    return proc.stdout.strip()
+
+
+def ensure_tenants():
+    """Idempotently seeds the two demo tenants into the `tenants` table.
+
+    The table is owned by the identity module (migration
+    V3_3_0__create_tenants.sql: `id` PK, unique `slug`, `status`,
+    `created_at`). `INSERT ... ON CONFLICT DO NOTHING` makes every re-run a
+    clean no-op — including against a database that already carries the rows
+    (hand-inserted or from an earlier run): both the PK and the unique slug
+    are conflict-safe. The status is the exact `ACTIVE` the tenant gate
+    (S04-19) accepts. Local bootstrap only — never a Flyway migration.
+    """
+    results = []
+    for tenant in TENANTS:
+        sql = (
+            "INSERT INTO tenants (id, slug, status) VALUES ("
+            f"'{tenant['id']}', '{tenant['slug']}', 'ACTIVE') "
+            "ON CONFLICT DO NOTHING RETURNING id"
+        )
+        # `psql -tAc` prints the command tag for a skipped conflict (`INSERT 0 0`); a real
+        # insert returns the id (and the `INSERT 0 1` tag). The tag — not the mere presence
+        # of output — is the inserted signal.
+        out = psql(sql)
+        results.append(
+            {"slug": tenant["slug"], "id": tenant["id"], "inserted": "INSERT 0 0" not in out}
+        )
+    return results
+
+
 def ensure_user(token, spec):
     # Find the user by username.
     _, users = request("GET", realm_admin_url(f"/users?username={spec['username']}"), token=token)
@@ -263,10 +356,26 @@ def main():
         )
         if result["roles_assigned"]:
             print(f"       + assigned {','.join(result['roles_assigned'])}")
+    # The `tenants`-table rows the tenant gate (S04-19) verifies. Local
+    # bootstrap only — never a Flyway migration, never a production seed.
+    print("Tenants (PostgreSQL via docker exec):")
+    try:
+        for tenant in ensure_tenants():
+            marker = "inserted" if tenant["inserted"] else "already present"
+            print(f"  [OK] {tenant['slug']} {tenant['id']} ({marker})")
+        state = psql("SELECT slug || '=' || status FROM tenants ORDER BY slug")
+        print(f"  tenants table now: {', '.join(state.splitlines())}")
+    except RuntimeError as err:
+        print(f"  [FAIL] tenant seeding: {err}", file=sys.stderr)
+        failed = True
     if failed:
-        print("error: one or more test users could not be created", file=sys.stderr)
+        print(
+            "error: the local identity bootstrap did not complete "
+            "(see the [FAIL] lines above)",
+            file=sys.stderr,
+        )
         sys.exit(1)
-    print("Test users ready. The local test password is the environment variable KEYCLOAK_TEST_PASSWORD.")
+    print("Test users and tenants ready. The local test password is the environment variable KEYCLOAK_TEST_PASSWORD.")
     print("Never use these users or passwords outside local development.")
 
 

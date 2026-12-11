@@ -42,6 +42,18 @@ class AccessMatrixTest {
   }
 
   @Test
+  void creating_a_workflow_version_requires_workflow_write() {
+    // S05-12 (surfaced by the S16-02 WS4 happy path): pinning a new draft version is a workflow
+    // write — the same least-privilege capability as creating a definition draft, never the
+    // broader activation capability. No new permission is introduced for it.
+    AccessMatrix matrix = new AccessMatrix();
+
+    EndpointRule create = find(matrix, "POST", "/api/v1/workflows/{workflowId}/versions");
+
+    assertThat(create.requiredPermission()).isEqualTo(Permission.WORKFLOW_WRITE);
+  }
+
+  @Test
   void approving_a_human_approval_step_requires_run_approve() {
     // S11-04: the least privilege for the decision endpoint is exactly the approval capability —
     // never a broader run permission.
@@ -50,6 +62,69 @@ class AccessMatrixTest {
     EndpointRule approve = find(matrix, "POST", "/api/v1/runs/*/approvals/*");
 
     assertThat(approve.requiredPermission()).isEqualTo(Permission.RUN_APPROVE);
+  }
+
+  @Test
+  void creating_a_knowledge_base_requires_document_write() {
+    // S16-02: knowledge-base creation is gated by the only KB-adjacent write permission in the
+    // catalogue — document:write. No new permission is introduced for it (the realm, catalogue
+    // and demo docs stay untouched).
+    AccessMatrix matrix = new AccessMatrix();
+
+    EndpointRule create = find(matrix, "POST", "/api/v1/knowledge-bases");
+
+    assertThat(create.requiredPermission()).isEqualTo(Permission.DOCUMENT_WRITE);
+  }
+
+  @Test
+  void reading_a_document_status_requires_document_read() {
+    // S16-02 WS1b: the ingestion-status read (GET /api/v1/documents/{documentId}) is gated by the
+    // only KB-adjacent read permission in the catalogue — document:read. No new permission is
+    // introduced for it (the realm, catalogue and demo docs stay untouched).
+    AccessMatrix matrix = new AccessMatrix();
+
+    EndpointRule read = find(matrix, "GET", "/api/v1/documents/*");
+
+    assertThat(read.requiredPermission()).isEqualTo(Permission.DOCUMENT_READ);
+  }
+
+  @Test
+  void reading_a_run_requires_run_execute() {
+    // S16-02 follow-up (access-matrix drift): the run-read family (WS3: GET /runs/{runId},
+    // /steps, /result) is the "read run status/steps/result" half of the catalogue's
+    // run:execute permission — no new permission is introduced. Cross-tenant reads stay
+    // masked 404 at the application layer (invariant 1); the matrix gates the capability only.
+    AccessMatrix matrix = new AccessMatrix();
+
+    assertThat(find(matrix, "GET", "/api/v1/runs/*").requiredPermission())
+        .isEqualTo(Permission.RUN_EXECUTE);
+    assertThat(find(matrix, "GET", "/api/v1/runs/*/steps").requiredPermission())
+        .isEqualTo(Permission.RUN_EXECUTE);
+    assertThat(find(matrix, "GET", "/api/v1/runs/*/result").requiredPermission())
+        .isEqualTo(Permission.RUN_EXECUTE);
+  }
+
+  @Test
+  void uploading_a_document_requires_document_write() {
+    // S16-02 follow-up (access-matrix drift): the upload endpoint is the catalogue's
+    // document:write permission verbatim ("upload documents") — the same KB-adjacent write
+    // capability as knowledge-base creation; no new permission is introduced.
+    AccessMatrix matrix = new AccessMatrix();
+
+    assertThat(find(matrix, "POST", "/api/v1/knowledge-bases/*/documents").requiredPermission())
+        .isEqualTo(Permission.DOCUMENT_WRITE);
+  }
+
+  @Test
+  void dlq_redrive_requires_ops_dlq() {
+    // S16-02 follow-up (access-matrix drift): the operator redrive (S12-12) is the
+    // "reprocess" half of the catalogue's ops:dlq permission ("inspect and reprocess
+    // dead-letter queue messages") — the same operator capability as the DLQ inspection
+    // reads; no new permission is introduced.
+    AccessMatrix matrix = new AccessMatrix();
+
+    assertThat(find(matrix, "POST", "/api/v1/ops/dlq/*/redrive").requiredPermission())
+        .isEqualTo(Permission.OPS_DLQ);
   }
 
   @Test
@@ -90,14 +165,21 @@ class AccessMatrixTest {
   }
 
   @Test
-  void the_operator_dlq_inspection_endpoints_require_ops_dlq() {
-    // S12-11: the read-only DLQ inspection endpoints are gated by the operator permission.
+  void the_operator_dlq_endpoints_require_ops_dlq() {
+    // S12-11 / S12-12: the DLQ inspection reads (GET) and the operator redrive (POST) are gated
+    // by the operator permission; every operator rule is exactly ops:dlq, on the DLQ surface only.
     AccessMatrix matrix = new AccessMatrix();
 
     for (EndpointRule rule : matrix.rules()) {
-      if (rule.requiredPermission() == Permission.OPS_DLQ) {
-        assertThat(rule.method()).isEqualTo("GET");
+      if (rule.requiredPermission() != Permission.OPS_DLQ) {
+        continue;
+      }
+      if ("GET".equals(rule.method())) {
         assertThat(rule.pathPattern()).isIn("/api/v1/ops/dlq", "/api/v1/ops/dlq/*");
+      } else {
+        // S16-02 follow-up: the redrive is the only non-GET operator rule.
+        assertThat(rule.method()).isEqualTo("POST");
+        assertThat(rule.pathPattern()).isEqualTo("/api/v1/ops/dlq/*/redrive");
       }
     }
   }

@@ -17,7 +17,8 @@ import java.util.regex.Pattern;
  *   <li>string values under secret-ish keys ({@code password}, {@code token}, {@code api_key},
  *       {@code access_token}, {@code client_secret}, …) → {@code [REDACTED]};
  *   <li>FSSN ({@code xxx-xx-xxxx}) → {@code [REDACTED]};
- *   <li>credit-card numbers (13–19 digits) → {@code [REDACTED]};
+ *   <li>credit-card numbers (13–19 digits, but never a number's decimal fraction) → {@code
+ *       [REDACTED]};
  *   <li>emails → the local part preserved, the domain replaced with {@code …} (partial email for
  *       attribution, {@code user@…}).
  * </ul>
@@ -43,7 +44,15 @@ public final class CheckpointRedactor {
 
   private static final Pattern SSN = Pattern.compile("\\b\\d{3}-\\d{2}-\\d{4}\\b");
 
-  private static final Pattern CREDIT_CARD = Pattern.compile("\\b\\d(?:[ -]?\\d){12,18}\\b");
+  /**
+   * Credit-card-like digit runs (13–19 digits, optional space/dash separators). A run that starts
+   * immediately after a decimal point is a number's fraction — e.g. a retrieval score serialized at
+   * full double precision — never a card number; masking its digits would replace part of a JSON
+   * numeric literal with an unquoted token and corrupt the checkpoint (S16-02 WS6 live evidence),
+   * so the lookbehind skips fractions.
+   */
+  private static final Pattern CREDIT_CARD =
+      Pattern.compile("(?<!\\.)\\b\\d(?:[ -]?\\d){12,18}\\b");
 
   private static final Pattern EMAIL =
       Pattern.compile("\\b([A-Za-z0-9._%+-]+)@([A-Za-z0-9.-]+\\.[A-Za-z]{2,})\\b");

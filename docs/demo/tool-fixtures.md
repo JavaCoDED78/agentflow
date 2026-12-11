@@ -15,7 +15,11 @@ customer names in the ticket fixtures are synthetic demo identities, not persona
 ## Built-in tool registry (seeded descriptors)
 
 The registry seeds these read-only descriptors at startup (S08-02); execution capability is
-registered by name afterwards (S08-08). None has side-effect scopes or an approval requirement.
+registered by name (S08-08): the built-in name → capability seam
+[`BuiltInToolInvocations`](../../apps/agentflow-app/src/main/java/com/example/agentflow/toolexecution/application/BuiltInToolInvocations.java)
+(S16-02) maps these descriptors to domain-tool invocations, and the `TOOL_CALL` step handler
+[`ToolCallStepHandler`](../../apps/agentflow-app/src/main/java/com/example/agentflow/toolexecution/application/ToolCallStepHandler.java)
+executes them through the real tool pipeline. None has side-effect scopes or an approval requirement.
 
 | Tool name | Risk class | Timeout | What it does |
 |---|---|---|---|

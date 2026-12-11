@@ -10,6 +10,11 @@ import static org.mockito.Mockito.when;
 
 import com.example.agentflow.config.AgentFlowProperties;
 import com.example.agentflow.identity.persistence.TenantRepository;
+import com.example.agentflow.knowledgebase.application.DocumentStatusDto;
+import com.example.agentflow.knowledgebase.application.DocumentStatusService;
+import com.example.agentflow.knowledgebase.application.KnowledgeBaseDto;
+import com.example.agentflow.knowledgebase.application.KnowledgeBaseService;
+import com.example.agentflow.knowledgebase.domain.DocumentUploadStatus;
 import com.example.agentflow.messaging.application.DlqInspectionService;
 import com.example.agentflow.workflowdefinition.application.WorkflowDefinitionService;
 import com.example.agentflow.workflowdefinition.domain.WorkflowDefinition;
@@ -25,9 +30,11 @@ import com.nimbusds.jose.jwk.source.JWKSource;
 import com.nimbusds.jose.proc.SecurityContext;
 import com.nimbusds.jwt.JWTClaimsSet;
 import com.nimbusds.jwt.SignedJWT;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.interfaces.RSAPublicKey;
+import java.time.Instant;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
@@ -42,6 +49,8 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Profile;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.core.io.Resource;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -54,6 +63,8 @@ import org.springframework.security.oauth2.jwt.JwtIssuerValidator;
 import org.springframework.security.oauth2.jwt.JwtValidators;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.NoOpResponseErrorHandler;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.server.ResponseStatusException;
@@ -94,6 +105,10 @@ class SecurityFilterChainTest {
 
   @Autowired private WorkflowDefinitionService service;
 
+  @Autowired private KnowledgeBaseService knowledgeBaseService;
+
+  @Autowired private DocumentStatusService documentStatusService;
+
   @Autowired private DlqInspectionService inspectionService;
 
   @Autowired private ObjectMapper objectMapper;
@@ -105,6 +120,16 @@ class SecurityFilterChainTest {
   private static final UUID TEST_TENANT = UUID.fromString("11111111-2222-4333-8444-555555555555");
 
   private static final String TEST_SUBJECT = "security-test-actor";
+
+  /** The document id every ingestion-status request in this test carries (the path variable). */
+  private static final UUID DOCUMENT_ID = UUID.fromString("aaaaaaaa-1111-2222-3333-bbbbbbbbbbbb");
+
+  /** The run id every run-read request in this test carries (the path variable). */
+  private static final UUID RUN_ID = UUID.fromString("12345678-1234-5678-1234-567812345678");
+
+  /** The knowledge-base id every document-upload request in this test carries. */
+  private static final UUID KNOWLEDGE_BASE_ID =
+      UUID.fromString("abcd1234-1234-5678-1234-567812345678");
 
   private String issuer;
 
@@ -120,6 +145,8 @@ class SecurityFilterChainTest {
     // stubs from a previous test.
     Mockito.reset(service);
     Mockito.reset(inspectionService);
+    Mockito.reset(knowledgeBaseService);
+    Mockito.reset(documentStatusService);
     issuer = properties.getSecurity().getIssuerUri();
     audience = properties.getSecurity().getAudience();
     fixture = WorkflowDefinition.draft(TEST_TENANT, "Report", null, "local");
@@ -133,6 +160,27 @@ class SecurityFilterChainTest {
               throw new ResponseStatusException(
                   HttpStatus.NOT_FOUND, "workflow definition was not found for this tenant");
             });
+    // Stub the knowledge-base creation use case so the creation controller returns an observable
+    // result (201) without a database; the tenant scoping of the call is verified per test.
+    when(knowledgeBaseService.create(any(), any(), any(), any()))
+        .thenReturn(
+            new KnowledgeBaseDto(
+                UUID.randomUUID(), "Demo KB", "ACTIVE", Instant.now(), "nomic-embed-text"));
+    // Stub the document ingestion-status read so the status controller returns an observable
+    // result (200) without a database; the tenant scoping of the call is verified per test.
+    when(documentStatusService.findStatus(any(), any()))
+        .thenReturn(
+            new DocumentStatusDto(
+                DOCUMENT_ID,
+                UUID.randomUUID(),
+                "report.pdf",
+                DocumentUploadStatus.INDEXED,
+                "application/pdf",
+                2048L,
+                3,
+                2,
+                Instant.now(),
+                null));
   }
 
   private String baseUrl() {
@@ -183,6 +231,123 @@ class SecurityFilterChainTest {
         HttpMethod.POST,
         new HttpEntity<>("{\"name\": \"Report\"}", headers),
         String.class);
+  }
+
+  /**
+   * Sends a POST to {@code /api/v1/knowledge-bases} (the creation endpoint) with the given bearer
+   * token, so the S16-02 knowledge-base-creation permission check can be exercised through the HTTP
+   * boundary.
+   */
+  private ResponseEntity<String> authorizedPostKnowledgeBase(String token) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    headers.setContentType(MediaType.APPLICATION_JSON);
+    return rest.exchange(
+        baseUrl() + "/api/v1/knowledge-bases",
+        HttpMethod.POST,
+        new HttpEntity<>(
+            "{\"name\": \"Demo KB\", \"embeddingModel\": \"nomic-embed-text\"}", headers),
+        String.class);
+  }
+
+  /**
+   * Sends a GET to {@code /api/v1/documents/{documentId}} (the ingestion-status endpoint) with the
+   * given bearer token, so the S16-02 WS1b document-read permission check can be exercised through
+   * the HTTP boundary. Uses {@code exchange} so the {@code Authorization} header is actually
+   * transmitted.
+   */
+  private ResponseEntity<String> authorizedGetDocumentStatus(String token, UUID documentId) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    return rest.exchange(
+        baseUrl() + "/api/v1/documents/" + documentId,
+        HttpMethod.GET,
+        new HttpEntity<>(headers),
+        String.class);
+  }
+
+  /**
+   * Sends a GET to {@code /api/v1/runs/{runId}} (the run-status endpoint) with the given bearer
+   * token, so the S16-02 follow-up run-read permission check can be exercised through the HTTP
+   * boundary. Uses {@code exchange} so the {@code Authorization} header is actually transmitted.
+   */
+  private ResponseEntity<String> authorizedGetRun(String token, UUID runId) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    return rest.exchange(
+        baseUrl() + "/api/v1/runs/" + runId,
+        HttpMethod.GET,
+        new HttpEntity<>(headers),
+        String.class);
+  }
+
+  /**
+   * Sends a GET to {@code /api/v1/runs/{runId}/steps} (the paginated step-list endpoint) with the
+   * given bearer token, so the S16-02 follow-up run-read permission check can be exercised through
+   * the HTTP boundary.
+   */
+  private ResponseEntity<String> authorizedGetRunSteps(String token, UUID runId) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    return rest.exchange(
+        baseUrl() + "/api/v1/runs/" + runId + "/steps",
+        HttpMethod.GET,
+        new HttpEntity<>(headers),
+        String.class);
+  }
+
+  /**
+   * Sends a GET to {@code /api/v1/runs/{runId}/result} (the final-result endpoint) with the given
+   * bearer token, so the S16-02 follow-up run-read permission check can be exercised through the
+   * HTTP boundary.
+   */
+  private ResponseEntity<String> authorizedGetRunResult(String token, UUID runId) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    return rest.exchange(
+        baseUrl() + "/api/v1/runs/" + runId + "/result",
+        HttpMethod.GET,
+        new HttpEntity<>(headers),
+        String.class);
+  }
+
+  /**
+   * Sends a multipart POST to {@code /api/v1/knowledge-bases/{knowledgeBaseId}/documents} (the
+   * upload endpoint) with the given bearer token, so the S16-02 follow-up document-write permission
+   * check can be exercised through the HTTP boundary. The part carries a small named file; what the
+   * validator or the service answers next is not the security layer's business.
+   */
+  private ResponseEntity<String> authorizedUploadDocument(String token, UUID knowledgeBaseId) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    headers.setContentType(MediaType.MULTIPART_FORM_DATA);
+    MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+    body.add("file", namedFile("sample.txt", "the upload boundary check"));
+    HttpEntity<MultiValueMap<String, Object>> request = new HttpEntity<>(body, headers);
+    return rest.exchange(
+        baseUrl() + "/api/v1/knowledge-bases/" + knowledgeBaseId + "/documents",
+        HttpMethod.POST,
+        request,
+        String.class);
+  }
+
+  /**
+   * Sends a POST to {@code /api/v1/ops/dlq/{dlqId}/redrive} (the operator redrive endpoint) with
+   * the given bearer token and a non-blank operator reason, so the S16-02 follow-up redrive
+   * permission check can be exercised through the HTTP boundary.
+   */
+  private ResponseEntity<String> authorizedRedrive(String token, UUID dlqId) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    headers.setContentType(MediaType.APPLICATION_JSON);
+    return rest.exchange(
+        baseUrl() + "/api/v1/ops/dlq/" + dlqId + "/redrive",
+        HttpMethod.POST,
+        new HttpEntity<>("{\"reason\": \"the security-boundary check\"}", headers),
+        String.class);
+  }
+
+  /** A multipart part carrying the given bytes under the given filename. */
+  private static Resource namedFile(String filename, String content) {
+    return new ByteArrayResource(content.getBytes(StandardCharsets.UTF_8)) {
+      @Override
+      public String getFilename() {
+        return filename;
+      }
+    };
   }
 
   private String sign(RSAKey key, String tokenIssuer, String tokenAudience, Date expiresAt)
@@ -335,6 +500,18 @@ class SecurityFilterChainTest {
   }
 
   @Test
+  void write_permission_is_required_for_knowledge_base_creation() throws Exception {
+    // S16-02: a token that holds only workflow:write is denied (403) on the knowledge-base
+    // creation endpoint — the matrix gates it on document:write (the only KB-adjacent write
+    // permission), so a workflow-scoped token never reaches it (default-deny, S04-08).
+    ResponseEntity<String> response =
+        authorizedPostKnowledgeBase(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:write"));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
   void write_permission_suffices_for_create() throws Exception {
     // A token with workflow:write passes authorization and reaches the controller (the stubbed
     // application service builds a definition, 201 Created; never a 401/403 at the security layer).
@@ -344,6 +521,77 @@ class SecurityFilterChainTest {
     assertThat(response.getStatusCode())
         .isNotEqualTo(HttpStatus.UNAUTHORIZED)
         .isNotEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void document_write_permission_suffices_for_knowledge_base_creation() throws Exception {
+    // S16-02: a token with document:write passes authorization and reaches the creation
+    // controller (201 from the stubbed use case; never a 401/403 at the security layer). The
+    // mock records the tenant the service actually received — it is the verified token's tenant
+    // (invariant 1), never a body value.
+    ResponseEntity<String> response =
+        authorizedPostKnowledgeBase(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "document:write"));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+    verify(knowledgeBaseService)
+        .create(eq(TEST_TENANT), eq(TEST_SUBJECT), eq("Demo KB"), eq("nomic-embed-text"));
+  }
+
+  @Test
+  void read_permission_is_required_for_document_status() throws Exception {
+    // S16-02 WS1b: a token that holds only workflow:write is denied (403) on the document
+    // ingestion-status endpoint — the matrix gates it on document:read (the only KB-adjacent read
+    // permission), so a workflow-scoped token never reaches it (default-deny, S04-08).
+    ResponseEntity<String> response =
+        authorizedGetDocumentStatus(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:write"),
+            DOCUMENT_ID);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void permission_denial_renders_problem_details_json() throws Exception {
+    // S16-02 follow-up (the WS4 live finding): the security-layer deny path renders the same RFC
+    // 9457 Problem Details envelope as the global error handler (S03-11) — Spring Security's
+    // default AccessDeniedHandler answered an empty/non-JSON body, breaking the API's 4xx
+    // contract. The body carries the taxonomy's 403 class (authorization, permanent) and never
+    // names the resource, the tenant or the permission (the 401/403/404 masking policy, S04-09,
+    // is untouched — cross-tenant reads stay masked 404 at the application layer, asserted by
+    // cross_tenant_read_is_indistinguishable_from_missing_through_the_secured_chain below).
+    ResponseEntity<String> response =
+        authorizedGetDocumentStatus(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:write"),
+            DOCUMENT_ID);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    // The servlet writer answers UTF-8 explicitly, so the content type carries the charset
+    // parameter — the media type itself is the contract (compatible, not byte-equal).
+    MediaType contentType = response.getHeaders().getContentType();
+    assertThat(contentType).isNotNull();
+    assertThat(contentType.isCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)).isTrue();
+    JsonNode json = objectMapper.readTree(response.getBody());
+    assertThat(json.get("status").asInt()).isEqualTo(403);
+    assertThat(json.get("error_class").asString()).isEqualTo("authorization");
+    assertThat(json.get("type").asString()).isEqualTo("about:blank");
+    assertThat(json.get("retryable").asBoolean()).isFalse();
+    assertThat(json.get("instance").asString()).isEqualTo("/api/v1/documents/" + DOCUMENT_ID);
+  }
+
+  @Test
+  void document_read_permission_suffices_for_document_status() throws Exception {
+    // S16-02 WS1b: a token with document:read passes authorization and reaches the status
+    // controller (200 from the stubbed use case; never a 401/403 at the security layer). The
+    // mock records the tenant the service actually received — it is the verified token's tenant
+    // (invariant 1), never a path value.
+    ResponseEntity<String> response =
+        authorizedGetDocumentStatus(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "document:read"),
+            DOCUMENT_ID);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+    verify(documentStatusService).findStatus(eq(TEST_TENANT), eq(DOCUMENT_ID));
   }
 
   // --- S12-11: the operator DLQ inspection surface is gated by ops:dlq through the HTTP boundary
@@ -391,6 +639,115 @@ class SecurityFilterChainTest {
     String token = signWithRoles(testKey, issuer, audience, inFiveMinutes(), "ops:dlq");
 
     ResponseEntity<String> response = authorizedGetDlq(token);
+    assertThat(response.getStatusCode())
+        .isNotEqualTo(HttpStatus.UNAUTHORIZED)
+        .isNotEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  // --- S16-02 follow-up (access-matrix drift): the run-read family, the document upload and
+  // the DLQ redrive are gated by matrix rules instead of falling through to
+  // anyRequest().authenticated() ---
+
+  @Test
+  void run_read_permission_is_required_for_the_run_read_family() throws Exception {
+    // S16-02 follow-up (access-matrix drift): a token that does not hold run:execute is denied
+    // (403) on the whole run-read family (GET /runs/{runId}, /steps, /result) — before the fix
+    // they fell through to anyRequest().authenticated(), so any authenticated caller could read
+    // run state. The denial renders the RFC 9457 Problem Details envelope (the security-layer
+    // deny handler), never an empty body, and never names the resource, the tenant or the
+    // permission (the 401/403/404 masking policy, S04-09, is untouched).
+    String token = signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:read");
+
+    ResponseEntity<String> status = authorizedGetRun(token, RUN_ID);
+    assertThat(status.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+    MediaType contentType = status.getHeaders().getContentType();
+    assertThat(contentType).isNotNull();
+    assertThat(contentType.isCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON)).isTrue();
+    JsonNode json = objectMapper.readTree(status.getBody());
+    assertThat(json.get("status").asInt()).isEqualTo(403);
+    assertThat(json.get("error_class").asString()).isEqualTo("authorization");
+    assertThat(json.get("instance").asString()).isEqualTo("/api/v1/runs/" + RUN_ID);
+
+    assertThat(authorizedGetRunSteps(token, RUN_ID).getStatusCode())
+        .isEqualTo(HttpStatus.FORBIDDEN);
+    assertThat(authorizedGetRunResult(token, RUN_ID).getStatusCode())
+        .isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void run_execute_permission_passes_the_security_layer_for_run_reads() throws Exception {
+    // A token holding run:execute passes the security layer on the run-read family and reaches
+    // the controller (the database-free skeleton boot answers 503 from RunService — the
+    // repository is absent, S01-02); never a 401/403 at the secured chain. Cross-tenant reads
+    // stay masked 404 at the application layer (invariant 1): the matrix gates the capability,
+    // the tenant-scoped query masks the resource.
+    String token = signWithRoles(testKey, issuer, audience, inFiveMinutes(), "run:execute");
+
+    for (ResponseEntity<String> response :
+        List.of(
+            authorizedGetRun(token, RUN_ID),
+            authorizedGetRunSteps(token, RUN_ID),
+            authorizedGetRunResult(token, RUN_ID))) {
+      assertThat(response.getStatusCode())
+          .isNotEqualTo(HttpStatus.UNAUTHORIZED)
+          .isNotEqualTo(HttpStatus.FORBIDDEN);
+    }
+  }
+
+  @Test
+  void document_write_permission_is_required_for_document_upload() throws Exception {
+    // S16-02 follow-up (access-matrix drift): a token that does not hold document:write is
+    // denied (403) on the upload endpoint — before the fix any authenticated caller could
+    // upload (the tenant check still masked a cross-tenant knowledge base as 404, but the
+    // capability itself was ungated).
+    ResponseEntity<String> response =
+        authorizedUploadDocument(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:write"),
+            KNOWLEDGE_BASE_ID);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void document_write_permission_passes_the_security_layer_for_document_upload() throws Exception {
+    // A token holding document:write passes the security layer and reaches the upload controller
+    // (the validator or the service answers from there — a 400/503 on the skeleton boot); never a
+    // 401/403 at the secured chain. The tenant the service receives stays the verified token's
+    // (invariant 1) — the matrix only gates the capability.
+    ResponseEntity<String> response =
+        authorizedUploadDocument(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "document:write"),
+            KNOWLEDGE_BASE_ID);
+
+    assertThat(response.getStatusCode())
+        .isNotEqualTo(HttpStatus.UNAUTHORIZED)
+        .isNotEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void ops_dlq_permission_is_required_for_redrive() throws Exception {
+    // S16-02 follow-up (access-matrix drift): a token that does not hold ops:dlq is denied (403)
+    // on the operator redrive — before the fix any authenticated caller could re-publish failed
+    // envelopes (the operator surface is documented as ops:dlq-gated, but the matrix had no
+    // redrive rule).
+    ResponseEntity<String> response =
+        authorizedRedrive(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:read"),
+            UUID.randomUUID());
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void ops_dlq_permission_passes_the_security_layer_for_redrive() throws Exception {
+    // A token holding ops:dlq passes the security layer and reaches the redrive controller (the
+    // database-free skeleton boot answers 503 from DlqRedriveService); never a 401/403 at the
+    // secured chain.
+    ResponseEntity<String> response =
+        authorizedRedrive(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "ops:dlq"),
+            UUID.randomUUID());
+
     assertThat(response.getStatusCode())
         .isNotEqualTo(HttpStatus.UNAUTHORIZED)
         .isNotEqualTo(HttpStatus.FORBIDDEN);
@@ -508,8 +865,9 @@ class SecurityFilterChainTest {
     @Bean
     RestTemplate restTemplate() {
       RestTemplate template = new RestTemplate();
-      // No-op error handler: the secured API answers 401/404 without a body, and the tests assert
-      // on the status code, so the response must surface instead of throwing.
+      // No-op error handler: the secured API answers 401 without a body and 403/404 as a Problem
+      // Details body; the tests assert on the status code (and, for the deny path, the body), so
+      // the response must surface instead of throwing.
       template.setErrorHandler(new NoOpResponseErrorHandler());
       return template;
     }
@@ -550,6 +908,32 @@ class SecurityFilterChainTest {
     @Primary
     DlqInspectionService dlqInspectionService() {
       return mock(DlqInspectionService.class);
+    }
+
+    /**
+     * Replaces the {@link KnowledgeBaseService} with a Mockito mock on the {@code secured-test}
+     * profile, so the knowledge-base creation controller returns observable results (201) without a
+     * database. It is {@link Primary} so the mock wins the {@code KnowledgeBaseController} and this
+     * test's {@code @Autowired} injection; the positive document:write test verifies the tenant the
+     * service actually received (the verified token's tenant, invariant 1).
+     */
+    @Bean
+    @Primary
+    KnowledgeBaseService knowledgeBaseService() {
+      return mock(KnowledgeBaseService.class);
+    }
+
+    /**
+     * Replaces the {@link DocumentStatusService} with a Mockito mock on the {@code secured-test}
+     * profile, so the document ingestion-status controller returns observable results (200) without
+     * a database. It is {@link Primary} so the mock wins the {@code DocumentStatusController} and
+     * this test's {@code @Autowired} injection; the positive document:read test verifies the tenant
+     * the service actually received (the verified token's tenant, invariant 1).
+     */
+    @Bean
+    @Primary
+    DocumentStatusService documentStatusService() {
+      return mock(DocumentStatusService.class);
     }
 
     @Bean

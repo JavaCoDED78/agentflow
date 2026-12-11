@@ -5,15 +5,18 @@ import com.example.agentflow.common.ProblemDetails;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -38,6 +41,10 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
  *       ErrorClass} ({@code 404} becomes the permanent {@code not_found} problem); a request that
  *       matched no route ({@link NoResourceFoundException}) is likewise a permanent {@code
  *       not_found}, never misreported as a 500 by the catch-all;
+ *   <li><b>method-not-allowed</b> ({@code 405}) — {@link HttpRequestMethodNotSupportedException}:
+ *       the route matched but the method did not, rendered as the permanent {@code
+ *       method_not_allowed} problem with an {@code Allow} header listing the supported methods —
+ *       never misreported as a 500 by the catch-all;
  *   <li><b>internal</b> ({@code 500}) — a catch-all for anything else: the full stack trace goes to
  *       the structured log, but the client gets a static message and never internals.
  * </ul>
@@ -118,6 +125,36 @@ public class GlobalExceptionHandler {
         .body(
             ProblemDetails.notFound(
                 "The requested resource was not found", instance(request), correlationId()));
+  }
+
+  /**
+   * A request whose method the matched route does not support ({@link
+   * HttpRequestMethodNotSupportedException}, thrown by Spring MVC's handler mapping before any
+   * controller runs) is a permanent {@code 405} — the route exists, the method does not. It is
+   * rendered as the canonical {@link ErrorClass#METHOD_NOT_ALLOWED} problem with an {@code Allow}
+   * header listing the supported methods (RFC 9110 §15.5.6), so a well-behaved client can correct
+   * itself. Without this mapping the exception would fall into the {@code Exception} catch-all
+   * below and be misreported as a {@code 500} (S16-02 follow-up, WS4 live finding).
+   */
+  @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+  ResponseEntity<ProblemDetails> handleMethodNotSupported(
+      HttpRequestMethodNotSupportedException ex, HttpServletRequest request) {
+    ProblemDetails body =
+        ProblemDetails.of(
+            ErrorClass.METHOD_NOT_ALLOWED,
+            "The request method is not supported for this resource",
+            instance(request),
+            correlationId());
+    ResponseEntity.BodyBuilder builder =
+        ResponseEntity.status(HttpStatus.METHOD_NOT_ALLOWED)
+            .contentType(MediaType.APPLICATION_PROBLEM_JSON);
+    Set<HttpMethod> supported = ex.getSupportedHttpMethods();
+    if (supported != null && !supported.isEmpty()) {
+      builder.header(
+          "Allow",
+          supported.stream().map(HttpMethod::name).sorted().collect(Collectors.joining(", ")));
+    }
+    return builder.body(body);
   }
 
   /**

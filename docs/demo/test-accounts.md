@@ -37,8 +37,10 @@ in [`docs/security/authentication-authorization.md`](../security/authentication-
    step exercises the fixtures in [`tool-fixtures.md`](tool-fixtures.md).
 3. **Approve — `tenant-a-admin`.** A run with a `HUMAN_APPROVAL` step pauses; the admin
    resolves it (`run:approve`).
-4. **Isolation probe — `tenant-b-member`.** The same run and knowledge-base ids return the
-   masked not-found response: Tenant B never observes Tenant-A data.
+4. **Isolation probe — `tenant-b-member`.** The same run and knowledge-base ids render an
+   identical masked denial for a foreign and a missing id: `403 authorization` where the probe
+   account lacks the route permission (the gate precedes the tenant mask) and `404 not-found`
+   where it holds it. Tenant B never observes Tenant-A data.
 5. **Rejection probe — `no-tenant-member`.** Requests whose token carries no `tenant_id` claim
    are rejected per the single 403/404 masking policy.
 
@@ -49,10 +51,14 @@ Full walkthrough: [`docs/runbooks/local-auth.md`](../runbooks/local-auth.md).
 ```bash
 docker compose --file infra/compose/docker-compose.yml --profile identity up -d
 export KEYCLOAK_TEST_PASSWORD=<local throwaway password>   # from the git-ignored .env, never in Git
-python3 scripts/create-test-users.py                        # idempotent; repairs existing users
+python3 scripts/create-test-users.py                        # idempotent; repairs users + seeds the two tenants
 TOKEN=$(python3 scripts/get-user-token.py tenant-a-member       # Authorization Code + PKCE, headless
 python3 scripts/get-user-token.py tenant-a-member --decode # print verified claims instead
 ```
+
+The isolation probe (step 4) needs the tenant-B row in the `tenants` table — the same script
+seeds it (via `docker exec agentflow-postgres psql`, idempotent; local bootstrap only, never a
+Flyway seed). See [`docs/runbooks/local-auth.md`](../runbooks/local-auth.md).
 
 ## Safety properties
 
@@ -61,6 +67,7 @@ python3 scripts/get-user-token.py tenant-a-member --decode # print verified clai
 - **Tenant from verified claims only** (invariant 1). Every account's tenant is the `tenant_id`
   claim of the verified token — never a body, query or header value.
 - **Local only.** `scripts/get-user-token.py` refuses non-local realms; the fixed tenant UUIDs
-  exist only in the local realm import. Never point the scripts at a shared realm.
+  exist only in the local scaffolding (the realm import and `scripts/create-test-users.py`,
+  which seeds their `tenants`-table rows). Never point the scripts at a shared realm.
 - **No PII.** Usernames and `@agentflow.local` addresses are synthetic scaffolding; the demo
   documents themselves carry no personal data (see [`README.md`](README.md)).

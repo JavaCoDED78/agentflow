@@ -112,6 +112,27 @@ public class StepFailureClassifier {
           ? ErrorClass.AUTHENTICATION
           : ErrorClass.AUTHORIZATION;
     }
+    // toolexecution faults by class-name prefix (the same no-compile-edge idiom as the rules
+    // above — workflowexecution must not gain a compile edge on toolexecution): a policy refusal
+    // is the taxonomy's permanent tool_policy_denial (a retry with identical input cannot
+    // succeed); a tool contract / argument failure is a permanent validation error; the
+    // bounded-outcome throttle is transient — concurrency_limited rejected the call before it
+    // started (a later attempt with spare capacity is safe), tool_timeout is the ambiguous
+    // provider timeout whose attempt the executor already recorded (invariant 6).
+    if (name.startsWith("com.example.agentflow.toolexecution")) {
+      if (name.contains("PolicyDenial")) {
+        return ErrorClass.TOOL_POLICY_DENIAL;
+      }
+      if (name.contains("Calculation") || name.contains("SchemaValidation")) {
+        return ErrorClass.VALIDATION;
+      }
+      if (name.contains("Throttle")) {
+        String throttleMessage = failure.getMessage() == null ? "" : failure.getMessage();
+        return throttleMessage.contains("concurrency_limited")
+            ? ErrorClass.TRANSIENT_INFRA
+            : ErrorClass.PROVIDER_TIMEOUT;
+      }
+    }
     // A constraint / duplicate-key failure is permanent: re-running identical input hits the same
     // constraint, so it is a conflict rather than a transient infra fault. Checked before the broad
     // SQLException rule below.

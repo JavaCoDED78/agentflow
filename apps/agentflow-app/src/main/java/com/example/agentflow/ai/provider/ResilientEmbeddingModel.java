@@ -243,6 +243,13 @@ public class ResilientEmbeddingModel implements EmbeddingPort {
   }
 
   /**
+   * @return the wrapped provider port the resilient layer delegates each attempt to
+   */
+  EmbeddingPort delegate() {
+    return delegate;
+  }
+
+  /**
    * Perform one embedding call with bounded retry, an overall timeout and a concurrency cap.
    *
    * @param request the request to send

@@ -73,6 +73,7 @@ class RunServiceTest {
             transitionService,
             null,
             null,
+            null,
             null);
   }
 
@@ -143,6 +144,7 @@ class RunServiceTest {
             new IdempotencyKeyService(null),
             outboxService,
             versionService,
+            null,
             null,
             null,
             null,
@@ -278,7 +280,15 @@ class RunServiceTest {
   void get_run_without_a_database_reports_unavailable() {
     RunService noDb =
         new RunService(
-            null, idempotencyKeyService, outboxService, versionService, null, null, null, null);
+            null,
+            idempotencyKeyService,
+            outboxService,
+            versionService,
+            null,
+            null,
+            null,
+            null,
+            null);
 
     assertThatThrownBy(() -> noDb.getRun(tenant, runId))
         .isInstanceOf(ResponseStatusException.class)

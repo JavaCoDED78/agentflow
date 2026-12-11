@@ -107,7 +107,7 @@ references a pinned *workflow version*, not the loose definition.
 
 | Concept | Shape | Meaning |
 |---|---|---|
-| **Run** | table `workflow_runs` (`id`, `tenant_id`, `workflow_version_id`, `status`, `input_ref/json`, `result_ref/json`, `idempotency_key`, `attempt`, `lease_owner`, `lease_until`, `lease_epoch`, `next_action_at`, `version`, timestamps); response field `runId` | One execution of a workflow against a specific pinned version and input. `unique (tenant_id, idempotency_key)` where the key is not null. The canonical identifier is `runId`. |
+| **Run** | table `workflow_runs` (`id`, `tenant_id`, `workflow_version_id`, `status`, `input_ref/json`, `idempotency_key`, `attempt`, `lease_owner`, `lease_until`, `lease_epoch`, `next_action_at`, `version`, timestamps); response field `runId` | One execution of a workflow against a specific pinned version and input. `unique (tenant_id, idempotency_key)` where the key is not null. The canonical identifier is `runId`. The final result is the FINALIZE step's checkpoint (`S07-07`), not a run column — the legacy `result_ref` was dropped (`V3_3_32`, S16-02 follow-up). |
 | **Run status** | `workflow_runs.status` | `QUEUED → RUNNING → SUCCEEDED`/`FAILED`/`CANCELLED`, with `WAITING_FOR_APPROVAL`, `RETRY_WAIT`, `CANCEL_REQUESTED` as intermediate states. The full state set, the terminal states, the diagram and
 the per-transition event/command/condition table are in
 [`docs/architecture/run-state-machine.md`](architecture/run-state-machine.md)

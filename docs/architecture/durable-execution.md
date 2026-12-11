@@ -230,7 +230,7 @@ The scan is backed by the `lease_until` index (`workflow_runs_lease_until_idx`,
 S07-02). Without it the recovery loop would table-scan every run, which the operational
 consequences in `ADR-011` forbid. The index is on `lease_until` alone (the scan is a
 `lease_until < now()` range predicate) and keeps the lease columns separate from the run's business
-state (`status` / `input_ref` / `result_ref` / …) — the S07-02 "do not mix lease state with
+state (`status` / `input_ref` / …) — the S07-02 "do not mix lease state with
 business state" rule.
 
 Recovery latency is bounded by `duration-seconds + recovery-fixed-rate-ms` (in test config

@@ -144,6 +144,7 @@ defaults are the fixed envelope in `values.yaml` — change them only with a mea
 | `AGENTFLOW_KEYCLOAK_ISSUER_URI` | no | `http://localhost:8083/realms/agentflow` | The local Keycloak realm (identity profile) |
 | `AGENTFLOW_SERVICE_CLIENT_SECRET` | **yes** — only for an M2M worker path (the `ServiceAccountClientSecret` adapter, the role assigner) | — | The M2M client secret — never in Git, the image, logs or telemetry |
 | `AGENTFLOW_KAFKA_BOOTSTRAP` | no | `localhost:9092` | The local broker (messaging/full profile) — bound by the `agentflow.kafka.producer.bootstrap-servers` key |
+| `agentflow.outbox.publisher.poll-interval-ms` | no | `1000` (floor `100`) | The outbox publisher poll-loop cadence (S06-07): the driver `messaging.worker.OutboxPublisherLifecycle` sleeps this long between `pollOnce` passes; the loop is gated by `agentflow.kafka.producer.enabled` + `agentflow.database.enabled` (both off by default — the local profile turns the producer on and wires the database, so the loop runs there) |
 | `AGENTFLOW_REDIS_HOST` / `AGENTFLOW_REDIS_PORT` | no | `localhost` / `6379` | The local Redis service |
 | `AGENTFLOW_REDIS_PASSWORD` | no | (empty) | The local profile ignores a missing password — production always sets it |
 | `AGENTFLOW_OBJECT_STORAGE_ENDPOINT` | no | `http://localhost:3900` | The local Garage S3 API |
@@ -154,6 +155,7 @@ defaults are the fixed envelope in `values.yaml` — change them only with a mea
 | `agentflow.ai.provider` | no | unset = no provider | `fake` for the CI/local-demo idiom; `openai` for the real provider — **never** in production with `fake` |
 | `agentflow.ai.provider.openai.api-key` | required for `openai` | (unset) | or the `OPENAI_API_KEY` env var — never committed |
 | `agentflow.ai.provider.openai.model` / `.base-url` | no | `gpt-4o-mini` / OpenAI public endpoint | The `openai` provider's model and endpoint |
+| `agentflow.ai.provider.openai.embedding.enabled` / `.api-key` / `.base-url` / `.model` | no | unset = off | The opt-in embedding provider (S16-02) — `.model` default `text-embedding-3-small`, a fallback: the per-request knowledge-base pin wins; local Ollama example: `base-url: http://localhost:11434/v1`, `model: nomic-embed-text` (`docs/ai/provider-configuration.md`) |
 | `agentflow.ai.provider.fake.mode` | no | `valid-plan` | The fake fixture's behaviour — local/CI only, never a production provider |
 
 **`.env` placeholder ≠ a value to copy.** `.env.example` is a **template** — every value is a
@@ -604,7 +606,7 @@ planted PLAINTEXT protocol, a planted JAAS credential value, a shared client id)
 | Surface | Required at boot | Required at migrate | Optional (with a safe default) |
 |---|---|---|---|
 | Kubernetes (chart) | `image.repository`, `image.tag` (or `image.digest`); `SPRING_PROFILES_ACTIVE`, `AGENTFLOW_DEPLOYMENT_ENVIRONMENT`; `AGENTFLOW_KEYCLOAK_ISSUER_URI` (no default — every deployment); the Kafka mirrors + truststore (when `kafka.enabled` — REQUIRED refs, see the Kafka client wiring above) | `migrations.secretRef` + `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` in the referenced Secret; the runtime Secret + its two credential keys (when storage is enabled — see the storage wiring below) | `image.digest`, `image.pullSecrets`, `image.pullPolicy`; `service*`; `probes`; `networkPolicy`; `ingress`; `emptyDirSizeLimit`; `nodeSelector`/`tolerations`/`affinity`; `podAnnotations`; the `storage` block (default: off — the three storage roles need it when storage is enabled); the `kafka` block (default: off) |
-| Local (bootRun + Compose) | `SPRING_PROFILES_ACTIVE`; `AGENTFLOW_DB_*` | (none — Flyway is never run by bootRun) | `AGENTFLOW_KEYCLOAK_ISSUER_URI`, `AGENTFLOW_KAFKA_BOOTSTRAP`, `AGENTFLOW_REDIS_*`, `AGENTFLOW_OBJECT_STORAGE_*`, `AGENTFLOW_OTLP_ENDPOINT`, `agentflow.ai.provider` + `agentflow.ai.provider.openai.*` |
+| Local (bootRun + Compose) | `SPRING_PROFILES_ACTIVE`; `AGENTFLOW_DB_*` | (none — Flyway is never run by bootRun) | `AGENTFLOW_KEYCLOAK_ISSUER_URI`, `AGENTFLOW_KAFKA_BOOTSTRAP`, `AGENTFLOW_REDIS_*`, `AGENTFLOW_OBJECT_STORAGE_*`, `AGENTFLOW_OTLP_ENDPOINT`, `agentflow.ai.provider` + `agentflow.ai.provider.openai.*`, `agentflow.outbox.publisher.poll-interval-ms` |
 
 > **Never committed:** `FLYWAY_PASSWORD`, `AGENTFLOW_REDIS_PASSWORD`, `AGENTFLOW_SERVICE_CLIENT_SECRET`,
 > `AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `..._SECRET_KEY`, the Kafka SCRAM JAAS config

@@ -7,12 +7,16 @@ import com.example.agentflow.messaging.application.CorrelationHeaders;
 import com.example.agentflow.messaging.application.MessageDeliverer;
 import com.example.agentflow.messaging.application.MessagingTracing;
 import com.example.agentflow.messaging.domain.OutboxEvent;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.Tracer;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import jakarta.annotation.PreDestroy;
 import java.io.Closeable;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -62,7 +66,10 @@ import org.springframework.stereotype.Service;
  * <p>The envelope is sent to {@code outbox_events.topic} with {@code outbox_events.event_key} as
  * the partition key (so all records of one aggregate hit one partition &mdash; per-aggregate
  * ordering, docs/architecture/kafka-topics.md) and {@code outbox_events.headers} as correlation
- * headers, the payload as the value.
+ * headers. The record value is the {@code envelope-v1} envelope ({@code
+ * contracts/events/json-schema/envelope-v1.json}) composed from the row at send time (S16-02 WS6):
+ * the business payload is embedded as the envelope's {@code payload} object, so the bare payload
+ * never reaches the broker and every consumer parses one wire contract.
  *
  * <p><b>Idempotence is enabled, but it is not the end-to-end safety net (invariant 3).</b> The
  * producer runs with {@code enable.idempotence=true} (the kafka-clients 4.x default, made explicit
@@ -341,8 +348,8 @@ public class KafkaMessageDeliverer implements MessageDeliverer, Closeable {
 
   /**
    * Build the producer record from the outbox row: {@code topic}, {@code event_key} as the key (so
-   * the default partitioner routes by aggregate), {@code payload} as the value, and the parsed
-   * {@code headers} as correlation headers.
+   * the default partitioner routes by aggregate), the {@code envelope-v1} envelope as the value
+   * ({@link #envelopeJson}) and the parsed {@code headers} as correlation headers.
    */
   private static ProducerRecord<String, String> toRecord(
       OutboxEvent event, Optional<CorrelationHeaders> correlation) {
@@ -356,7 +363,90 @@ public class KafkaMessageDeliverer implements MessageDeliverer, Closeable {
     // partition null &mdash; the key-based default partitioner assigns the partition, giving
     // per-aggregate ordering (docs/architecture/kafka-topics.md).
     return new ProducerRecord<>(
-        event.topic(), null, event.eventKey(), event.payloadJson(), headers);
+        event.topic(), null, event.eventKey(), envelopeJson(event, correlation), headers);
+  }
+
+  /** The {@code envelope-v1} schema version this deliverer composes. */
+  static final String ENVELOPE_SCHEMA_VERSION = "1.0.0";
+
+  /** The topic-catalogue prefix: {@code topic = "agentflow." + eventType}. */
+  private static final String TOPIC_CATALOGUE_PREFIX = "agentflow.";
+
+  private static final ObjectMapper MAPPER = new ObjectMapper();
+
+  /**
+   * Compose the {@code envelope-v1} wire value ({@code contracts/events/json-schema/
+   * envelope-v1.json}) from the outbox row. The row carries every envelope field except the event
+   * type (derived from the topic, the catalogue convention), the envelope schema version (the
+   * constant {@code 1.0.0}) and the occurrence instant (the row's {@code created_at}). The business
+   * payload is embedded as the envelope's {@code payload} object; a payload that is not JSON is
+   * embedded verbatim and warned about once — a producer contract violation is visible, never
+   * silently dropped. {@code correlationId} is required by the schema: the parsed header supplies
+   * it, falling back to the event id (the root of its own correlation chain). Package-private for
+   * the unit test.
+   *
+   * @param event the claimed outbox row
+   * @param correlation the parsed correlation headers (may be absent)
+   * @return the envelope JSON sent as the record value
+   */
+  static String envelopeJson(OutboxEvent event, Optional<CorrelationHeaders> correlation) {
+    ObjectNode envelope = MAPPER.createObjectNode();
+    envelope.put("eventId", String.valueOf(event.eventId()));
+    envelope.put("eventType", eventTypeOf(event.topic()));
+    envelope.put("schemaVersion", ENVELOPE_SCHEMA_VERSION);
+    envelope.put(
+        "occurredAt",
+        event.createdAt() == null
+            ? Instant.now().toString()
+            : event.createdAt().toInstant().toString());
+    envelope.put("tenantId", String.valueOf(event.tenantId()));
+    envelope.put("aggregateType", event.aggregateType());
+    envelope.put("aggregateId", String.valueOf(event.aggregateId()));
+    envelope.put(
+        "correlationId",
+        correlation
+            .map(CorrelationHeaders::correlationId)
+            .filter(id -> id != null && !id.isBlank())
+            .orElseGet(() -> String.valueOf(event.eventId())));
+    correlation
+        .map(CorrelationHeaders::causationId)
+        .filter(id -> id != null && !id.isBlank())
+        .ifPresentOrElse(
+            causationId -> envelope.put("causationId", causationId),
+            () -> envelope.putNull("causationId"));
+    envelope.set("payload", payloadNode(event.eventId(), event.payloadJson()));
+    return envelope.toString();
+  }
+
+  /**
+   * @param topic the record topic
+   * @return the event type for the envelope: the topic without the {@code agentflow.} catalogue
+   *     prefix; an unprefixed topic passes through unchanged
+   */
+  static String eventTypeOf(String topic) {
+    return topic != null && topic.startsWith(TOPIC_CATALOGUE_PREFIX)
+        ? topic.substring(TOPIC_CATALOGUE_PREFIX.length())
+        : topic;
+  }
+
+  /**
+   * @param eventId the event id (for the warning log, never the payload content — invariant 8)
+   * @param payloadJson the row's business payload JSON
+   * @return the payload as a JSON node, or verbatim text when it is not JSON (warned once)
+   */
+  private static JsonNode payloadNode(Object eventId, String payloadJson) {
+    if (payloadJson == null || payloadJson.isBlank()) {
+      return MAPPER.createObjectNode();
+    }
+    try {
+      return MAPPER.readTree(payloadJson);
+    } catch (Exception notJson) {
+      log.warn(
+          "outbox event {}: payload is not JSON; embedding it verbatim in the envelope ({})",
+          eventId,
+          notJson.getMessage());
+      return MAPPER.getNodeFactory().textNode(payloadJson);
+    }
   }
 
   private static void addHeader(RecordHeaders headers, String name, String value) {

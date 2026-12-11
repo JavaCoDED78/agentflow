@@ -53,6 +53,21 @@ docker compose --profile core up -d
 docker compose --profile identity up -d
 ```
 
+On a fresh PostgreSQL volume the schema does not exist yet: Flyway is an explicit
+step, never on startup (`spring.flyway.enabled=false` by design), so apply the
+migrations first — `./gradlew flywayMigrate` (idempotent; a clean no-op on an
+already-migrated database). On an unmigrated database
+`scripts/create-test-users.py` fails with `relation "tenants" does not exist`.
+
+The two demo tenants the realm users reference (tenant A
+`11111111-1111-4111-8111-111111111111`, tenant B `22222222-2222-4222-8222-222222222222` —
+[`docs/security/test-users.md`](../security/test-users.md)) also need their `tenants`-table
+rows: the tenant gate (S04-19) verifies the claimed tenant against the `ACTIVE` row, so a user
+whose tenant row is missing is rejected like a no-tenant one.
+`scripts/create-test-users.py` seeds both idempotently (via `docker exec agentflow-postgres
+psql`; re-running is a clean no-op) — local bootstrap only; the rows are never a Flyway
+migration or a production seed.
+
 Confirm Keycloak is reachable — the discovery document must return `200`:
 
 ```bash
@@ -144,7 +159,7 @@ TOKEN=$(python3 scripts/get-user-token.py tenant-a-member)
 python3 scripts/get-user-token.py tenant-a-member --decode
 
 # Call the API:
-curl -sS http://localhost:8080/api/v1/workflows -H "Authorization: Bearer ***"
+curl -sS http://localhost:8080/api/v1/workflows -H "Authorization: Bearer $TOKEN"
 ```
 
 The helper refuses non-local Keycloak base URLs, reads the password only from the environment,

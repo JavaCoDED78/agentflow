@@ -3,10 +3,18 @@ package com.example.agentflow.workflowexecution.application;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.example.agentflow.common.ErrorClass;
+import com.example.agentflow.toolexecution.application.PermissionDecision;
+import com.example.agentflow.toolexecution.application.ToolExecutionError;
+import com.example.agentflow.toolexecution.application.ToolExecutionThrottleException;
+import com.example.agentflow.toolexecution.application.ToolInvocationPolicy;
+import com.example.agentflow.toolexecution.application.ToolPolicyDenialException;
+import com.example.agentflow.toolexecution.domain.CalculationException;
+import com.example.agentflow.toolexecution.domain.SchemaValidationException;
 import com.example.agentflow.workflowexecution.domain.ConflictException;
 import java.net.ConnectException;
 import java.sql.SQLException;
 import java.sql.SQLIntegrityConstraintViolationException;
+import java.util.Set;
 import java.util.concurrent.TimeoutException;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -211,5 +219,76 @@ class StepFailureClassifierTest {
     assertThat(failure.safeReason()).contains("ConnectException");
     assertThat(failure.safeReason()).contains("connection refused");
     assertThat(failure.errorClass().errorClass()).isEqualTo("transient_infra");
+  }
+
+  // ---------------------------------------------------------------------------
+  // toolexecution faults (S16-02) — recognized by class-name prefix, the same
+  // no-compile-edge idiom as the framework rules; a policy refusal is the taxonomy's
+  // permanent tool_policy_denial, the bounded-outcome throttle is transient
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void a_tool_policy_denial_is_tool_policy_denial_and_permanent() {
+    StepFailure failure =
+        classifier.classify(
+            new ToolPolicyDenialException(
+                PermissionDecision.denied(
+                    ToolInvocationPolicy.REASON_MISSING_SCOPE,
+                    "calculator",
+                    "1",
+                    Set.of("tool:write"))));
+
+    assertThat(failure.errorClass()).isEqualTo(ErrorClass.TOOL_POLICY_DENIAL);
+    assertThat(failure.isRetryable()).isFalse();
+    assertThat(failure.errorClass().errorClass()).isEqualTo("tool_policy_denial");
+    assertThat(failure.safeReason()).contains("missing_scope");
+  }
+
+  @Test
+  void a_tool_contract_fault_is_a_permanent_validation_error() {
+    assertThat(classifier.classify(new CalculationException("division-by-zero")).errorClass())
+        .isEqualTo(ErrorClass.VALIDATION);
+    assertThat(classifier.classify(new SchemaValidationException("missing-required")).errorClass())
+        .isEqualTo(ErrorClass.VALIDATION);
+    assertThat(classifier.classify(new CalculationException("division-by-zero")).isRetryable())
+        .isFalse();
+  }
+
+  @Test
+  void a_bounded_tool_timeout_is_a_retryable_provider_timeout() {
+    // The attempt is persisted by the executor (ambiguous outcome, invariant 6): the retry is
+    // bounded backoff, never a blind re-call.
+    StepFailure failure =
+        classifier.classify(new ToolExecutionThrottleException("tool_timeout", true));
+
+    assertThat(failure.errorClass()).isEqualTo(ErrorClass.PROVIDER_TIMEOUT);
+    assertThat(failure.isRetryable()).isTrue();
+  }
+
+  @Test
+  void a_concurrency_limited_rejection_is_transient_infra() {
+    // The call was rejected before it started — no side effect may have completed, so a later
+    // attempt with spare capacity is safe.
+    StepFailure failure =
+        classifier.classify(new ToolExecutionThrottleException("concurrency_limited", true));
+
+    assertThat(failure.errorClass()).isEqualTo(ErrorClass.TRANSIENT_INFRA);
+    assertThat(failure.isRetryable()).isTrue();
+  }
+
+  @Test
+  void a_generic_tool_fault_falls_through_to_the_message_heuristics() {
+    // ToolExecutionError is not specially mapped: its message carries the wrapped fault, so a
+    // connection-style cause stays transient and anything else is the permanent INTERNAL.
+    assertThat(
+            classifier
+                .classify(new ToolExecutionError(new ConnectException("Connection refused")))
+                .errorClass())
+        .isEqualTo(ErrorClass.TRANSIENT_INFRA);
+    assertThat(
+            classifier
+                .classify(new ToolExecutionError(new RuntimeException("unexpected")))
+                .errorClass())
+        .isEqualTo(ErrorClass.INTERNAL);
   }
 }

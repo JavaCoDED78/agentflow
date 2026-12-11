@@ -23,6 +23,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
@@ -155,7 +156,7 @@ public class DocumentIndexingWorker {
       ObjectProvider<SdkTracerProvider> tracerProvider,
       @Autowired(required = false) MeterRegistry meterRegistry) {
     this(
-        new KafkaConsumer<>(consumerProps(properties)),
+        newSubscribedConsumer(properties),
         ingestionService,
         new InboxConsumerService(
             new InboxDedupService(
@@ -168,6 +169,22 @@ public class DocumentIndexingWorker {
         Duration.ofMillis(properties.getWorker().getIngestionPollTimeoutMs()),
         tracerProvider.getIfAvailable(),
         meterRegistry);
+  }
+
+  /**
+   * Builds the production consumer and subscribes it to {@link #TOPIC} (S10-13). The subscription
+   * is part of the wiring contract: an unsubscribed {@code KafkaConsumer} throws {@code
+   * IllegalStateException} on the first {@code poll}, which would leave the ingestion loop unable
+   * to ever receive a record. Both operations are local (the broker is contacted on the first poll,
+   * not here). Package-private for the unit test.
+   *
+   * @param properties the validated agent-flow configuration
+   * @return the subscribed consumer for the ingestion topic
+   */
+  static KafkaConsumer<String, String> newSubscribedConsumer(AgentFlowProperties properties) {
+    KafkaConsumer<String, String> consumer = new KafkaConsumer<>(consumerProps(properties));
+    consumer.subscribe(List.of(TOPIC));
+    return consumer;
   }
 
   /**

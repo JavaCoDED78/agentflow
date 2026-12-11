@@ -58,4 +58,25 @@ class AgentFlowPropertiesTest {
 
     assertThat(validator.validate(properties)).isNotEmpty();
   }
+
+  @Test
+  void outbox_publisher_cadence_defaults_to_one_second() {
+    AgentFlowProperties properties = AgentFlowProperties.defaults("agentflow-app");
+
+    assertThat(properties.getOutbox().getPublisher().getPollIntervalMs()).isEqualTo(1000);
+  }
+
+  @Test
+  void rejects_out_of_range_outbox_poll_interval() {
+    // the production publisher loop cadence (agentflow.outbox.publisher.poll-interval-ms) has a
+    // 100 ms floor: a sub-floor cadence fails startup validation, never spins.
+    AgentFlowProperties defaults = AgentFlowProperties.defaults("agentflow-app");
+    AgentFlowProperties properties =
+        defaults.withOutbox(
+            defaults
+                .getOutbox()
+                .withPublisher(defaults.getOutbox().getPublisher().withPollIntervalMs(50)));
+
+    assertThat(validator.validate(properties)).isNotEmpty();
+  }
 }

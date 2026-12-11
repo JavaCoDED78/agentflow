@@ -227,6 +227,40 @@ the SDK — never the shared bounded-retry client; `StorageClientConfiguration` 
   `@ConditionalOnBean(DataSource.class)` and the port is opt-in, so a default boot has neither and the
   service fails loudly at call time (S01-02).
 
+## Knowledge-base creation (`S16-02`)
+
+`knowledgebase` owns the knowledge-base creation endpoint the happy-path E2E (`S16-02`) drives:
+
+- [`web.KnowledgeBaseController`](web/KnowledgeBaseController.java) is the `POST /api/v1/knowledge-bases`
+  entry point: body `{name, embeddingModel}` (both required, non-blank, bounded — 200 and 100
+  characters), tenant from the verified `TenantContext` (invariant 1 — never from body, path or
+  headers), `created_at` from the injected `Clock`. `embedding_model` is pinned by the client because
+  ingestion and retrieval consume exactly that column — there is no server default. Gated by
+  `document:write` (the `AccessMatrix` rule for this path; no new permission is introduced).
+- [`application.KnowledgeBaseService`](application/KnowledgeBaseService.java) is the one use case: the
+  `(tenant_id, name)` uniqueness guard (`UNIQUE(tenant_id, name)` — the same name under another tenant
+  is allowed) mapped to `409`, the `ACTIVE` row insert and the `201` response. A missing `DataSource`
+  is a fail-closed `503` (the S01-02 boot skeleton).
+- [`application.KnowledgeBaseDto`](application/KnowledgeBaseDto.java) is the public response shape
+  (`id`, `name`, `status`, `createdAt`, `embeddingModel`) — never the tenant id.
+
+## Document status read (`S16-02`)
+
+`knowledgebase` owns the ingestion-status read the happy-path E2E polls until `INDEXED`:
+
+- [`web.DocumentStatusController`](web/DocumentStatusController.java) is the
+  `GET /api/v1/documents/{documentId}` entry point, gated by `document:read` (the `AccessMatrix` rule;
+  no new permission). A non-UUID path value is `400`; the tenant comes from the verified
+  `TenantContext`, never the path (invariant 1).
+- [`application.DocumentStatusService`](application/DocumentStatusService.java) reads the row through
+  the tenant-predicated query — `(tenant_id, document_id)` inside the SQL, so a cross-tenant and a
+  missing document are indistinguishable (the single 403/404 policy): a foreign id renders the same
+  masked `404 not_found` Problem Details as an unknown one.
+- [`application.DocumentStatusDto`](application/DocumentStatusDto.java) is the public shape —
+  identity, status lifecycle (`UPLOADED` … `DELETED`), safe display fields and timestamps; it
+  deliberately excludes `object_key`, `sha256`, error fields, retention and pipeline internals
+  (invariant 8).
+
 ## Data ownership
 
 `knowledgebase` owns exactly one table (plus related) and no other module may change its migration or schema: `knowledge_bases`, `documents`, `document_chunks`.

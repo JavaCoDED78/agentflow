@@ -124,6 +124,7 @@ class WorkflowCancelEndToEndIT {
             transitionService,
             null,
             null,
+            null,
             null);
 
     worker =

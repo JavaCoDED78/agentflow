@@ -275,6 +275,80 @@ class WorkflowDefinitionControllerTest {
   }
 
   /**
+   * The create-version endpoint (S05-12, plan §8.1) pins a new draft version from the raw {@code
+   * graph_json} body: the mocked service returns the DRAFT version and the controller maps it to
+   * {@code 201 Created}. The tenant comes from the resolver (invariant 1) and the raw body reaches
+   * the service verbatim — the graph is untrusted data, never touched by the controller. The {@code
+   * workflow:write} permission that gates this path (the {@code AccessMatrix} rule) is enforced by
+   * the secured {@code SecurityFilterChain} <em>before</em> the request reaches the controller, so
+   * this DB-free {@link MockMvc} path exercises only the controller → service → response mapping.
+   */
+  @Test
+  void create_version_valid_graph_returns_created_with_the_draft_version() throws Exception {
+    UUID workflowId = UUID.randomUUID();
+    String graphJson =
+        "{\"schemaVersion\":\"1.0.0\",\"nodes\":[{\"id\":\"a\",\"type\":\"FINALIZE\"}],\"edges\":[]}";
+    WorkflowVersionDto draft =
+        new WorkflowVersionDto(UUID.randomUUID(), workflowId, 1, graphJson, "checksum", "DRAFT");
+    when(versionService.createVersion(eq(TENANT), eq(workflowId), eq("test-actor"), anyString()))
+        .thenReturn(draft);
+
+    mockMvc
+        .perform(
+            post("/api/v1/workflows/" + workflowId + "/versions")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(graphJson))
+        .andExpect(status().isCreated())
+        .andExpect(jsonPath("$.status", equalTo("DRAFT")))
+        .andExpect(jsonPath("$.version", equalTo(1)))
+        .andExpect(jsonPath("$.workflowId", equalTo(workflowId.toString())));
+
+    verify(versionService)
+        .createVersion(eq(TENANT), eq(workflowId), eq("test-actor"), eq(graphJson));
+  }
+
+  /**
+   * An invalid or oversized graph is a client error: the owning application layer turns the {@code
+   * InvalidGraphException} into a {@code ResponseStatusException(BAD_REQUEST)} inline, and the real
+   * {@link GlobalExceptionHandler} re-classifies it to the canonical {@code validation} class —
+   * never a {@code 500}, and no version is pinned for a bad graph (invariant 7).
+   */
+  @Test
+  void create_version_invalid_graph_returns_bad_request() throws Exception {
+    when(versionService.createVersion(eq(TENANT), any(UUID.class), anyString(), anyString()))
+        .thenThrow(
+            new ResponseStatusException(HttpStatus.BAD_REQUEST, "the workflow graph is invalid"));
+
+    mockMvc
+        .perform(
+            post("/api/v1/workflows/" + UUID.randomUUID() + "/versions")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"schemaVersion\":\"1.0.0\"}"))
+        .andExpect(status().isBadRequest())
+        .andExpect(jsonPath("$.error_class", equalTo("validation")));
+  }
+
+  /**
+   * A definition that belongs to another tenant is reported exactly like a missing one: {@code 404}
+   * with {@code error_class: not_found} (the 403/404 masking policy, S04-09, invariant 1). The
+   * tenant-scoped definition lookup returns empty for the wrong tenant, so the caller cannot tell a
+   * foreign definition from a non-existent one by the status or the problem body.
+   */
+  @Test
+  void create_version_cross_tenant_definition_is_not_found_identical_to_missing() throws Exception {
+    when(versionService.createVersion(eq(TENANT), any(UUID.class), anyString(), anyString()))
+        .thenThrow(new ResponseStatusException(HttpStatus.NOT_FOUND, "not found"));
+
+    mockMvc
+        .perform(
+            post("/api/v1/workflows/" + UUID.randomUUID() + "/versions")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"schemaVersion\":\"1.0.0\"}"))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error_class", equalTo("not_found")));
+  }
+
+  /**
    * The activate endpoint (S05-14) transitions a draft version to immutable. The mocked service
    * returns the now-immutable version and the controller maps it to {@code 200 OK}. The {@code
    * workflow:activate} permission that gates this path (the {@code AccessMatrix} rule) is enforced

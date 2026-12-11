@@ -136,15 +136,15 @@ class KafkaPropertiesTest {
     KafkaConsumerProps consumer = KafkaConsumerProps.defaults();
 
     assertThatCode(consumer::validate).doesNotThrowAnyException();
-    assertThat(consumer.maxPollIntervalMs()).isEqualTo(300_000L);
-    assertThat(consumer.sessionTimeoutMs()).isEqualTo(45_000L);
-    assertThat(consumer.heartbeatIntervalMs()).isEqualTo(3_000L);
+    assertThat(consumer.maxPollIntervalMs()).isEqualTo(300_000);
+    assertThat(consumer.sessionTimeoutMs()).isEqualTo(45_000);
+    assertThat(consumer.heartbeatIntervalMs()).isEqualTo(3_000);
   }
 
   @Test
   void a_heartbeat_beyond_a_third_of_the_session_timeout_fails_loudly() {
     // 5000 * 3 = 15000 > 9000: the heartbeat delays failure detection past the session bound.
-    KafkaConsumerProps consumer = new KafkaConsumerProps(300_000L, 9_000L, 5_000L);
+    KafkaConsumerProps consumer = new KafkaConsumerProps(300_000, 9_000, 5_000);
 
     assertThatThrownBy(consumer::validate)
         .isInstanceOf(IllegalStateException.class)
@@ -154,7 +154,7 @@ class KafkaPropertiesTest {
   @Test
   void the_heartbeat_boundary_is_inclusive() {
     // Exactly one third of the session timeout is the liveness contract's boundary — accepted.
-    assertThatCode(() -> new KafkaConsumerProps(300_000L, 9_000L, 3_000L).validate())
+    assertThatCode(() -> new KafkaConsumerProps(300_000, 9_000, 3_000).validate())
         .doesNotThrowAnyException();
   }
 }

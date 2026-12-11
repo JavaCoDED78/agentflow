@@ -106,7 +106,7 @@ public class DocumentOrphanSweepScheduler {
    * logged and swallowed so one transient error does not break the schedule; the next cadence
    * re-scans the bounded window (idempotent — at-least-once, ADR-003).
    */
-  @Scheduled(fixedRateString = "${agentflow.worker.orphan-sweep-fixed-rate-ms}")
+  @Scheduled(fixedRateString = "${agentflow.worker.orphan-sweep-fixed-rate-ms:60000}")
   public void sweepOrphans() {
     try {
       OrphanReconciliationReport report = sweepPass();

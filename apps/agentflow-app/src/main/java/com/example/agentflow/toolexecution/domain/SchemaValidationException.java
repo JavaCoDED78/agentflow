@@ -12,9 +12,9 @@ package com.example.agentflow.toolexecution.domain;
  * classifies it without string parsing.
  *
  * <p>The {@link #reason()} is a stable, short code (for example {@code type-mismatch}, {@code
- * missing-required}, {@code unknown-property}, {@code payload-too-large}, {@code payload-too-deep})
- * so the caller can classify the failure — for example to pick a retry decision (S08-14) — without
- * parsing the human-readable message.
+ * missing-required}, {@code unknown-property}, {@code pattern-mismatch}, {@code payload-too-large},
+ * {@code payload-too-deep}) so the caller can classify the failure — for example to pick a retry
+ * decision (S08-14) — without parsing the human-readable message.
  */
 public class SchemaValidationException extends RuntimeException {
 
@@ -30,7 +30,8 @@ public class SchemaValidationException extends RuntimeException {
 
   /**
    * @return the stable, short failure code ({@code type-mismatch}, {@code missing-required}, {@code
-   *     unknown-property}, {@code payload-too-large}, {@code payload-too-deep}, …)
+   *     unknown-property}, {@code pattern-mismatch}, {@code payload-too-large}, {@code
+   *     payload-too-deep}, …)
    */
   public String reason() {
     return reason;

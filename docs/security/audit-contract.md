@@ -191,13 +191,13 @@ audit edges, and `READ` reuses the `knowledgebase → audit` edge (ADR-025) for 
 
 - Glossary §10 "Audit event" — [`docs/domain-glossary.md`](../domain-glossary.md).
 - Migration (owner `audit`, forward-only): [`V3_3_5__create_audit_events.sql`](
-  ../apps/agentflow-app/src/main/resources/migrations/V3_3_5__create_audit_events.sql).
+  ../../apps/agentflow-app/src/main/resources/migrations/V3_3_5__create_audit_events.sql).
 - Append-only enforcement migration (owner `audit`, forward-only, `ADR-008`): [`V3_3_29__audit_events_append_only.sql`](
-  ../apps/agentflow-app/src/main/resources/migrations/V3_3_29__audit_events_append_only.sql) — the
+  ../../apps/agentflow-app/src/main/resources/migrations/V3_3_29__audit_events_append_only.sql) — the
   storage-layer trigger and least-privilege `REVOKE` described in §8.
 - ADR-010 (definition → audit edge), ADR-018 (approval → audit edge).
-- Module API — [`docs/architecture/module-api.md`](architecture/module-api.md) (`audit` section);
-  module map — [`docs/architecture/module-map.md`](architecture/module-map.md).
+- Module API — [`docs/architecture/module-api.md`](../architecture/module-api.md) (`audit` section);
+  module map — [`docs/architecture/module-map.md`](../architecture/module-map.md).
 - Agent-execution security guide (who audits what, and why): [`docs/security/agent-actions.md`](agent-actions.md).
 - Code: `AuditAction` / `AuditResourceType` / `AuditOutcome` (`audit.domain`), `AuditEvent`,
   `AuditService` (`audit.application`).

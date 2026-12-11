@@ -143,6 +143,40 @@ public class WorkflowDefinitionController {
   }
 
   /**
+   * Creates a new {@code DRAFT} version of a definition from the raw graph payload (S05-12, plan
+   * §8.1 {@code POST /api/v1/workflows/{workflowId}/versions}).
+   *
+   * <p>The body is the raw {@code graph_json} (client input — untrusted <em>data</em>, never
+   * executed), parsed and validated through the closed-set graph gate before it is stored; the
+   * {@link WorkflowVersionService} owns the parse/validate/size-bound/checksum path, the next
+   * version number and the create audit, joined in one transaction. The {@code tenantId} is
+   * resolved from the verified security context per request (invariant 1) and the definition is
+   * looked up tenant-scoped, so a cross-tenant or missing definition is reported exactly like a
+   * missing one ({@code 404 not_found}).
+   *
+   * <p>The endpoint is gated by the {@code workflow:write} permission (the {@link
+   * com.example.agentflow.identity.application.authorization.AccessMatrix} rule for this {@code
+   * POST ... /versions} path) — creating a draft version is a workflow write, never a broader
+   * capability.
+   *
+   * @param workflowId the parent definition id (must be a UUID; a non-UUID path value is a {@code
+   *     400})
+   * @param rawGraphJson the raw graph payload to store as a new draft version
+   * @return {@code 201 Created} with the created draft version; {@code 400 bad_request} when the
+   *     graph is invalid or oversized, {@code 404 not_found} when the definition is not owned by
+   *     the tenant, {@code 409 conflict} when the definition is not writable, {@code 503} when no
+   *     database is wired
+   */
+  @PostMapping("/{workflowId}/versions")
+  ResponseEntity<WorkflowVersionDto> createVersion(
+      @PathVariable UUID workflowId, @RequestBody String rawGraphJson) {
+    TenantContext tenant = tenant();
+    WorkflowVersionDto created =
+        versionService.createVersion(tenant.tenantId(), workflowId, tenant.actor(), rawGraphJson);
+    return ResponseEntity.status(HttpStatus.CREATED).body(created);
+  }
+
+  /**
    * Activates a draft version, pinning its version number and checksum as immutable (S05-14).
    *
    * <p>Requires {@code workflow:activate} (the {@link

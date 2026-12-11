@@ -16,6 +16,10 @@ import org.springframework.validation.annotation.Validated;
  * heartbeat must be a third of the session timeout or less), so a misaligned trio fails the startup
  * loudly instead of surfacing as spurious rebalances under load.
  *
+ * <p>The three settings are Kafka INT configurations: 32-bit values the client parses strictly — a
+ * {@code Long} in the client properties throws {@code ConfigException} at consumer construction, so
+ * the contract is typed {@code int} end to end (no cast at the put site, no silent narrowing).
+ *
  * <p>{@code auto.offset.reset} is deliberately NOT a property here: the reset policy is a per-group
  * decision (docs/architecture/kafka-topics.md), made by each consumer in code with its reasoning
  * recorded — a generic property would invite {@code earliest} on a group that cannot safely replay.
@@ -32,7 +36,7 @@ public record KafkaConsumerProps(
         @Min(
             value = 1000,
             message = "agentflow.kafka.consumer.max-poll-interval-ms must be at least 1000")
-        long maxPollIntervalMs,
+        int maxPollIntervalMs,
 
     /**
      * The group-protocol session timeout, in milliseconds (Kafka {@code session.timeout.ms}): how
@@ -42,7 +46,7 @@ public record KafkaConsumerProps(
         @Min(
             value = 1000,
             message = "agentflow.kafka.consumer.session-timeout-ms must be at least 1000")
-        long sessionTimeoutMs,
+        int sessionTimeoutMs,
 
     /**
      * The heartbeat interval, in milliseconds (Kafka {@code heartbeat.interval.ms}): how often the
@@ -53,7 +57,7 @@ public record KafkaConsumerProps(
         @Min(
             value = 100,
             message = "agentflow.kafka.consumer.heartbeat-interval-ms must be at least 100")
-        long heartbeatIntervalMs) {
+        int heartbeatIntervalMs) {
 
   /**
    * Fail the startup loudly on a misaligned heartbeat/session pair (S15-44: a persistent config
@@ -75,6 +79,6 @@ public record KafkaConsumerProps(
    * @return a ready-to-bind instance with every default applied
    */
   public static KafkaConsumerProps defaults() {
-    return new KafkaConsumerProps(300_000L, 45_000L, 3_000L);
+    return new KafkaConsumerProps(300_000, 45_000, 3_000);
   }
 }
