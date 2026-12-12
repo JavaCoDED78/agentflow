@@ -159,7 +159,9 @@ services:
   # Single combined node (broker + controller) on the pinned apache/kafka:4.3.1
   # image, which runs KRaft by default — no ZooKeeper. A dedicated CONTROLLER
   # listener is required by KRaft; INTERNAL carries inter-broker traffic and is
-  # advertised as kafka:9092 so compose peers resolve the broker by name. The
+  # advertised as kafka:9092 so compose peers resolve the broker by name. EXTERNAL
+  # serves host-side clients (E2E scripts, bootRun) on localhost:10092 (loopback-only
+  # publish); INTERNAL stays compose-network-only. The
   # cluster id is generated once (see README) and referenced through KAFKA_CLUSTER_ID;
   # the wrapper formats the Raft log on the first start. replication-factor 1 is
   # consistent with the broker's min.insync.replicas default.
@@ -173,11 +175,11 @@ services:
       CLUSTER_ID: "${KAFKA_CLUSTER_ID:?set KAFKA_CLUSTER_ID in .env — run: /opt/kafka/bin/kafka-storage.sh random-uuid}"
       KAFKA_NODE_ID: "1"
       KAFKA_PROCESS_ROLES: "broker,controller"
-      KAFKA_LISTENERS: "INTERNAL://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093"
-      KAFKA_ADVERTISED_LISTENERS: "INTERNAL://kafka:9092"
+      KAFKA_LISTENERS: "INTERNAL://0.0.0.0:9092,EXTERNAL://0.0.0.0:9094,CONTROLLER://0.0.0.0:9093"
+      KAFKA_ADVERTISED_LISTENERS: "INTERNAL://kafka:9092,EXTERNAL://localhost:${KAFKA_EXTERNAL_PORT:-10092}"
       KAFKA_INTER_BROKER_LISTENER_NAME: "INTERNAL"
       KAFKA_CONTROLLER_LISTENER_NAMES: "CONTROLLER"
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT"
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: "CONTROLLER:PLAINTEXT,INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT"
       KAFKA_CONTROLLER_QUORUM_VOTERS: "1@localhost:9093"
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: "1"
       KAFKA_TRANSACTION_STATE_TOPIC_REPLICATION_FACTOR: "1"
@@ -195,6 +197,9 @@ services:
       KAFKA_JMX_HOSTNAME: "kafka"
     ports:
       - "${KAFKA_PORT:-9092}:9092"
+      # EXTERNAL serves host-side clients (the E2E scripts, bootRun) on the loopback
+      # interface only — PLAINTEXT local-dev posture, never published on 0.0.0.0.
+      - "127.0.0.1:${KAFKA_EXTERNAL_PORT:-10092}:9094"
     # Named volume keeps the Raft log across restarts; nothing lands in Git.
     volumes:
       - agentflow-kafka:/var/lib/kafka/data

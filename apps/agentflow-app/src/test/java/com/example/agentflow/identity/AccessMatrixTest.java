@@ -105,6 +105,19 @@ class AccessMatrixTest {
   }
 
   @Test
+  void listing_a_runs_approvals_requires_run_execute() {
+    // S16-03 follow-up (approval discovery): listing a run's approvals (GET
+    // /api/v1/runs/{runId}/approvals) is the read half of the run:execute catalogue —
+    // the fourth run-scoped read. No new permission is introduced. Cross-tenant reads
+    // stay masked 404 at the application layer (invariant 1); the matrix gates the
+    // capability only.
+    AccessMatrix matrix = new AccessMatrix();
+
+    assertThat(find(matrix, "GET", "/api/v1/runs/*/approvals").requiredPermission())
+        .isEqualTo(Permission.RUN_EXECUTE);
+  }
+
+  @Test
   void uploading_a_document_requires_document_write() {
     // S16-02 follow-up (access-matrix drift): the upload endpoint is the catalogue's
     // document:write permission verbatim ("upload documents") — the same KB-adjacent write

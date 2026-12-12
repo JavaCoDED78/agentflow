@@ -21,7 +21,7 @@ S04-04 canonical set (from the plan's `S04-04`):
 | `WORKFLOW_ACTIVATE` | `workflow:activate` | Activate an immutable workflow version. |
 | `DOCUMENT_READ` | `document:read` | Read a document or search the knowledge base (citations only from real chunks). |
 | `DOCUMENT_WRITE` | `document:write` | Upload a document to the knowledge base. |
-| `RUN_EXECUTE` | `run:execute` | Create a run, read run status/steps/result and cancel it. |
+| `RUN_EXECUTE` | `run:execute` | Create a run, read run status/steps/result, list a run's approvals and cancel it. |
 | `RUN_APPROVE` | `run:approve` | Approve or reject a human-approval step. |
 | `OPS_DLQ` | `ops:dlq` | Inspect and reprocess dead-letter queue messages. |
 
@@ -99,6 +99,7 @@ Each rule (`AccessMatrix.EndpointRule`) is an HTTP `method`, an Ant-style
 | `GET`   | `/api/v1/runs/*` | `run:execute` |
 | `GET`   | `/api/v1/runs/*/steps` | `run:execute` |
 | `GET`   | `/api/v1/runs/*/result` | `run:execute` |
+| `GET`   | `/api/v1/runs/*/approvals` | `run:execute` |
 | `POST`  | `/api/v1/knowledge-bases` | `document:write` |
 | `POST`  | `/api/v1/knowledge-bases/*/documents` | `document:write` |
 | `GET`   | `/api/v1/documents/*` | `document:read` |
@@ -118,6 +119,14 @@ KB-adjacent write capability as knowledge-base creation), redrive → `ops:dlq` 
 grants "reprocess dead-letter queue messages", the same operator capability as the DLQ
 inspection reads). Cross-tenant resource reads stay masked `404` at the application layer
 (invariant 1) — the matrix gates the capability, never the tenant.
+
+S16-03 follow-up (approval discovery): the approvals list (`GET /api/v1/runs/{runId}/approvals`)
+joins the run-read family under `run:execute` — the fourth run-scoped read, reusing the catalogue's
+existing "read run status/steps/result" grant; no new permission is introduced. The list is the
+discovery view for the decision endpoint: it carries each approval's public identity, gated step,
+status, redacted action summary, requester, expiry and decision metadata — never the internal
+columns the decision path guards on (payload fingerprint, idempotency pair, version fence, creator,
+tenant; invariant 8).
 
 The chain applies the matrix by iterating its rules and gating each action on its
 own permission (`authorize.requestMatchers(method, pattern).hasAuthority(requiredPermission.id())`),

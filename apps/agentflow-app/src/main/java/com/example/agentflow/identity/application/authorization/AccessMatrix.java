@@ -87,6 +87,11 @@ public final class AccessMatrix {
             new EndpointRule("GET", API_V1 + "/runs/*", Permission.RUN_EXECUTE),
             new EndpointRule("GET", API_V1 + "/runs/*/steps", Permission.RUN_EXECUTE),
             new EndpointRule("GET", API_V1 + "/runs/*/result", Permission.RUN_EXECUTE),
+            // S16-03 follow-up (approval discovery): listing a run's approvals is the read
+            // half of the run:execute catalogue — the fourth run-scoped read (no new
+            // permission is introduced — D1). Cross-tenant reads stay masked 404 at the
+            // application layer (invariant 1); the matrix gates the capability only.
+            new EndpointRule("GET", API_V1 + "/runs/*/approvals", Permission.RUN_EXECUTE),
             // S16-02: knowledge-base creation is a document write — the only KB-adjacent write
             // permission in the catalogue (no new permission is introduced for it).
             new EndpointRule("POST", API_V1 + "/knowledge-bases", Permission.DOCUMENT_WRITE),

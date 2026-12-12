@@ -54,3 +54,6 @@ trivy-image.json
 
 # ---- Load-test output ----
 docs/load-tests/results/
+
+# ---- Plan-execution workspace (SDD ledger/briefs scratch) ----
+.superpowers/

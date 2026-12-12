@@ -1594,3 +1594,116 @@ sampled on a bounded probe cadence (~every 20s), not continuously — a violatio
 between samples would be missed; the deterministic claims are the post-roll
 assertions and the ledgers. The measured evidence lives in
 [`docs/runbooks/kafka-upgrade.md`](../docs/runbooks/kafka-upgrade.md) §7.
+
+## `e2e-happy-path.sh` (S16-02)
+
+The demo-workflow E2E gate against the live local stack — the retrieval/ingestion
+counterpart of `e2e-approval.sh` (same phase structure and helpers; that script is
+the approval-lifecycle gate). It drives the whole S16-02 demo path over real HTTP
+with real Keycloak tokens — no DB access at all — and proves the journey end to
+end:
+
+```bash
+bash scripts/e2e-happy-path.sh          # stack + app must already be up (the script header carries the exact boot property set)
+APP_BASE_URL=http://localhost:8081 bash scripts/e2e-happy-path.sh   # non-default app port
+APP_LOG=/path/to/app.log bash scripts/e2e-happy-path.sh             # a failing phase dumps the app-log tail
+```
+
+Phases: **0** preflight (compose containers healthy, app reachable, test tokens
+acquired) → **1** setup (ADMIN creates a knowledge base, 201) → **2** upload (the
+three demo PDFs, 202 each; the ingestion pipeline with Ollama embeddings brings
+them to INDEXED) → **3** workflow (ADMIN creates a definition, pins a draft version
+from the demo graph, activates it) → **4** run (MEMBER starts a run with an
+Idempotency-Key, 202; the worker drives it to SUCCEEDED) → **5** verify (MEMBER
+reads `GET /runs/{runId}/steps` — 3 SUCCEEDED steps, calculator result 4200,
+grounded retrieve citations, finalize summary — and `GET /runs/{runId}/result`,
+the FINALIZE answer) → **6** isolation (the tenant-B member sees Tenant-A run/
+document ids denied identically to unknown-id requests — 403 authorization where
+the probe lacks the route permission, the gate preceding the tenant mask, and 404
+not_found where it holds it; the no-tenant member is rejected non-2xx) → **7**
+summary (phase results table with timings on success; a FAIL exits non-zero at the
+failing phase).
+
+Prerequisites (the script header carries the exact boot property set): the core +
+messaging + identity + ai-local compose profiles up (the Kafka EXTERNAL listener
+reachable at `localhost:10092`), Flyway applied explicitly (`./gradlew
+flywayMigrate` — never on startup), test users + demo tenants seeded
+(`scripts/create-test-users.py`), `KEYCLOAK_TEST_PASSWORD` in the git-ignored
+repo-root `.env` (parsed, never sourced, never printed), the `nomic-embed-text`
+model pulled into the Ollama container, and the app running with the S16-02 demo
+property set — worker loops enabled, `agentflow.worker.tenants` listing the
+tenant-a UUID (otherwise the run stays QUEUED forever), `storage.enabled=true`,
+Kafka producer bootstrap `localhost:10092`, embeddings via the Ollama endpoint.
+The booting shell must export the `AGENTFLOW_*` endpoints from `.env` with the
+carriage returns stripped — a stray `\r` inside a URL fails URI parsing at boot.
+
+**Honest limits.** Single-host local stack — a demo-journey gate, never a
+production claim. Run artifacts (KB, definitions, versions, runs, documents) are
+left behind by design; every run uses a unique suffix, so re-running is safe. The
+isolation phase asserts the denial SHAPE (known-vs-unknown ids indistinguishable),
+not the full ACL matrix — the security test suites own that. `phase_fail` exits at
+the first failing phase, so the summary table renders only on a full pass.
+
+## `e2e-approval.sh` (S16-03)
+
+The HUMAN_APPROVAL lifecycle E2E gate against the live local stack — the
+approval-side counterpart of `e2e-happy-path.sh` (same phase structure and
+helpers; that script is the retrieval/ingestion demo journey). It drives real
+HTTP with real Keycloak tokens, API-based approval discovery and read-only
+audit-row observation, and proves the S16-03 acceptance over the full
+lifecycle:
+
+```bash
+bash scripts/e2e-approval.sh          # stack + app must already be up (the script header carries the exact boot property set)
+```
+
+Phases: **0** preflight (containers healthy, app reachable, 3 tokens, read-only
+psql audit observation live, the Ollama embedding model present) → **1** KB create (ADMIN, 201) →
+**2** upload (the Q1 demo PDF as a content-unique per-run copy, 202, then the
+ingestion pipeline brings it to INDEXED via Ollama embeddings) → **3** workflow
+(two definitions activated: RETRIEVE_CONTEXT → HUMAN_APPROVAL → TOOL_CALL
+(calculator 3400 + 800 = 4200) → FINALIZE, the second gate carrying
+`expirySeconds: 20`) → **4** approve (MEMBER starts the run with an
+Idempotency-Key; WAITING_FOR_APPROVAL; the approval is discovered via
+`GET /runs/{runId}/approvals` (id, status, action and expiry over HTTP); the
+MEMBER decision is denied 403 — no `run:approve`; the ADMIN approves; SUCCEEDED with the gate SUCCEEDED, the tool
+result 4200, one APPROVE audit row; a repeat decision with the SAME key replays
+200 without a second decision) → **5** reject (the ADMIN rejects; FAILED, the
+gated side effect never executes, one REJECT audit row) → **6** expiry (no
+decision; the 2 s sweep expires the 20 s gate and fails the run within a 120 s
+budget; one EXPIRE audit row under the stable service principal) → **7**
+isolation (the tenant-B member deciding on / reading the tenant-A approval
+renders denials identical to unknown-id requests — the single 403/404 policy) →
+**8** summary (phase results table on success; a FAIL exits non-zero at the failing phase).
+
+Prerequisites (the script header carries the exact boot property set): the
+core + messaging + identity + ai-local compose profiles up, Flyway applied,
+test users created (`scripts/create-test-users.py`), `KEYCLOAK_TEST_PASSWORD`
+in `.env`, the `nomic-embed-text` model pulled into the Ollama container, and
+the app running with the demo property set PLUS the approval-expiry sweep keys
+(`--agentflow.worker.approval-expiry-enabled=true
+--agentflow.worker.approval-expiry-fixed-rate-ms=2000` — without them the
+expiry journey times out by design). The preflight fails fast with the remedy
+when a prerequisite is missing — including the model check, because a missing
+model otherwise dead-letters the ingestion event and stalls phase 2.
+
+**Approval discovery + read-only audit observation.** The approval id, its
+status, its action summary and its expiry deadline are discovered through
+`GET /runs/{runId}/approvals` (the S16-03 follow-up endpoint; plan D2's
+read-only psql discovery is gone). The audit rows remain read-only DB
+observation — no audit read surface exists (D5: the run-read family, this
+endpoint included, is not audited), so the script reads the `audit_events`
+rows via `docker exec agentflow-postgres psql` with SELECT-only statements
+(the helper refuses outright anything else). Credentials come from the
+postgres container's own environment / the compose `.env` / the compose
+defaults; the in-container unix socket needs no password, so no secret is ever
+read, passed or printed.
+
+**Honest limits.** Single-host local stack — a demo-journey gate, never a
+production claim. Run artifacts (KB, definitions, versions, runs, documents,
+DLQ rows from failed attempts) are left behind by design; every run uses a
+unique name suffix (`date +%s`), so re-running is safe. The isolation phase
+asserts the denial SHAPE (known-vs-unknown ids indistinguishable), not the full
+ACL matrix — the security test suites own that. The EXPIRE audit actor is the
+stable service principal `agentflow-worker` (the sweep's fencing identity), not
+a human account.

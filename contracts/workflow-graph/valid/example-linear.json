@@ -33,7 +33,7 @@
       "id": "approval-1",
       "type": "HUMAN_APPROVAL",
       "config": {
-        "instruction": "confirm the tool result before proceeding"
+        "action": "confirm the tool result before proceeding"
       }
     },
     {

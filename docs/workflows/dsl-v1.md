@@ -49,12 +49,20 @@ type: the pre-persistence gate rejects any type not in the set.
 | `RETRIEVE_CONTEXT` | RAG retrieval; the input to the pipeline | `{ "query": "the user's question", "top_k": 5 }` |
 | `LLM_PLAN` | Ask the model for the next plan/steps | `{ "prompt": "plan from retrieved context", "budget": { "max_steps": 10 } }` |
 | `TOOL_CALL` | Invoke an approved tool | `{ "tool": "http_fetch", "args": { "url": "https://example.com/data" } }` |
-| `HUMAN_APPROVAL` | Pause for human confirmation | `{ "instruction": "confirm the tool result before proceeding" }` |
+| `HUMAN_APPROVAL` | Pause for human confirmation | `{ "action": "confirm the tool result before proceeding", "expirySeconds": 3600 }` |
 | `LLM_EVALUATE` | Grade a result against a rubric | `{ "rubric": "correctness against the rubric" }` |
 | `FINALIZE` | Emit the pipeline's final answer | `{ "summary": "final answer" }` |
 
 The node type is a plain string compared against the registry — there is no `SCRIPT` node or any
 other executable type. (A payload that declares `SCRIPT` is rejected; see §5.)
+
+The `HUMAN_APPROVAL` gate reads two config keys: `action` — a short, **redacted** summary of the
+gated side effect shown to the approver (never the payload itself, invariant 8) — and the optional
+`expirySeconds`: a positive number, the approval's TTL in seconds measured from the pause
+(fractional seconds truncate; values below 1 are ignored). An
+absent or unusable `expirySeconds` (non-number, non-positive, or sub-second) simply means the approval carries no
+expiry deadline — it is never a validation error and never fails the pause (the config stays
+free-form, §3).
 
 ## 3. Nodes and edges
 
@@ -103,7 +111,7 @@ the current validator (verified below). They cover the whole vocabulary.
     { "id": "retrieve-1", "type": "RETRIEVE_CONTEXT", "config": { "query": "the user's question", "top_k": 5 } },
     { "id": "plan-1", "type": "LLM_PLAN", "config": { "prompt": "plan from retrieved context", "budget": { "max_steps": 10 } } },
     { "id": "tool-1", "type": "TOOL_CALL", "config": { "tool": "http_fetch", "args": { "url": "https://example.com/data" } } },
-    { "id": "approval-1", "type": "HUMAN_APPROVAL", "config": { "instruction": "confirm the tool result before proceeding" } },
+    { "id": "approval-1", "type": "HUMAN_APPROVAL", "config": { "action": "confirm the tool result before proceeding" } },
     { "id": "eval-1", "type": "LLM_EVALUATE", "config": { "rubric": "correctness against the rubric" } },
     { "id": "finalize-1", "type": "FINALIZE", "config": { "summary": "final answer" } }
   ],
