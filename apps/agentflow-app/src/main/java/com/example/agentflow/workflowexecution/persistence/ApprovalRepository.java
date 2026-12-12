@@ -4,7 +4,9 @@ import com.example.agentflow.workflowexecution.domain.ConflictException;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -43,6 +45,10 @@ import org.springframework.stereotype.Repository;
  * <p>The lifecycle completion (S11-05) adds the reject write ({@link #recordReject}), the expiry
  * sweep's guarded {@code EXPIRED} write ({@link #expirePending} — no human actor, only the observed
  * deadline) and the overdue scan it drives ({@link #findOverduePending}).
+ *
+ * <p>The discovery read (the S16-03 follow-up) adds the tenant-filtered page query ({@link
+ * #findPage} / {@link #count}) behind the run's approvals-list endpoint: the client-visible rows
+ * only ({@link ApprovalSummaryRow}) — the internal columns never leave the persistence layer.
  */
 @Repository
 @ConditionalOnProperty(prefix = "agentflow.database", name = "enabled", havingValue = "true")
@@ -73,6 +79,11 @@ public class ApprovalRepository {
    *     {@link com.example.agentflow.workflowexecution.domain.ApprovalPayloadFingerprint} over the
    *     step plus the node's exact config — the tool / arguments / version it carries; a digest,
    *     never the arguments)
+   * @param expiry the optional expiry deadline (S16-03): the instant the approval expires when no
+   *     decision arrives — measured from the injectable {@code Clock} (invariant 10) — or {@code
+   *     null} when the node carries no usable {@code expirySeconds} TTL; {@code null} is stored as
+   *     SQL {@code NULL}, which the expiry sweep ({@link #findOverduePending}) never matches, so
+   *     the approval simply does not expire on its own
    * @param requester the actor who triggered the gated side effect (nullable when begun without
    *     one)
    * @param createdBy the actor that created the request (nullable when begun without one)
@@ -84,14 +95,16 @@ public class ApprovalRepository {
       String stepKey,
       String action,
       String payloadFingerprint,
+      Instant expiry,
       String requester,
       String createdBy) {
     UUID id = java.util.UUID.randomUUID();
     jdbc.update(
         "INSERT INTO "
             + TABLE
-            + " (id, tenant_id, run_id, step_key, status, action, payload_fingerprint, requester, created_by)"
-            + " VALUES (?, ?, ?, ?, 'PENDING', ?, ?, ?, ?)",
+            + " (id, tenant_id, run_id, step_key, status, action, payload_fingerprint, expiry,"
+            + " requester, created_by)"
+            + " VALUES (?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)",
         ps -> {
           ps.setObject(1, id);
           ps.setObject(2, tenantId);
@@ -99,8 +112,9 @@ public class ApprovalRepository {
           ps.setString(4, stepKey);
           ps.setString(5, action);
           ps.setString(6, payloadFingerprint);
-          bindNullableString(ps, 7, requester);
-          bindNullableString(ps, 8, createdBy);
+          bindNullableInstant(ps, 7, expiry);
+          bindNullableString(ps, 8, requester);
+          bindNullableString(ps, 9, createdBy);
         });
     return new ApprovalRecord(id, runId, stepKey);
   }
@@ -371,6 +385,70 @@ public class ApprovalRepository {
   }
 
   /**
+   * One page of a run's approvals, oldest-first — the discovery read behind the run's
+   * approvals-list endpoint: the tenant-filtered window of {@code approvals} rows for {@code
+   * (tenant_id, run_id)}, ordered by {@code created_at ASC, id ASC} — the same timeline order as
+   * the run's steps list, with the deterministic {@code id} tie-break so paging is stable across
+   * requests (the {@code approvals_run_created_at_idx} index backs the window).
+   *
+   * <p>The tenant filter is part of the query itself (invariant 1): another tenant's rows never
+   * enter the window, and the returned {@link ApprovalSummaryRow} carries only the client-visible
+   * columns — the internal ones (the fingerprint, the version, the idempotency pair) are never
+   * selected, so they can never leak (invariant 8).
+   *
+   * @param tenantId the owning tenant (from the verified security context)
+   * @param runId the run named in the endpoint path
+   * @param offset the zero-based row offset ({@code page * size}, the service clamps the size
+   *     before the call)
+   * @param limit the page size bound
+   * @return the rows of this page, oldest first — possibly empty when the run has no approvals
+   */
+  public List<ApprovalSummaryRow> findPage(UUID tenantId, UUID runId, int offset, int limit) {
+    return jdbc.query(
+        "SELECT id, step_key, status, action, requester, expiry, created_at,"
+            + " decision_actor, decision_at, decision_comment"
+            + " FROM "
+            + TABLE
+            + " WHERE tenant_id = ? AND run_id = ?"
+            + " ORDER BY created_at ASC, id ASC LIMIT ? OFFSET ?",
+        (rs, rowNum) ->
+            new ApprovalSummaryRow(
+                rs.getObject("id", UUID.class),
+                rs.getString("step_key"),
+                rs.getString("status"),
+                rs.getString("action"),
+                rs.getString("requester"),
+                rs.getObject("expiry", OffsetDateTime.class),
+                rs.getObject("created_at", OffsetDateTime.class),
+                rs.getString("decision_actor"),
+                rs.getObject("decision_at", OffsetDateTime.class),
+                rs.getString("decision_comment")),
+        tenantId,
+        runId,
+        limit,
+        offset);
+  }
+
+  /**
+   * The total number of a run's approvals for the page envelope ({@code totalElements}): the same
+   * tenant-filtered count behind {@link #findPage}, so the metadata never counts another tenant's
+   * rows (invariant 1).
+   *
+   * @param tenantId the owning tenant (from the verified security context)
+   * @param runId the run named in the endpoint path
+   * @return the tenant-scoped row count, {@code 0} when the run has no approvals
+   */
+  public long count(UUID tenantId, UUID runId) {
+    Long total =
+        jdbc.queryForObject(
+            "SELECT count(*) FROM " + TABLE + " WHERE tenant_id = ? AND run_id = ?",
+            Long.class,
+            tenantId,
+            runId);
+    return total == null ? 0L : total;
+  }
+
+  /**
    * Runs a lookup expected to return at most one row and maps it to {@link ApprovalRow}.
    *
    * @param sql the parameterized lookup (tenant-scoped by every caller)
@@ -406,6 +484,21 @@ public class ApprovalRepository {
       ps.setNull(index, Types.VARCHAR);
     } else {
       ps.setString(index, value);
+    }
+  }
+
+  /**
+   * Binds a nullable {@code Instant} deadline so an absent expiry is stored as SQL {@code NULL}:
+   * the deadline is written as the UTC {@link OffsetDateTime} of the instant — the same temporal
+   * binding the decision writes use — and {@code NULL} means "no deadline", so the row simply never
+   * matches the expiry sweep ({@link #findOverduePending}).
+   */
+  private static void bindNullableInstant(PreparedStatement ps, int index, Instant expiry)
+      throws SQLException {
+    if (expiry == null) {
+      ps.setNull(index, Types.TIMESTAMP);
+    } else {
+      ps.setObject(index, OffsetDateTime.ofInstant(expiry, ZoneOffset.UTC));
     }
   }
 }

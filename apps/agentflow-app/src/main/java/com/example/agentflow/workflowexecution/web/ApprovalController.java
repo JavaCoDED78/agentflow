@@ -5,6 +5,7 @@ import com.example.agentflow.identity.application.TenantContext;
 import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowexecution.application.ApprovalDecisionDto;
 import com.example.agentflow.workflowexecution.application.ApprovalDecisionRequest;
+import com.example.agentflow.workflowexecution.application.ApprovalPageDto;
 import com.example.agentflow.workflowexecution.application.ApprovalService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -16,11 +17,13 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.ObjectMapper;
@@ -180,6 +183,70 @@ public class ApprovalController {
     }
     throw new ResponseStatusException(
         HttpStatus.BAD_REQUEST, "decision must be \"approve\" or \"reject\"");
+  }
+
+  /**
+   * List one page of a run's approval requests &mdash; {@code GET /api/v1/runs/{runId}/approvals}
+   * (S16-03 follow-up: approval discovery).
+   *
+   * <p>Returns {@code 200 OK} with the page of {@link ApprovalSummaryDto}: each approval's public
+   * identity ({@code id} &mdash; the decision endpoint's path parameter), the gated {@code
+   * stepKey}, its {@code status}, the redacted {@code action} summary, the {@code requester}, the
+   * {@code expiry} deadline, the {@code createdAt} timestamp and, once decided, the decision
+   * metadata ({@code decisionActor}, {@code decisionAt}, {@code decisionComment}). The internal
+   * fields ({@code payload_fingerprint}, the {@code version} fence, the idempotency pair, {@code
+   * created_by}, {@code tenant_id}) are not fields of the DTO at all, so they can never leak
+   * (invariant 8); the list is the discovery view that lets an approver find the approval ids the
+   * decision endpoint consumes. The run's ownership is checked through the tenant-scoped lookup
+   * first (invariant 1): a run of another tenant is indistinguishable from a missing run and is a
+   * {@code 404}, never a leak; the call is {@code 503 unavailable} when no database is configured.
+   *
+   * <p>Pagination follows the repo convention ({@code WorkflowRunController#getSteps}): {@code
+   * page} defaults to {@code 0}, {@code size} to {@code 20} and is clamped to the maximum ({@code
+   * 100}, invariant 11); a {@code page} of {@code 0} and a {@code size} of {@code 1..100} are the
+   * valid range, anything else is a {@code 400}.
+   *
+   * <p>The {@code tenantId} is resolved from the verified security context, exactly as {@code
+   * #decide} does (never from the request body or headers &mdash; invariant 1).
+   *
+   * @param runId the run whose approvals to list
+   * @param page the zero-based page index (defaults to 0)
+   * @param size the page size (defaults to 20, clamped to the maximum)
+   * @return {@code 200 OK} with the approval page
+   */
+  @Operation(
+      operationId = "listApprovals",
+      summary =
+          "List one page of a run's approval requests (the decision endpoint's discovery view)",
+      description =
+          "Returns the run's approval requests as a stable page (created_at ASC, id ASC): each "
+              + "approval's public identity, gated step, status, redacted action summary, requester, "
+              + "expiry and — once decided — the decision metadata. The internal columns the decision "
+              + "path guards on (payload fingerprint, version fence, idempotency pair, creator, "
+              + "tenant) are not part of the contract at all (invariant 8). Tenant-scoped: another "
+              + "tenant's run is a 404, never a leak (invariant 1). Requires the run:execute "
+              + "capability (the catalogue's 'read run status/steps/result' half — no new "
+              + "permission).")
+  @ApiResponse(responseCode = "200", description = "one page of the run's approval summaries")
+  @ApiResponse(responseCode = "400", description = "malformed pagination: page < 0 or size < 1")
+  @ApiResponse(
+      responseCode = "404",
+      description = "no run matches the (tenant_id, runId) the API was asked to read")
+  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+  @GetMapping("/{runId}/approvals")
+  ResponseEntity<ApprovalPageDto> listApprovals(
+      @PathVariable UUID runId,
+      @Parameter(description = "zero-based page index; defaults to 0")
+          @RequestParam(defaultValue = "0")
+          int page,
+      @Parameter(
+              description =
+                  "page size; defaults to 20 and is clamped to the maximum (100). A page of 0 "
+                      + "and a size of 1..100 are the valid range; anything else is a 400")
+          @RequestParam(defaultValue = "20")
+          int size) {
+    TenantContext tenant = tenant();
+    return ResponseEntity.ok(approvalService.listApprovals(tenant.tenantId(), runId, page, size));
   }
 
   /**

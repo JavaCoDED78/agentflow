@@ -139,7 +139,7 @@ Keycloak realm, so the three agree on what a permission *is*.
 | `WORKFLOW_ACTIVATE` | `workflow:activate` | Activate an immutable workflow version. |
 | `DOCUMENT_READ` | `document:read` | Read a document or search the knowledge base (citations only from real chunks). |
 | `DOCUMENT_WRITE` | `document:write` | Upload a document to the knowledge base. |
-| `RUN_EXECUTE` | `run:execute` | Create a run, read run status/steps/result and cancel it. |
+| `RUN_EXECUTE` | `run:execute` | Create a run, read run status/steps/result, list a run's approvals and cancel it. |
 | `RUN_APPROVE` | `run:approve` | Approve or reject a human-approval step. |
 | `OPS_DLQ` | `ops:dlq` | Inspect and reprocess dead-letter queue messages. |
 

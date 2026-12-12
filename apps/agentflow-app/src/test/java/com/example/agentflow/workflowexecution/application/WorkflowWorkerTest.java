@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -32,7 +33,9 @@ import com.example.agentflow.workflowexecution.persistence.WorkflowStepRunReposi
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -60,6 +63,9 @@ import org.mockito.ArgumentCaptor;
 class WorkflowWorkerTest {
 
   private static final int LEASE_EPOCH = 3;
+
+  // the fixed instant the S16-03 expiry tests measure the configured expirySeconds TTL from
+  private static final Instant FIXED_INSTANT = Instant.parse("2026-12-12T00:00:00Z");
 
   private final WorkflowRunRepository runRepository = mock(WorkflowRunRepository.class);
   private final WorkflowStepRunRepository stepRepository = mock(WorkflowStepRunRepository.class);
@@ -867,6 +873,7 @@ class WorkflowWorkerTest {
             eq("send-report"),
             anyString(),
             pinnedFingerprint.capture(),
+            isNull(),
             any(),
             any());
     assertThat(pinnedFingerprint.getValue())
@@ -900,9 +907,210 @@ class WorkflowWorkerTest {
     assertThat(downstreamRuns).isEmpty();
     // no duplicate approval on the restart (at-least-once: one pause, one approval)
     verify(approvalRepository, times(1))
-        .create(eq(tenant), eq(runId), eq("send-report"), anyString(), anyString(), any(), any());
+        .create(
+            eq(tenant),
+            eq(runId),
+            eq("send-report"),
+            anyString(),
+            anyString(),
+            isNull(),
+            any(),
+            any());
     // the lease was released once and never re-held: the paused run held no worker thread (S11-03)
     verify(runRepository, times(1)).releaseLease(tenant, runId, LEASE_EPOCH);
+  }
+
+  @Test
+  void a_pause_records_the_configured_expiry_deadline() {
+    // S16-03 (D3): the optional per-node expirySeconds TTL becomes the approval's expiry deadline,
+    // measured from the injectable clock (invariant 10) — the expiry sweep only ever matches rows
+    // that carry a deadline, so without this the sweep could never fire in production.
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("send-report", WorkflowStepState.PENDING);
+    stepState.put("send-email", WorkflowStepState.PENDING);
+    // the gate node carries the redacted action summary plus the TTL in seconds
+    Map<String, Object> gateConfig = new LinkedHashMap<>();
+    gateConfig.put("action", "send-report");
+    gateConfig.put("expirySeconds", 30);
+    WorkflowGraph graph =
+        new WorkflowGraph(
+            List.of(
+                new WorkflowNode("send-report", "HUMAN_APPROVAL", gateConfig),
+                node("send-email", "NOOP")),
+            List.of(edge("send-report", "send-email")));
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.QUEUED, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    // the fixed clock is the only source of "now" the deadline is measured from (invariant 10)
+    Clock fixedClock = Clock.fixed(FIXED_INSTANT, ZoneOffset.UTC);
+    WorkflowWorker worker = buildWorker(List.of(new DeterministicStepHandler()), fixedClock);
+
+    worker.pollOnce(tenant);
+
+    // the pause recorded the deadline: the fixed clock's instant plus the configured 30 seconds
+    ArgumentCaptor<Instant> expiry = ArgumentCaptor.forClass(Instant.class);
+    verify(approvalRepository)
+        .create(
+            eq(tenant),
+            eq(runId),
+            eq("send-report"),
+            anyString(),
+            anyString(),
+            expiry.capture(),
+            any(),
+            any());
+    assertThat(expiry.getValue()).isEqualTo(FIXED_INSTANT.plusSeconds(30));
+    // the pause itself still holds: the gate is parked and the gated side effect never ran
+    assertThat(stepState.get("send-report")).isEqualTo(WorkflowStepState.WAITING_FOR_APPROVAL);
+    assertThat(stepState.get("send-email")).isEqualTo(WorkflowStepState.PENDING);
+  }
+
+  @Test
+  void a_pause_records_no_expiry_when_the_node_omits_expiry_seconds() {
+    // S16-03 (D3): a node without the optional expirySeconds carries no deadline — the row's
+    // expiry stays SQL NULL, which the expiry sweep never matches, so the approval simply does
+    // not expire on its own (the pre-TTL behavior, unchanged).
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("send-report", WorkflowStepState.PENDING);
+    stepState.put("send-email", WorkflowStepState.PENDING);
+    // the gate node carries the redacted action summary but no TTL
+    Map<String, Object> gateConfig = new LinkedHashMap<>();
+    gateConfig.put("action", "send-report");
+    WorkflowGraph graph =
+        new WorkflowGraph(
+            List.of(
+                new WorkflowNode("send-report", "HUMAN_APPROVAL", gateConfig),
+                node("send-email", "NOOP")),
+            List.of(edge("send-report", "send-email")));
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.QUEUED, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    WorkflowWorker worker = buildWorker(List.of(new DeterministicStepHandler()));
+
+    worker.pollOnce(tenant);
+
+    // the pause recorded the approval without a deadline (no expirySeconds on the node) ...
+    verify(approvalRepository)
+        .create(
+            eq(tenant),
+            eq(runId),
+            eq("send-report"),
+            anyString(),
+            anyString(),
+            isNull(),
+            any(),
+            any());
+    // ... and the pause still holds: the gate is parked and the gated side effect never ran
+    assertThat(stepState.get("send-report")).isEqualTo(WorkflowStepState.WAITING_FOR_APPROVAL);
+    assertThat(stepState.get("send-email")).isEqualTo(WorkflowStepState.PENDING);
+  }
+
+  @Test
+  void a_pause_ignores_an_invalid_expiry_seconds_value() {
+    // S16-03 (D3): the node config is untrusted data — a non-number and a non-positive
+    // expirySeconds are both ignored (the row carries no deadline) and the pause still succeeds.
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("gate-a", WorkflowStepState.PENDING);
+    stepState.put("gate-b", WorkflowStepState.PENDING);
+    // two gates, two unusable TTLs: a non-number value and a non-positive one
+    Map<String, Object> nonNumberConfig = new LinkedHashMap<>();
+    nonNumberConfig.put("action", "gate-a");
+    nonNumberConfig.put("expirySeconds", "thirty");
+    Map<String, Object> nonPositiveConfig = new LinkedHashMap<>();
+    nonPositiveConfig.put("action", "gate-b");
+    nonPositiveConfig.put("expirySeconds", 0);
+    WorkflowGraph graph =
+        new WorkflowGraph(
+            List.of(
+                new WorkflowNode("gate-a", "HUMAN_APPROVAL", nonNumberConfig),
+                new WorkflowNode("gate-b", "HUMAN_APPROVAL", nonPositiveConfig)),
+            List.of());
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.QUEUED, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    WorkflowWorker worker = buildWorker(List.of(new DeterministicStepHandler()));
+
+    worker.pollOnce(tenant);
+
+    // both unusable TTLs were ignored: each pause recorded the approval without a deadline ...
+    verify(approvalRepository)
+        .create(
+            eq(tenant), eq(runId), eq("gate-a"), anyString(), anyString(), isNull(), any(), any());
+    verify(approvalRepository)
+        .create(
+            eq(tenant), eq(runId), eq("gate-b"), anyString(), anyString(), isNull(), any(), any());
+    // ... and the pauses still hold: both gates are parked, nothing was executed
+    assertThat(stepState.get("gate-a")).isEqualTo(WorkflowStepState.WAITING_FOR_APPROVAL);
+    assertThat(stepState.get("gate-b")).isEqualTo(WorkflowStepState.WAITING_FOR_APPROVAL);
   }
 
   @Test
@@ -1234,6 +1442,23 @@ class WorkflowWorkerTest {
         approvalRepository,
         handlers,
         properties);
+  }
+
+  private WorkflowWorker buildWorker(List<StepHandler> handlers, Clock clock) {
+    AgentFlowProperties properties = mock(AgentFlowProperties.class);
+    when(properties.getWorker()).thenReturn(WorkerProps.defaults());
+    return new WorkflowWorker(
+        runRepository,
+        stepRepository,
+        versionService,
+        leaseService,
+        null,
+        transitionService,
+        checkpointAdapter,
+        approvalRepository,
+        handlers,
+        properties,
+        clock);
   }
 
   private WorkflowWorker buildWorker(List<StepHandler> handlers, AgentFlowProperties properties) {

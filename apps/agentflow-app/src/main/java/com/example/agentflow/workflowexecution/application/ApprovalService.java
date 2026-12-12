@@ -16,6 +16,7 @@ import com.example.agentflow.workflowexecution.domain.WorkflowRunState;
 import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
 import com.example.agentflow.workflowexecution.persistence.ApprovalRepository;
 import com.example.agentflow.workflowexecution.persistence.ApprovalRow;
+import com.example.agentflow.workflowexecution.persistence.ApprovalSummaryRow;
 import com.example.agentflow.workflowexecution.persistence.OverdueApprovalRow;
 import com.example.agentflow.workflowexecution.persistence.RunView;
 import com.example.agentflow.workflowexecution.persistence.StepStateSnapshot;
@@ -23,6 +24,7 @@ import com.example.agentflow.workflowexecution.persistence.WorkflowRunRepository
 import com.example.agentflow.workflowexecution.persistence.WorkflowStepRunRepository;
 import java.time.Clock;
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -114,6 +116,12 @@ public class ApprovalService {
    * attributable to the platform service.
    */
   static final String EXPIRY_ACTOR = ServiceIdentity.WORKER_SERVICE_ACTOR;
+
+  /**
+   * The page-size bound of the approvals list (invariant 11): an oversized requested size is
+   * clamped to this maximum, never passed to the database unbounded.
+   */
+  private static final int MAX_PAGE_SIZE = 100;
 
   private final ApprovalRepository approvalRepository;
   private final WorkflowStepRunRepository stepRepository;
@@ -420,6 +428,63 @@ public class ApprovalService {
   }
 
   /**
+   * One page of a run's approvals, oldest-first — the discovery read behind {@code GET
+   * /api/v1/runs/{runId}/approvals}: the approval ids and their state a client (the S16-03 E2E
+   * script, a future approver UI) needs to find and decide a gate without database access.
+   *
+   * <p>Guards, mirroring the run-read family: the pagination is validated before anything is read
+   * (a negative {@code page} or a non-positive {@code size} is a {@code 400}); the oversized {@code
+   * size} is clamped to the module maximum so no query is ever unbounded (invariant 11); the run
+   * ownership is verified first — another tenant's run is indistinguishable from a missing one and
+   * renders {@code 404} before any approval row is read (invariant 1). A run present with zero
+   * approvals is a {@code 200} empty page, not a {@code 404}.
+   *
+   * <p>The response carries only the client-visible facts: the identity, the gated step, the
+   * already-redacted {@code action} summary, the requester, the deadline and the decision metadata
+   * — never the payload fingerprint, the version, the idempotency pair or the creating actor
+   * (invariant 8). The read is not audited: the run-read family is not audited, and this view
+   * exposes only facts the run's own reads already carry.
+   *
+   * @param tenantId the owning tenant, from the verified security context (invariant 1)
+   * @param runId the run named in the endpoint path
+   * @param page the zero-based page index
+   * @param size the requested page size, clamped to the module maximum (100)
+   * @return the page envelope, its metadata computed from the tenant-scoped total
+   * @throws ResponseStatusException {@code 503} when no database is configured, {@code 400} on
+   *     malformed pagination, {@code 404} when the run is not the tenant's
+   */
+  public ApprovalPageDto listApprovals(UUID tenantId, UUID runId, int page, int size) {
+    requireRepository(approvalRepository);
+    requireRepository(runRepository);
+    if (page < 0 || size < 1) {
+      throw new ResponseStatusException(
+          HttpStatus.BAD_REQUEST, "page must be zero-based and non-negative, size at least 1");
+    }
+    int effectiveSize = Math.min(size, MAX_PAGE_SIZE);
+    // Ownership first: another tenant's run is indistinguishable from a missing one, and the
+    // approval query is never reached for a run the caller does not own (invariant 1).
+    runRepository
+        .findRun(tenantId, runId)
+        .orElseThrow(
+            () ->
+                new ResponseStatusException(
+                    HttpStatus.NOT_FOUND, "run " + runId + " was not found for this tenant"));
+    long totalElements = approvalRepository.count(tenantId, runId);
+    List<ApprovalSummaryRow> rows =
+        approvalRepository.findPage(tenantId, runId, page * effectiveSize, effectiveSize);
+    int totalPages =
+        totalElements == 0 ? 0 : (int) ((totalElements + effectiveSize - 1) / effectiveSize);
+    boolean hasNext = (long) (page + 1) * effectiveSize < totalElements;
+    return new ApprovalPageDto(
+        rows.stream().map(ApprovalService::toSummaryDto).toList(),
+        page,
+        effectiveSize,
+        totalElements,
+        totalPages,
+        hasNext);
+  }
+
+  /**
    * The approve completion (S11-05): resume the run through the single transition service. The
    * run-level resume is the higher-level fact and moves first (mirroring the pause); the gated step
    * moves back to {@code RUNNING} ({@code run.approved}, the step-state-machine.md guard 11) and
@@ -640,6 +705,21 @@ public class ApprovalService {
         row.runId(),
         row.stepKey(),
         ApprovalStatus.valueOf(row.status()),
+        row.decisionActor(),
+        row.decisionAt(),
+        row.decisionComment());
+  }
+
+  /** Maps a discovery row to its DTO: the raw status vocabulary string becomes the closed enum. */
+  private static ApprovalSummaryDto toSummaryDto(ApprovalSummaryRow row) {
+    return new ApprovalSummaryDto(
+        row.id(),
+        row.stepKey(),
+        ApprovalStatus.valueOf(row.status()),
+        row.action(),
+        row.requester(),
+        row.expiry(),
+        row.createdAt(),
         row.decisionActor(),
         row.decisionAt(),
         row.decisionComment());

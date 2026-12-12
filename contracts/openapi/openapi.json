@@ -918,6 +918,85 @@
         }
       }
     },
+    "/api/v1/runs/{runId}/approvals" : {
+      "get" : {
+        "tags" : [ "approval-controller" ],
+        "summary" : "List one page of a run's approval requests (the decision endpoint's discovery view)",
+        "description" : "Returns the run's approval requests as a stable page (created_at ASC, id ASC): each approval's public identity, gated step, status, redacted action summary, requester, expiry and — once decided — the decision metadata. The internal columns the decision path guards on (payload fingerprint, version fence, idempotency pair, creator, tenant) are not part of the contract at all (invariant 8). Tenant-scoped: another tenant's run is a 404, never a leak (invariant 1). Requires the run:execute capability (the catalogue's 'read run status/steps/result' half — no new permission).",
+        "operationId" : "listApprovals",
+        "parameters" : [ {
+          "name" : "runId",
+          "in" : "path",
+          "required" : true,
+          "schema" : {
+            "type" : "string",
+            "format" : "uuid"
+          }
+        }, {
+          "name" : "page",
+          "in" : "query",
+          "description" : "zero-based page index; defaults to 0",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 0
+          }
+        }, {
+          "name" : "size",
+          "in" : "query",
+          "description" : "page size; defaults to 20 and is clamped to the maximum (100). A page of 0 and a size of 1..100 are the valid range; anything else is a 400",
+          "required" : false,
+          "schema" : {
+            "type" : "integer",
+            "format" : "int32",
+            "default" : 20
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "description" : "one page of the run's approval summaries",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApprovalPageDto"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "malformed pagination: page < 0 or size < 1",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApprovalPageDto"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "no run matches the (tenant_id, runId) the API was asked to read",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApprovalPageDto"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "*/*" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ApprovalPageDto"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/ops/dlq" : {
       "get" : {
         "tags" : [ "dlq-inspection-controller" ],
@@ -1564,6 +1643,76 @@
             "type" : "string"
           },
           "errorSummary" : {
+            "type" : "string"
+          }
+        }
+      },
+      "ApprovalPageDto" : {
+        "type" : "object",
+        "properties" : {
+          "items" : {
+            "type" : "array",
+            "items" : {
+              "$ref" : "#/components/schemas/ApprovalSummaryDto"
+            }
+          },
+          "page" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "size" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "totalElements" : {
+            "type" : "integer",
+            "format" : "int64"
+          },
+          "totalPages" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "hasNext" : {
+            "type" : "boolean"
+          }
+        }
+      },
+      "ApprovalSummaryDto" : {
+        "type" : "object",
+        "properties" : {
+          "id" : {
+            "type" : "string",
+            "format" : "uuid"
+          },
+          "stepKey" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "string",
+            "enum" : [ "PENDING", "APPROVED", "REJECTED", "EXPIRED", "CANCELLED" ]
+          },
+          "action" : {
+            "type" : "string"
+          },
+          "requester" : {
+            "type" : "string"
+          },
+          "expiry" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "createdAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "decisionActor" : {
+            "type" : "string"
+          },
+          "decisionAt" : {
+            "type" : "string",
+            "format" : "date-time"
+          },
+          "decisionComment" : {
             "type" : "string"
           }
         }

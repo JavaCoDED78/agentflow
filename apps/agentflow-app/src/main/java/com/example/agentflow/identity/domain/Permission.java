@@ -50,8 +50,10 @@ public enum Permission {
   /** Upload a document to the knowledge base. */
   DOCUMENT_WRITE("document:write", "upload documents"),
 
-  /** Create a run, read run status/steps/result and cancel it. */
-  RUN_EXECUTE("run:execute", "create runs, read run status and cancel"),
+  /** Create a run, read run status/steps/result, list a run's approvals and cancel it. */
+  RUN_EXECUTE(
+      "run:execute",
+      "create runs, read run status/steps/result, list a run's approvals and cancel"),
 
   /** Approve or reject a human-approval step. */
   RUN_APPROVE("run:approve", "approve or reject a human-approval step"),

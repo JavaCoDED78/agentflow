@@ -877,9 +877,10 @@ public class WorkflowWorker implements DisposableBean {
       UUID tenantId, UUID runId, String stepKey, WorkflowNode node, int leaseEpoch) {
     String action = approvalAction(node);
     String fingerprint = approvalFingerprint(node, stepKey);
+    Instant expiry = approvalExpiry(node);
     // Record the pause before anything else: this is the durable checkpoint of where execution
     // stopped, so a restart re-pauses rather than skipping the approval (S11-03 acceptance).
-    approvalRepository.create(tenantId, runId, stepKey, action, fingerprint, actor, actor);
+    approvalRepository.create(tenantId, runId, stepKey, action, fingerprint, expiry, actor, actor);
     // Park the run first (the higher-level pause); if the run's lease moved, the run is not ours
     // and the pause changes nothing — the next poll recovers (invariant 5).
     if (!transitionRun(
@@ -928,6 +929,34 @@ public class WorkflowWorker implements DisposableBean {
    */
   private String approvalFingerprint(WorkflowNode node, String stepKey) {
     return ApprovalPayloadFingerprint.compute(stepKey, node.config());
+  }
+
+  /**
+   * The approval's expiry deadline (S16-03, D3): the optional per-node {@code expirySeconds} TTL
+   * from the {@code HUMAN_APPROVAL} config — a positive number of seconds measured from the
+   * injectable clock (invariant 10) — so the expiry sweep can ever match the row (it only ever
+   * matches rows that carry a deadline). The config is untrusted data: anything that is not a
+   * positive number — absent, non-number, non-positive, or too large to compute a deadline from —
+   * is ignored with a debug log and never fails the pause: an unusable TTL simply means the
+   * approval carries no deadline, exactly as before the option existed.
+   */
+  private Instant approvalExpiry(WorkflowNode node) {
+    Object configured = node.config().get("expirySeconds");
+    if (configured instanceof Number number && number.doubleValue() > 0) {
+      try {
+        long seconds = number.longValue();
+        if (seconds > 0) {
+          return clock.instant().plusSeconds(seconds);
+        }
+      } catch (ArithmeticException overflowing) {
+        // A saturating value (Double.POSITIVE_INFINITY, 1e19, ...) maps to Long.MAX_VALUE and
+        // overflows the deadline arithmetic; fall through to the ignored-value path below.
+      }
+    }
+    if (configured != null) {
+      log.debug("ignoring the unusable expirySeconds '{}' on node {}", configured, node.id());
+    }
+    return null;
   }
 
   /**

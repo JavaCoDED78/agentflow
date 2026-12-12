@@ -27,6 +27,7 @@ import com.example.agentflow.workflowexecution.domain.WorkflowRunState;
 import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
 import com.example.agentflow.workflowexecution.persistence.ApprovalRepository;
 import com.example.agentflow.workflowexecution.persistence.ApprovalRow;
+import com.example.agentflow.workflowexecution.persistence.ApprovalSummaryRow;
 import com.example.agentflow.workflowexecution.persistence.OverdueApprovalRow;
 import com.example.agentflow.workflowexecution.persistence.RunView;
 import com.example.agentflow.workflowexecution.persistence.StepStateSnapshot;
@@ -62,6 +63,7 @@ class ApprovalServiceTest {
   private static final UUID TENANT = UUID.randomUUID();
   private static final UUID RUN = UUID.randomUUID();
   private static final UUID APPROVAL = UUID.randomUUID();
+  private static final UUID SECOND_APPROVAL = UUID.randomUUID();
   private static final UUID VERSION = UUID.randomUUID();
   private static final String STEP = "send-monthly-report";
   private static final String ACTOR = "approver@acme.example";
@@ -876,6 +878,182 @@ class ApprovalServiceTest {
     verify(auditService, never()).record(any(), any(), any(), any(), any(), any());
     verifyNoInteractions(transitionService);
     verifyNoInteractions(outboxService);
+  }
+
+  @Test
+  void list_approvals_returns_the_page_in_created_order() {
+    stubRunExists();
+    OffsetDateTime older = OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC).minusHours(2);
+    OffsetDateTime newer = OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC).minusHours(1);
+    OffsetDateTime decidedAt = OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC);
+    when(approvalRepository.findPage(TENANT, RUN, 0, 20))
+        .thenReturn(
+            List.of(
+                summaryRow(
+                    APPROVAL,
+                    ApprovalStatus.PENDING.name(),
+                    older,
+                    REQUESTER,
+                    older.plusHours(24),
+                    null,
+                    null,
+                    null),
+                summaryRow(
+                    SECOND_APPROVAL,
+                    ApprovalStatus.APPROVED.name(),
+                    newer,
+                    null,
+                    null,
+                    ACTOR,
+                    decidedAt,
+                    "looks safe")));
+    when(approvalRepository.count(TENANT, RUN)).thenReturn(2L);
+
+    ApprovalPageDto page = service.listApprovals(TENANT, RUN, 0, 20);
+
+    assertThat(page.items()).hasSize(2);
+    // the row order the query returns — oldest first (D2)
+    assertThat(page.items().get(0).id()).isEqualTo(APPROVAL);
+    assertThat(page.items().get(0).status()).isEqualTo(ApprovalStatus.PENDING);
+    assertThat(page.items().get(0).stepKey()).isEqualTo(STEP);
+    assertThat(page.items().get(0).action()).isEqualTo("Send the monthly financial report");
+    assertThat(page.items().get(0).requester()).isEqualTo(REQUESTER);
+    assertThat(page.items().get(0).expiry()).isEqualTo(older.plusHours(24));
+    assertThat(page.items().get(0).createdAt()).isEqualTo(older);
+    assertThat(page.items().get(0).decisionActor()).isNull();
+    assertThat(page.items().get(0).decisionAt()).isNull();
+    assertThat(page.items().get(0).decisionComment()).isNull();
+    assertThat(page.items().get(1).id()).isEqualTo(SECOND_APPROVAL);
+    assertThat(page.items().get(1).status()).isEqualTo(ApprovalStatus.APPROVED);
+    assertThat(page.items().get(1).decisionActor()).isEqualTo(ACTOR);
+    assertThat(page.items().get(1).decisionAt()).isEqualTo(decidedAt);
+    assertThat(page.items().get(1).decisionComment()).isEqualTo("looks safe");
+    assertThat(page.page()).isZero();
+    assertThat(page.size()).isEqualTo(20);
+    assertThat(page.totalElements()).isEqualTo(2);
+    assertThat(page.totalPages()).isEqualTo(1);
+    assertThat(page.hasNext()).isFalse();
+  }
+
+  @Test
+  void list_approvals_answers_404_when_the_run_is_not_the_tenants() {
+    when(runRepository.findRun(TENANT, RUN)).thenReturn(Optional.empty());
+
+    assertThatThrownBy(() -> service.listApprovals(TENANT, RUN, 0, 20))
+        .isInstanceOf(ResponseStatusException.class)
+        .satisfies(
+            e ->
+                assertThat(((ResponseStatusException) e).getStatusCode())
+                    .isEqualTo(HttpStatus.NOT_FOUND));
+    verify(approvalRepository, never()).findPage(any(), any(), anyInt(), anyInt());
+    verify(approvalRepository, never()).count(any(), any());
+  }
+
+  @Test
+  void list_approvals_returns_an_empty_page_for_a_run_without_approvals() {
+    stubRunExists();
+    when(approvalRepository.findPage(TENANT, RUN, 0, 20)).thenReturn(List.of());
+    when(approvalRepository.count(TENANT, RUN)).thenReturn(0L);
+
+    ApprovalPageDto page = service.listApprovals(TENANT, RUN, 0, 20);
+
+    // a run present with zero approvals is a 200 empty page, not a 404 (D4)
+    assertThat(page.items()).isEmpty();
+    assertThat(page.totalElements()).isZero();
+    assertThat(page.totalPages()).isZero();
+    assertThat(page.hasNext()).isFalse();
+  }
+
+  @Test
+  void list_approvals_rejects_malformed_pagination() {
+    assertThatThrownBy(() -> service.listApprovals(TENANT, RUN, -1, 20))
+        .isInstanceOf(ResponseStatusException.class)
+        .satisfies(
+            e ->
+                assertThat(((ResponseStatusException) e).getStatusCode())
+                    .isEqualTo(HttpStatus.BAD_REQUEST));
+    assertThatThrownBy(() -> service.listApprovals(TENANT, RUN, 0, 0))
+        .isInstanceOf(ResponseStatusException.class)
+        .satisfies(
+            e ->
+                assertThat(((ResponseStatusException) e).getStatusCode())
+                    .isEqualTo(HttpStatus.BAD_REQUEST));
+    verifyNoInteractions(approvalRepository, runRepository);
+  }
+
+  @Test
+  void list_approvals_clamps_the_page_size() {
+    stubRunExists();
+    when(approvalRepository.findPage(TENANT, RUN, 0, 100)).thenReturn(List.of());
+    when(approvalRepository.count(TENANT, RUN)).thenReturn(0L);
+
+    ApprovalPageDto page = service.listApprovals(TENANT, RUN, 0, 500);
+
+    // the oversized size never reaches the database unbounded
+    verify(approvalRepository).findPage(TENANT, RUN, 0, 100);
+    assertThat(page.size()).isEqualTo(100);
+  }
+
+  @Test
+  void list_approvals_computes_the_page_metadata() {
+    stubRunExists();
+    when(approvalRepository.findPage(TENANT, RUN, 20, 20)).thenReturn(List.of());
+    when(approvalRepository.count(TENANT, RUN)).thenReturn(45L);
+
+    ApprovalPageDto page = service.listApprovals(TENANT, RUN, 1, 20);
+
+    verify(approvalRepository).findPage(TENANT, RUN, 20, 20);
+    assertThat(page.totalElements()).isEqualTo(45);
+    assertThat(page.totalPages()).isEqualTo(3);
+    assertThat(page.hasNext()).isTrue();
+  }
+
+  @Test
+  void list_approvals_answers_503_when_no_database_is_configured() {
+    ApprovalService noDb =
+        new ApprovalService(
+            null, null, null, null, auditService, transitionService, outboxService, FIXED_CLOCK);
+
+    assertThatThrownBy(() -> noDb.listApprovals(TENANT, RUN, 0, 20))
+        .isInstanceOf(ResponseStatusException.class)
+        .satisfies(
+            e ->
+                assertThat(((ResponseStatusException) e).getStatusCode())
+                    .isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+  }
+
+  private void stubRunExists() {
+    when(runRepository.findRun(TENANT, RUN))
+        .thenReturn(
+            Optional.of(
+                new RunView(
+                    RUN,
+                    VERSION,
+                    WorkflowRunState.WAITING_FOR_APPROVAL,
+                    1,
+                    OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC))));
+  }
+
+  private static ApprovalSummaryRow summaryRow(
+      UUID id,
+      String status,
+      OffsetDateTime createdAt,
+      String requester,
+      OffsetDateTime expiry,
+      String decisionActor,
+      OffsetDateTime decisionAt,
+      String decisionComment) {
+    return new ApprovalSummaryRow(
+        id,
+        STEP,
+        status,
+        "Send the monthly financial report",
+        requester,
+        expiry,
+        createdAt,
+        decisionActor,
+        decisionAt,
+        decisionComment);
   }
 
   private static ApprovalRow pendingRow(UUID idempotencyKey) {
