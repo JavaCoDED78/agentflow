@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -46,6 +47,7 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -1562,6 +1564,364 @@ class WorkflowWorkerTest {
     // a mixed terminal / in-flight step set must not close the run: it stays RUNNING
     verify(transitionService, never())
         .transitionRun(any(), any(), any(), anyString(), any(), anyInt());
+  }
+
+  @Test
+  void a_due_retry_is_re_driven_and_executed_inline_on_re_claim() {
+    // S16-20 acceptance: an orphaned RETRY_WAIT step re-starts at re-claim once its backoff
+    // elapsed. The retry pass re-drives it through the fenced transition service, then runs its
+    // handler inline in this poll (the resolver only ever considers PENDING steps).
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("a", WorkflowStepState.RETRY_WAIT);
+    WorkflowGraph graph = new WorkflowGraph(List.of(node("a", "NOOP")), List.of());
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.RUNNING, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    // the step's backoff elapsed: the due-retry read returns it
+    when(stepRepository.findDueRetryWaitSteps(tenant, runId)).thenReturn(List.of("a"));
+    // the fenced re-drive moves the step back to RUNNING (the service's conditional update)
+    when(transitionService.reDriveRetryWaitStep(any(), any(), anyString(), anyString(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              if (stepState.get(inv.getArgument(2)) == WorkflowStepState.RETRY_WAIT) {
+                stepState.put(inv.getArgument(2), WorkflowStepState.RUNNING);
+                return true;
+              }
+              return false;
+            });
+    // a recording handler proves the re-driven step's handler ran inline in this poll
+    List<String> executed = new ArrayList<>();
+    StepHandler recording =
+        new StepHandler() {
+          @Override
+          public boolean supports(String nodeType) {
+            return "NOOP".equals(nodeType);
+          }
+
+          @Override
+          public StepResult handle(StepExecutionContext context) {
+            executed.add(context.stepKey());
+            return StepResult.succeeded("done");
+          }
+        };
+
+    WorkflowWorker worker = buildWorker(List.of(recording));
+
+    int processed = worker.pollOnce(tenant);
+
+    assertThat(processed).isEqualTo(1);
+    assertThat(executed).containsExactly("a");
+    assertThat(stepState.get("a")).isEqualTo(WorkflowStepState.SUCCEEDED);
+    // the re-drive is fenced on this claim's epoch and runs under the worker principal
+    verify(transitionService)
+        .reDriveRetryWaitStep(tenant, runId, "a", "agentflow-worker", LEASE_EPOCH);
+    // the run closes once the re-driven step succeeded (every step terminal)
+    verify(transitionService)
+        .transitionRun(
+            eq(tenant), eq(runId), eq(WorkflowRunState.SUCCEEDED), anyString(), any(), anyInt());
+  }
+
+  @Test
+  void a_re_drive_denial_is_contained_and_the_rest_of_the_run_is_still_driven() {
+    // S16-04 convention: a refused re-drive (stale epoch, lost race) never kills the drive of
+    // the rest of the run - the step is left untouched and retried by the next poll.
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("a", WorkflowStepState.RETRY_WAIT);
+    stepState.put("b", WorkflowStepState.PENDING);
+    WorkflowGraph graph =
+        new WorkflowGraph(List.of(node("a", "NOOP"), node("b", "NOOP")), List.of());
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.RUNNING, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    when(stepRepository.findDueRetryWaitSteps(tenant, runId)).thenReturn(List.of("a"));
+    // the re-drive is refused: the fence moved or another writer won the race
+    when(transitionService.reDriveRetryWaitStep(any(), any(), anyString(), anyString(), anyInt()))
+        .thenThrow(new ResponseStatusException(HttpStatus.CONFLICT));
+    List<String> executed = new ArrayList<>();
+    StepHandler recording =
+        new StepHandler() {
+          @Override
+          public boolean supports(String nodeType) {
+            return "NOOP".equals(nodeType);
+          }
+
+          @Override
+          public StepResult handle(StepExecutionContext context) {
+            executed.add(context.stepKey());
+            return StepResult.succeeded("done");
+          }
+        };
+
+    WorkflowWorker worker = buildWorker(List.of(recording));
+
+    int processed = worker.pollOnce(tenant);
+
+    assertThat(processed).isEqualTo(1);
+    // the denied step is left in RETRY_WAIT; the rest of the run is still driven to completion
+    assertThat(stepState.get("a")).isEqualTo(WorkflowStepState.RETRY_WAIT);
+    assertThat(stepState.get("b")).isEqualTo(WorkflowStepState.SUCCEEDED);
+    assertThat(executed).containsExactly("b");
+    // the retry pass did attempt the re-drive (the denial itself is contained above)
+    verify(transitionService)
+        .reDriveRetryWaitStep(tenant, runId, "a", "agentflow-worker", LEASE_EPOCH);
+  }
+
+  @Test
+  void a_re_drive_noop_skips_a_step_another_writer_already_re_drove() {
+    // Idempotency (invariant 3): the fenced re-drive is a conditional update - when another
+    // writer (or an earlier pass) already re-drove the step, it matches no row and the worker
+    // skips it: the handler must not run twice.
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("a", WorkflowStepState.RETRY_WAIT);
+    WorkflowGraph graph = new WorkflowGraph(List.of(node("a", "NOOP")), List.of());
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.RUNNING, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    when(stepRepository.findDueRetryWaitSteps(tenant, runId)).thenReturn(List.of("a"));
+    // the re-drive matched no row: the step was already re-driven (it stays RETRY_WAIT in this
+    // harness because only the service moves it)
+    when(transitionService.reDriveRetryWaitStep(any(), any(), anyString(), anyString(), anyInt()))
+        .thenReturn(false);
+    List<String> executed = new ArrayList<>();
+    StepHandler recording =
+        new StepHandler() {
+          @Override
+          public boolean supports(String nodeType) {
+            return "NOOP".equals(nodeType);
+          }
+
+          @Override
+          public StepResult handle(StepExecutionContext context) {
+            executed.add(context.stepKey());
+            return StepResult.succeeded("done");
+          }
+        };
+
+    WorkflowWorker worker = buildWorker(List.of(recording));
+
+    int processed = worker.pollOnce(tenant);
+
+    assertThat(processed).isEqualTo(1);
+    // the step is skipped: its handler never ran, and it stays where it was
+    assertThat(executed).isEmpty();
+    assertThat(stepState.get("a")).isEqualTo(WorkflowStepState.RETRY_WAIT);
+    verify(transitionService)
+        .reDriveRetryWaitStep(tenant, runId, "a", "agentflow-worker", LEASE_EPOCH);
+  }
+
+  @Test
+  void a_quiescent_drive_of_a_still_running_run_releases_the_lease() {
+    // S16-20 (D2): the drive went quiescent with a step parked in its retry backoff - no worker
+    // thread is working the run, so the lease is released (fenced on this claim's epoch) instead
+    // of being held until it expires: the next poll re-claims the run and re-drives the due
+    // retry (precedent: the approval pause releases the lease the same way, S11-03).
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("a", WorkflowStepState.RETRY_WAIT);
+    WorkflowGraph graph = new WorkflowGraph(List.of(node("a", "NOOP")), List.of());
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.RUNNING, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    // no retry is due yet: the due-retry read returns nothing
+    when(stepRepository.findDueRetryWaitSteps(tenant, runId)).thenReturn(List.of());
+    List<String> executed = new ArrayList<>();
+    StepHandler recording =
+        new StepHandler() {
+          @Override
+          public boolean supports(String nodeType) {
+            return "NOOP".equals(nodeType);
+          }
+
+          @Override
+          public StepResult handle(StepExecutionContext context) {
+            executed.add(context.stepKey());
+            return StepResult.succeeded("done");
+          }
+        };
+
+    WorkflowWorker worker = buildWorker(List.of(recording));
+
+    int processed = worker.pollOnce(tenant);
+
+    assertThat(processed).isEqualTo(1);
+    // the parked step is untouched and its handler never ran
+    assertThat(stepState.get("a")).isEqualTo(WorkflowStepState.RETRY_WAIT);
+    assertThat(executed).isEmpty();
+    // the run is not concluded (it stays RUNNING for the next poll) and its lease is released
+    verify(transitionService, never())
+        .transitionRun(any(), any(), any(), anyString(), any(), anyInt());
+    verify(runRepository).releaseLease(tenant, runId, LEASE_EPOCH);
+  }
+
+  @Test
+  void the_retry_pass_runs_after_the_orphan_reconciliation_pass() {
+    // Both passes run at re-claim, in order: the orphan reconciliation (S16-04) first, then the
+    // due-retry re-drive (S16-20) - the cancel drain keeps precedence over both.
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("b", WorkflowStepState.RUNNING);
+    stepState.put("c", WorkflowStepState.RETRY_WAIT);
+    WorkflowGraph graph =
+        new WorkflowGraph(List.of(node("b", "NOOP"), node("c", "NOOP")), List.of());
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.RUNNING, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    // the orphan pass re-queues the in-flight step; the retry pass re-drives the due retry
+    when(transitionService.reconcileOrphanedStep(any(), any(), anyString(), anyString(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              if ("b".equals(inv.getArgument(2))) {
+                stepState.put(inv.getArgument(2), WorkflowStepState.PENDING);
+                return true;
+              }
+              return false;
+            });
+    when(stepRepository.findDueRetryWaitSteps(tenant, runId)).thenReturn(List.of("c"));
+    when(transitionService.reDriveRetryWaitStep(any(), any(), anyString(), anyString(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              if (stepState.get(inv.getArgument(2)) == WorkflowStepState.RETRY_WAIT) {
+                stepState.put(inv.getArgument(2), WorkflowStepState.RUNNING);
+                return true;
+              }
+              return false;
+            });
+    List<String> executed = new ArrayList<>();
+    StepHandler recording =
+        new StepHandler() {
+          @Override
+          public boolean supports(String nodeType) {
+            return "NOOP".equals(nodeType);
+          }
+
+          @Override
+          public StepResult handle(StepExecutionContext context) {
+            executed.add(context.stepKey());
+            return StepResult.succeeded("done");
+          }
+        };
+
+    WorkflowWorker worker = buildWorker(List.of(recording));
+
+    int processed = worker.pollOnce(tenant);
+
+    assertThat(processed).isEqualTo(1);
+    // both steps conclude: the orphan is re-queued and driven, the due retry is re-driven inline
+    assertThat(stepState.get("b")).isEqualTo(WorkflowStepState.SUCCEEDED);
+    assertThat(stepState.get("c")).isEqualTo(WorkflowStepState.SUCCEEDED);
+    assertThat(executed).containsExactlyInAnyOrder("b", "c");
+    // the orphan pass runs before the retry pass
+    InOrder inOrder = inOrder(transitionService);
+    inOrder
+        .verify(transitionService)
+        .reconcileOrphanedStep(eq(tenant), eq(runId), eq("b"), anyString(), anyInt());
+    inOrder
+        .verify(transitionService)
+        .reDriveRetryWaitStep(eq(tenant), eq(runId), eq("c"), anyString(), anyInt());
   }
 
   private static WorkflowNode node(String id, String type) {

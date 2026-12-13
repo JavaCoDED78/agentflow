@@ -19,6 +19,10 @@ import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -124,23 +128,28 @@ class WorkflowStepRunRepositoryTest {
         .contains("AND s.status = ? AND s.lease_epoch = ?")
         // the attempt_started_at marker is managed in the same guarded write (invariant 6 /
         // ADR-011)
-        .contains("attempt_started_at = CASE");
+        .contains("attempt_started_at = CASE")
+        // the S16-20 retry deadline follows the same CASE pattern in the same guarded write
+        .contains("next_action_at = CASE WHEN ? THEN CAST(? AS timestamptz) ELSE NULL END");
     // drive the mocked setter so the bound arguments are recorded on the mock, then assert the
     // order
     setter.getValue().setValues(ps);
-    // SET next | begin attempt | complete attempt | error class | error summary | WHERE parent
-    // tenant | WHERE run | WHERE step_key | WHERE expected status | WHERE lease
+    // SET next | begin attempt | complete attempt | error class | error summary | retry deadline
+    // (park flag + value) | WHERE parent tenant | WHERE run | WHERE step_key | WHERE expected
+    // status | WHERE lease
     verify(ps).setString(1, WorkflowStepState.SUCCEEDED.name());
     verify(ps).setBoolean(2, false);
     verify(ps).setBoolean(3, true);
-    // binds 4 and 5 are the (null here) error metadata from the 6-arg overload;
-    // tenant/run/step_key/
-    // expected status / lease follow at 6..10
-    verify(ps).setObject(6, tenant);
-    verify(ps).setObject(7, runId);
-    verify(ps).setString(8, stepKey);
-    verify(ps).setString(9, WorkflowStepState.RUNNING.name());
-    verify(ps).setInt(10, 5);
+    // binds 4 and 5 are the (null here) error metadata from the 6-arg overload; bind 6 is the
+    // RETRY_WAIT park flag (false here) and bind 7 the deadline value (null here);
+    // tenant/run/step_key/expected status / lease follow at 8..12
+    verify(ps).setBoolean(6, false);
+    verify(ps).setNull(7, Types.TIMESTAMP_WITH_TIMEZONE);
+    verify(ps).setObject(8, tenant);
+    verify(ps).setObject(9, runId);
+    verify(ps).setString(10, stepKey);
+    verify(ps).setString(11, WorkflowStepState.RUNNING.name());
+    verify(ps).setInt(12, 5);
   }
 
   @Test
@@ -182,7 +191,7 @@ class WorkflowStepRunRepositoryTest {
     verify(ps).setString(1, WorkflowStepState.FAILED.name());
     verify(ps).setString(4, "transient_infra");
     verify(ps).setString(5, "java.net.ConnectException: connection refused");
-    verify(ps).setInt(10, 5);
+    verify(ps).setInt(12, 5);
   }
 
   @Test
@@ -215,12 +224,116 @@ class WorkflowStepRunRepositoryTest {
     // fault the previous failed attempt recorded untouched
     verify(ps).setString(eq(4), isNull());
     verify(ps).setString(eq(5), isNull());
+    // S16-20: entering RETRY_WAIT sets the park flag (bind 6); with no deadline value the CASE
+    // still binds NULL (bind 7)
+    verify(ps).setBoolean(eq(6), eq(true));
+    verify(ps).setNull(eq(7), eq(Types.TIMESTAMP_WITH_TIMEZONE));
     // the run is still scoped and guarded exactly like any other step write (invariants 1 and 4)
-    verify(ps).setObject(eq(6), any());
-    verify(ps).setObject(eq(7), any());
-    verify(ps).setString(eq(8), eq("tool_call"));
-    verify(ps).setString(eq(9), eq(WorkflowStepState.RUNNING.name()));
-    verify(ps).setInt(eq(10), eq(5));
+    verify(ps).setObject(eq(8), any());
+    verify(ps).setObject(eq(9), any());
+    verify(ps).setString(eq(10), eq("tool_call"));
+    verify(ps).setString(eq(11), eq(WorkflowStepState.RUNNING.name()));
+    verify(ps).setInt(eq(12), eq(5));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void transition_into_retry_wait_binds_the_backoff_deadline() throws SQLException {
+    // S16-20: a retryable fault parks the step in RETRY_WAIT with its backoff deadline — the
+    // deadline rides the same conditional update as the state (one durable fact, invariants 3/4).
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowStepRunRepository repo = new WorkflowStepRunRepository(jdbc);
+    PreparedStatement ps = mock(PreparedStatement.class);
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    ArgumentCaptor<PreparedStatementSetter> setter =
+        ArgumentCaptor.forClass(PreparedStatementSetter.class);
+    when(jdbc.update(anyString(), any(PreparedStatementSetter.class))).thenReturn(1);
+    Instant deadline = Instant.parse("2026-12-13T00:00:02Z");
+
+    repo.transition(
+        UUID.randomUUID(),
+        UUID.randomUUID(),
+        "tool_call",
+        WorkflowStepState.RUNNING,
+        5,
+        WorkflowStepState.RETRY_WAIT,
+        "transient_infra",
+        "connection refused",
+        deadline);
+
+    verify(jdbc).update(sql.capture(), setter.capture());
+    // the deadline column follows the attempt_started_at CASE pattern in the same guarded write
+    assertThat(sql.getValue())
+        .contains("next_action_at = CASE WHEN ? THEN CAST(? AS timestamptz) ELSE NULL END");
+    setter.getValue().setValues(ps);
+    // bind 6 is the park flag (true: the step enters RETRY_WAIT), bind 7 the deadline value
+    verify(ps).setBoolean(6, true);
+    verify(ps).setObject(7, OffsetDateTime.ofInstant(deadline, ZoneOffset.UTC));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void transition_leaving_retry_wait_clears_the_deadline() throws SQLException {
+    // S16-20: leaving RETRY_WAIT (the re-drive to RUNNING, or a terminal outcome) clears the
+    // deadline back to NULL — the column is non-NULL only while the step waits.
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowStepRunRepository repo = new WorkflowStepRunRepository(jdbc);
+    PreparedStatement ps = mock(PreparedStatement.class);
+    ArgumentCaptor<PreparedStatementSetter> setter =
+        ArgumentCaptor.forClass(PreparedStatementSetter.class);
+    when(jdbc.update(anyString(), any(PreparedStatementSetter.class))).thenReturn(1);
+
+    repo.transition(
+        UUID.randomUUID(),
+        UUID.randomUUID(),
+        "tool_call",
+        WorkflowStepState.RETRY_WAIT,
+        5,
+        WorkflowStepState.RUNNING,
+        null,
+        null,
+        null);
+
+    verify(jdbc).update(anyString(), setter.capture());
+    setter.getValue().setValues(ps);
+    // bind 6 is the park flag (false: the step leaves RETRY_WAIT), so the CASE clears the column;
+    // bind 7 binds NULL (the value is unused when the flag is false)
+    verify(ps).setBoolean(6, false);
+    verify(ps).setNull(7, Types.TIMESTAMP_WITH_TIMEZONE);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void find_due_retry_wait_steps_selects_elapsed_deadlines_of_the_run() throws SQLException {
+    // S16-20: the re-drive read — the run's RETRY_WAIT steps whose backoff deadline has elapsed
+    // (SQL now(), the repository convention), scoped to the tenant through the run join
+    // (invariant 1: the step row carries no tenant_id of its own) and ordered deterministically.
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowStepRunRepository repo = new WorkflowStepRunRepository(jdbc);
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    // drive the row mapper through a fake result set, so the query's mapping is asserted too
+    when(jdbc.query(anyString(), any(RowMapper.class), any(), any()))
+        .thenAnswer(
+            inv -> {
+              RowMapper<String> mapper = inv.getArgument(1);
+              ResultSet rs = mock(ResultSet.class);
+              when(rs.getString("step_key")).thenReturn("tool_call");
+              return List.of(mapper.mapRow(rs, 0));
+            });
+
+    List<String> due = repo.findDueRetryWaitSteps(tenant, runId);
+
+    assertThat(due).containsExactly("tool_call");
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    verify(jdbc).query(sql.capture(), any(RowMapper.class), eq(runId), eq(tenant));
+    assertThat(sql.getValue())
+        .contains("JOIN workflow_runs r")
+        .contains("r.tenant_id = ?")
+        .contains("status = 'RETRY_WAIT'")
+        .contains("next_action_at IS NOT NULL")
+        .contains("next_action_at <= now()")
+        .contains("ORDER BY s.step_key");
   }
 
   /**

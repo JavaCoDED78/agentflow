@@ -358,20 +358,63 @@ with bounded backoff) and **permanent** (terminate):
 
 Only transient classes route through `RETRY_WAIT` (`RUNNING → RETRY_WAIT → RUNNING`); permanent
 classes go straight to `FAILED`. The **retry policy** (`workflowexecution.domain.RetryPolicy`,
-`S07-10`) computes the capped, optionally-jittered exponential backoff and the next retry instant;
-it never sleeps — the worker stores `nextAttemptTime` and checks `now >= it` instead of busy-looping
+`S07-10`) computes the capped, optionally-jittered exponential backoff; it never sleeps — the
+deadline is materialized on the step row and checked on poll / re-claim instead of busy-looping
 (invariant 10: the reference instant and jitter source are injected, so backoff is reproducible in
-tests). The classifier decides *whether* to retry against the policy's *how*.
+tests). The classifier decides *whether* to retry against the policy's *how*. The wiring itself —
+the deadline write/clear contract and the re-drive trigger — is `S16-20`
+([`ADR-032`](../adr/ADR-032-step-retry-redrive.md)), §7.1 below.
 
 Configuration (all validated; an invalid combination fails boot via `RetryPolicy.of`):
 
 | Parameter (key) | Default | Meaning |
 |---|---|---|
-| `retry.max-attempts` (`agentflow.worker.retry.max-attempts`) | `3` | Initial attempt plus retries before a permanent failure. |
-| `retry.base-delay-seconds` | `1` | Delay before the first retry (`multiplier^0`). |
-| `retry.multiplier` | `2.0` | Exponential growth factor (≥ 1.0). |
+| `retry.max-attempts` (`agentflow.worker.retry.max-attempts`) | `3` | Policy-level attempt bound. It does **not** cap step retries (`S16-20` D3): the step path is bounded by the per-run retry budget (`agentflow.execution.max-retries`, `S11-13`) + the time budgets. |
+| `retry.base-delay-seconds` | `1` | Delay before the first retry (`multiplier^0`). Feeds the step's `RETRY_WAIT` deadline (`S16-20`). |
+| `retry.multiplier` | `2.0` | Exponential growth factor (≥ 1.0). Feeds the step's `RETRY_WAIT` deadline (`S16-20`). |
 | `retry.max-delay-seconds` | `60` | Every backoff is capped to this (≥ base delay). |
 | `retry.jitter` | `true` | Full jitter applied (reduces a thundering herd). |
+
+The backoff parameters (`base-delay-seconds`, `multiplier`, `max-delay-seconds`, `jitter`) now
+compute the step's `RETRY_WAIT` deadline (`S16-20`, [`ADR-032`](../adr/ADR-032-step-retry-redrive.md)):
+the faulting transition writes
+`deadline = clock + delayMillisForAttempt(MAX(attempt))` into
+`workflow_step_runs.next_action_at` (migration [`V3_3_33__add_step_next_action_at.sql`](../../apps/agentflow-app/src/main/resources/migrations/V3_3_33__add_step_next_action_at.sql)).
+No `agentflow.worker.retry.*` overrides ship in `application*.yml` — the defaults above apply.
+
+### 7.1 The deadline is durable — the re-drive (`S16-20`, [`ADR-032`](../adr/ADR-032-step-retry-redrive.md))
+
+The Sprint-7 intent — "the worker stores the returned instant … and checks
+`now >= nextAttemptTime` instead of busy-looping" — never landed: `RetryPolicy` was built for this
+wiring, but no step path stored or checked a deadline, so a step parked in `RETRY_WAIT` was
+invisible to every drive path and the run stayed `RUNNING` until a budget killed it. `S16-20`
+closed the gap:
+
+- **Deadline write/clear contract.** On a retryable fault the single transition service computes
+  the deadline — injectable `Clock` + `RetryPolicy.delayMillisForAttempt(MAX(attempt) from the
+  attempt history)` — and writes it in the **same conditional UPDATE** as the state:
+  `workflow_step_runs.next_action_at` (nullable; non-NULL only while `status = 'RETRY_WAIT'`). Any
+  transition leaving `RETRY_WAIT` (re-drive, or terminal) clears it. One transaction (invariants
+  3/4). No index: per-run step cardinality is small and the existing `(run_id, created_at)` index
+  covers the run join.
+- **Trigger.** The worker's `reconcileDueRetries` pass on poll / re-claim — right after the `S16-04`
+  orphan reconciliation ([`ADR-031`](../adr/ADR-031-step-reclaim-reconciliation.md)) and before the
+  drive — re-drives exactly the due steps (`next_action_at <= now()`, tenant-scoped through the
+  run) through the same transition service: `RETRY_WAIT → RUNNING`, fenced on the claimed
+  `lease_epoch` (invariant 5; a stale owner is refused `409` before any write, contained + logged),
+  event `step.retry-due`, fresh attempt in history, handler executed inline. A repeat is an
+  idempotent no-op (invariant 3). There is no per-step attempt cap (D3): the per-run retry budget
+  (`agentflow.execution.max-retries`) + time budgets bound the loop.
+- **Lease release after a quiescent drive (D2).** When a successful drive ends quiescent with the
+  run still `RUNNING` (a backoff still waiting), the worker releases the run lease via the existing
+  fenced `releaseLease` (owner + epoch; precedent: the approval pause) — so a parked run is
+  immediately claimable and **re-drive latency ≈ poll interval, not lease duration** (spike-measured:
+  a parked run held its lease 3172 ms under tuned props; fenced release → immediate re-claim,
+  epoch 1→2).
+- **At-least-once, never exactly-once.** A re-driven step whose side effect already ran may execute
+  twice after a crash (invariant 3, [`ADR-003`](../adr/ADR-003-at-least-once-idempotency.md)): the
+  attempt history + the `step.retry-due` event make the repeat visible. No live-stack verification
+  seam exists (spike M5) — acceptance is proved at the unit + integration-test tiers only.
 
 ---
 
@@ -451,6 +494,9 @@ recovery proves.
 
 - **Lease model (the decision)** — [`ADR-011-workflow-run-lease.md`](../adr/ADR-011-workflow-run-lease.md)
   (`S07-01`); the `S07-02`…`S07-09` work that implements it.
+- **Retry re-drive (the decision)** — [`ADR-032-step-retry-redrive.md`](../adr/ADR-032-step-retry-redrive.md)
+  (`S16-20`): the drive-loop trigger, the step-level deadline column and the lease release after a
+  quiescent non-terminal drive (§7.1).
 - **Run / step state machines** — [`run-state-machine.md`](run-state-machine.md) (`S05-01`),
   [`step-state-machine.md`](step-state-machine.md) (`S05-02`).
 - **Single transition service** — [`error-taxonomy.md`](error-taxonomy.md) (retry vs permanent) and
@@ -468,4 +514,5 @@ recovery proves.
   [`V3_3_13__add_lease_until_index.sql`](../../apps/agentflow-app/src/main/resources/migrations/V3_3_13__add_lease_until_index.sql),
   [`V3_3_14__add_step_attempt_timestamps.sql`](../../apps/agentflow-app/src/main/resources/migrations/V3_3_14__add_step_attempt_timestamps.sql),
   [`V3_3_15__add_step_checkpoint_outputs.sql`](../../apps/agentflow-app/src/main/resources/migrations/V3_3_15__add_step_checkpoint_outputs.sql),
-  [`V3_3_16__create_step_attempt_history.sql`](../../apps/agentflow-app/src/main/resources/migrations/V3_3_16__create_step_attempt_history.sql).
+  [`V3_3_16__create_step_attempt_history.sql`](../../apps/agentflow-app/src/main/resources/migrations/V3_3_16__create_step_attempt_history.sql),
+  [`V3_3_33__add_step_next_action_at.sql`](../../apps/agentflow-app/src/main/resources/migrations/V3_3_33__add_step_next_action_at.sql).

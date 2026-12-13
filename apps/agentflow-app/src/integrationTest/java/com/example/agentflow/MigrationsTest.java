@@ -74,7 +74,8 @@ class MigrationsTest {
               "3.3.0", "3.3.1", "3.3.2", "3.3.3", "3.3.4", "3.3.5", "3.3.6", "3.3.7", "3.3.8",
               "3.3.9", "3.3.10", "3.3.11", "3.3.12", "3.3.13", "3.3.14", "3.3.15", "3.3.16",
               "3.3.17", "3.3.18", "3.3.19", "3.3.20", "3.3.21", "3.3.22", "3.3.23", "3.3.24",
-              "3.3.25", "3.3.26", "3.3.27", "3.3.28", "3.3.29", "3.3.30", "3.3.31", "3.3.32");
+              "3.3.25", "3.3.26", "3.3.27", "3.3.28", "3.3.29", "3.3.30", "3.3.31", "3.3.32",
+              "3.3.33");
     }
   }
 
@@ -188,6 +189,21 @@ class MigrationsTest {
     // S07-06: the marker is nullable (NULL = not started / finished; non-NULL = in flight).
     assertThat(nullableColumn("workflow_step_runs", "attempt_started_at")).isTrue();
     assertThat(columnComment("workflow_step_runs", "attempt_started_at")).contains("S07-06");
+  }
+
+  /**
+   * The {@code next_action_at} retry deadline {@code S16-20} adds to {@code workflow_step_runs} is
+   * nullable: a step that is not waiting for a retry keeps {@code NULL}, so the deadline carries
+   * meaning only while the step is parked in {@code RETRY_WAIT} (the migration's contract: the
+   * column is non-NULL only while the step waits). The column comment attributes it to S16-20 /
+   * {@code workflowexecution}.
+   */
+  @Test
+  void step_retry_deadline_is_nullable_and_attributed() throws SQLException {
+    // S16-20: the deadline is nullable (NULL = not waiting for a retry; non-NULL = the RETRY_WAIT
+    // backoff deadline).
+    assertThat(nullableColumn("workflow_step_runs", "next_action_at")).isTrue();
+    assertThat(columnComment("workflow_step_runs", "next_action_at")).contains("S16-20");
   }
 
   /**

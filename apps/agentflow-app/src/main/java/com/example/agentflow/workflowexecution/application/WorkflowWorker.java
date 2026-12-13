@@ -464,8 +464,20 @@ public class WorkflowWorker implements DisposableBean {
     // the run the moment a per-run hard limit is reached.
     RunExecutionMonitor monitor = new RunExecutionMonitor(executionLimits, clock);
     try {
+      // S16-20: a step parked in RETRY_WAIT whose backoff has elapsed is re-driven at this re-claim
+      // (the readiness resolver only ever considers PENDING steps). The pass runs after the
+      // orphan reconciliation — both are re-claim reconciliation — and before the drive, so a due
+      // retry executes in the same poll that re-claimed the run.
+      reconcileDueRetries(tenantId, runId, graph, owner, epoch, monitor);
       executeUntilQuiesced(tenantId, runId, graph, owner, epoch, monitor);
-      reconcileRun(tenantId, runId, epoch);
+      boolean runClosed = reconcileRun(tenantId, runId, epoch);
+      // S16-20 (D2): a quiescent drive that left the run non-terminal (a retry backoff still
+      // waiting) must not hold the lease until it expires — the approval-pause precedent above
+      // releases it; release it here too, fenced on this claim's epoch, so the next poll (or
+      // another worker) picks the run up immediately.
+      if (!runClosed && runIsStillRunning(tenantId, runId)) {
+        releaseRunLease(tenantId, runId, epoch);
+      }
     } catch (RunExecutionLimitExceeded limitEx) {
       // The worker already failed the current step and closed the run to a documented, controlled
       // {@code FAILED} in {@link #failRunDueToLimit}: count the run as progressed this poll and do
@@ -519,6 +531,73 @@ public class WorkflowWorker implements DisposableBean {
             "run {} step {} re-queue refused ({}): the step is not this owner's to reconcile",
             runId,
             row.stepKey(),
+            refused.getStatusCode());
+      }
+    }
+  }
+
+  /**
+   * Re-drive pass for due retries (S16-20): every step of the run parked in {@code RETRY_WAIT}
+   * whose backoff deadline has elapsed is moved back to {@code RUNNING} through the single
+   * transition service (fenced on this claim's epoch) and its handler runs inline in this poll. The
+   * readiness resolver only ever considers {@code PENDING} steps, so without this pass a parked
+   * step is never re-driven until some other event wakes the run — the run would hang in RUNNING
+   * until its lease expired.
+   *
+   * <p>The pass runs at this re-claim right after the orphan reconciliation (S16-04): both are
+   * re-claim reconciliation, and the cooperative cancellation drain keeps precedence over both. A
+   * refused re-drive (a stale epoch, a lost race) is contained exactly like a refused re-queue: it
+   * does not kill the drive of the rest of the run, and the next poll retries it (at-least-once,
+   * invariant 3). A re-drive that matches no row is an idempotent no-op: the step was already
+   * re-driven or moved by another writer, and its handler does not run twice (invariant 3 — the
+   * transition service decides; the worker never promises exactly-once).
+   */
+  private void reconcileDueRetries(
+      UUID tenantId,
+      UUID runId,
+      WorkflowGraph graph,
+      UUID owner,
+      int leaseEpoch,
+      RunExecutionMonitor monitor) {
+    List<String> dueSteps = stepRepository.findDueRetryWaitSteps(tenantId, runId);
+    if (dueSteps.isEmpty()) {
+      return;
+    }
+    Map<String, WorkflowNode> nodes = byId(graph);
+    Map<String, String> outputs =
+        new LinkedHashMap<>(stepRepository.findStepOutputs(tenantId, runId));
+    // Same containment as the drive pass: a storage fault leaves the re-drives for the next poll
+    // (a transient outage must never close the run).
+    try {
+      outputs.putAll(
+          checkpointAdapter.loadExternalOutputs(tenantId, runId, STEP_OUTPUT_SCHEMA_VERSION));
+    } catch (ObjectStorageException e) {
+      log.warn(
+          "external checkpoints unavailable this pass ({}); leaving run {} retries for the next poll",
+          e.code(),
+          runId);
+      return;
+    }
+    for (String stepKey : dueSteps) {
+      try {
+        boolean reDriven =
+            transitionService.reDriveRetryWaitStep(tenantId, runId, stepKey, actor, leaseEpoch);
+        if (reDriven) {
+          log.info(
+              "run {} step {} retry backoff elapsed: re-driven to RUNNING for re-execution",
+              runId,
+              stepKey);
+          // The step is RUNNING (the fenced re-drive moved it): its handler runs inline, exactly
+          // as in the drive pass — a fault is contained by runHandler itself (S07-11).
+          runHandler(tenantId, runId, stepKey, nodes, outputs, owner, leaseEpoch, monitor);
+        }
+      } catch (ResponseStatusException refused) {
+        // Contained exactly like the orphan reconciliation's refusals (S16-04): the step is left
+        // where it is and retried by the next poll; the rest of the run is still driven.
+        log.warn(
+            "run {} step {} re-drive refused ({}): left for the next poll",
+            runId,
+            stepKey,
             refused.getStatusCode());
       }
     }
@@ -703,6 +782,24 @@ public class WorkflowWorker implements DisposableBean {
       RunExecutionMonitor monitor) {
     transitionStep(tenantId, runId, stepKey, WorkflowStepState.READY, "step.ready", leaseEpoch);
     transitionStep(tenantId, runId, stepKey, WorkflowStepState.RUNNING, "step.running", leaseEpoch);
+    runHandler(tenantId, runId, stepKey, nodes, outputs, owner, leaseEpoch, monitor);
+  }
+
+  /**
+   * Executes and concludes one {@code RUNNING} step through the state machine (SUCCEEDED /
+   * RETRY_WAIT / FAILED), then checkpoints its output on success. The retry pass (S16-20) calls
+   * this directly for a re-driven step: the fenced re-drive already moved it to {@code RUNNING}, so
+   * there is no PENDING → READY → RUNNING scheduling here.
+   */
+  private void runHandler(
+      UUID tenantId,
+      UUID runId,
+      String stepKey,
+      Map<String, WorkflowNode> nodes,
+      Map<String, String> outputs,
+      UUID owner,
+      int leaseEpoch,
+      RunExecutionMonitor monitor) {
     WorkflowNode node = nodes.get(stepKey);
     // S11-03 — the HUMAN_APPROVAL boundary: a HUMAN_APPROVAL node stops the step and the run at a
     // side-effect boundary. It records the durable approval (the checkpoint of where execution
@@ -1010,30 +1107,35 @@ public class WorkflowWorker implements DisposableBean {
   }
 
   /**
-   * Release the run's lease after the pause (S11-03), best-effort. A {@link
-   * com.example.agentflow.workflowexecution.domain.ConflictException} means the lease moved (the
-   * run was re-claimed by another writer in the gap between the step and the release — a race the
-   * fenced update refuses) or the run is already leaseless; in either case the run is not ours to
-   * release, and the pause is durable regardless. It is never treated as a failure — releasing the
-   * lease is idempotent: releasing an already-released lease is a no-op (invariant 3: the pause is
-   * recorded once and observed; the lease release is a best-effort cleanup).
+   * Release the run's lease best-effort (S11-03 approval pause; S16-20 quiescent drive of a still
+   * RUNNING run). A {@link com.example.agentflow.workflowexecution.domain.ConflictException} means
+   * the lease moved (the run was re-claimed by another writer in the gap between the step and the
+   * release — a race the fenced update refuses) or the run is already leaseless; in either case the
+   * run is not ours to release. It is never treated as a failure — releasing the lease is
+   * idempotent: releasing an already-released lease is a no-op (invariant 3: the state is recorded
+   * once and observed; the lease release is a best-effort cleanup).
    */
   private void releaseRunLease(UUID tenantId, UUID runId, int leaseEpoch) {
     try {
       runRepository.releaseLease(tenantId, runId, leaseEpoch);
     } catch (com.example.agentflow.workflowexecution.domain.ConflictException e) {
-      log.debug(
-          "run {} lease release denied during human-approval pause: {}", runId, e.getMessage());
+      log.debug("run {} lease release denied: {}", runId, e.getMessage());
     }
   }
 
-  /** Reconcile the run state once its steps are quiescent (S07-08). */
-  private void reconcileRun(UUID tenantId, UUID runId, int leaseEpoch) {
+  /**
+   * Reconcile the run state once its steps are quiescent (S07-08).
+   *
+   * @return {@code true} when the run was closed to a terminal state by this reconciliation, {@code
+   *     false} when work is still pending (an approval pause, a retry backoff, or simply not yet
+   *     ready) and the run is left {@code RUNNING} for the next poll
+   */
+  private boolean reconcileRun(UUID tenantId, UUID runId, int leaseEpoch) {
     List<StepStatusRow> statuses = stepRepository.findStepStatuses(tenantId, runId);
     if (statuses.stream().anyMatch(s -> !s.status().isTerminal())) {
       // Work still pending (an approval pause, a retry backoff, or simply not yet ready): leave the
       // run RUNNING for the next poll rather than concluding it prematurely.
-      return;
+      return false;
     }
     boolean allSucceeded =
         statuses.stream().allMatch(s -> WorkflowStepState.SUCCEEDED.equals(s.status()));
@@ -1047,13 +1149,25 @@ public class WorkflowWorker implements DisposableBean {
             .orElse(false);
     if (cancelling) {
       transitionRun(tenantId, runId, WorkflowRunState.CANCELLED, "run.cancelled", leaseEpoch);
-      return;
+      return true;
     }
     if (allSucceeded) {
       transitionRun(tenantId, runId, WorkflowRunState.SUCCEEDED, "run.finished", leaseEpoch);
     } else {
       transitionRun(tenantId, runId, WorkflowRunState.FAILED, "run.failed", leaseEpoch);
     }
+    return true;
+  }
+
+  /**
+   * @return {@code true} when the run is still {@code RUNNING} — a fresh read: the drive (or a
+   *     concurrent writer) may have moved it since the claim.
+   */
+  private boolean runIsStillRunning(UUID tenantId, UUID runId) {
+    return runRepository
+        .findRun(tenantId, runId)
+        .map(view -> WorkflowRunState.RUNNING.equals(view.status()))
+        .orElse(false);
   }
 
   /**
