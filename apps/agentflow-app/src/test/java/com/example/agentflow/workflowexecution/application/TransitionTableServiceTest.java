@@ -173,7 +173,12 @@ class TransitionTableServiceTest {
         // S07-12: a step backoff-waiting for a retry drains to CANCELLED when the run is
         // cancelled (cancel precedence over a pending retry).
         new StepEdge(
-            16, WorkflowStepState.RETRY_WAIT, WorkflowStepState.CANCELLED, "run.cancelled"));
+            16, WorkflowStepState.RETRY_WAIT, WorkflowStepState.CANCELLED, "run.cancelled"),
+        // S16-04 / ADR-031: the re-claim reconciliation re-queues orphaned in-flight steps of a
+        // re-claimed run back to PENDING so the resolver re-drives them (the killed attempt of a
+        // RUNNING orphan is concluded INCOMPLETE by reconcileOrphanedStep, not here).
+        new StepEdge(17, WorkflowStepState.RUNNING, WorkflowStepState.PENDING, "step.requeued"),
+        new StepEdge(18, WorkflowStepState.READY, WorkflowStepState.PENDING, "step.requeued"));
   }
 
   @ParameterizedTest(name = "step guard {0}: {1} -> {2} via {3}")
@@ -249,7 +254,9 @@ class TransitionTableServiceTest {
         // a step must be READY before a worker claims it; no edge skips READY.
         new StepEdge(-4, WorkflowStepState.PENDING, WorkflowStepState.RUNNING, "step.started"),
         new StepEdge(-5, WorkflowStepState.READY, WorkflowStepState.SUCCEEDED, "step.succeeded"),
-        new StepEdge(-6, WorkflowStepState.RUNNING, WorkflowStepState.PENDING, "step.schedulable"),
+        // a RUNNING step never steps back to READY; its only way out of RUNNING is a forward or
+        // terminal transition (or the ADR-031 reconciliation re-queue to PENDING, allowed).
+        new StepEdge(-6, WorkflowStepState.RUNNING, WorkflowStepState.READY, "step.started"),
         new StepEdge(-7, WorkflowStepState.RETRY_WAIT, WorkflowStepState.SUCCEEDED, "run.finished"),
         new StepEdge(
             -8, WorkflowStepState.WAITING_FOR_APPROVAL, WorkflowStepState.SKIPPED, "step.skipped"));

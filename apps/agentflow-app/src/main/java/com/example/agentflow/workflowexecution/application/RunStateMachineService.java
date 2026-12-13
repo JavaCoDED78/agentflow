@@ -474,6 +474,107 @@ public class RunStateMachineService {
   }
 
   /**
+   * Re-claim reconciliation of an orphaned in-flight step (S16-04, G1 / ADR-031): re-queue a step
+   * whose previous owner died mid-flight so the readiness resolver re-judges and re-drives it.
+   *
+   * <p>A worker that dies between committing {@code PENDING -> READY} and concluding its attempt
+   * leaves the step {@code RUNNING} (its crash-window marker {@code attempt_started_at} is set) or
+   * {@code READY}; the resolver only ever considers {@code PENDING} steps, so without this pass the
+   * orphan is never re-driven and the run hangs in {@code RUNNING}. The worker that re-claims the
+   * run calls this for each such step before driving it.
+   *
+   * <p>Exactly what happens, in one transaction:
+   *
+   * <ul>
+   *   <li>the step is read through the tenant-scoped lookup (a cross-tenant id is a {@code 404},
+   *       indistinguishable from missing — invariant 1);
+   *   <li>only {@code RUNNING} and {@code READY} steps are orphans: every other state is owned by
+   *       the state machine, not by a dead worker (terminal, approval-paused, retry-waiting), and
+   *       an already-{@code PENDING} step is the no-op of a duplicate pass;
+   *   <li>the write is fenced on the caller's claimed {@code lease_epoch} (invariant 5, ADR-011): a
+   *       stale owner is refused ({@code 409}) before any write, so only the current lease holder
+   *       reconciles its run's orphans;
+   *   <li>the step moves back to {@code PENDING} through the same conditional update every other
+   *       transition uses (invariant 4), which also clears the crash-window marker;
+   *   <li>the killed attempt of a {@code RUNNING} orphan is concluded in the attempt history as
+   *       {@code INCOMPLETE} (S07-14, {@link AttemptRecord#OUTCOME_INCOMPLETE}) — recorded as
+   *       visible-but-unfinished, never as a fabricated success; a {@code READY} orphan never
+   *       started an attempt, so no history row is touched.
+   * </ul>
+   *
+   * <p>Idempotent: a repeat pass (or a duplicate re-claim) finds the step {@code PENDING} and is a
+   * no-op. Reconciliation never opens a new attempt — the re-drive begins it through the normal
+   * {@code READY -> RUNNING} path — and never promises exactly-once execution of the step's side
+   * effect (invariant 6: an external call is not exactly-once; the ambiguous attempt stays visible
+   * as {@code INCOMPLETE}).
+   *
+   * @param tenantId the owning tenant (from the verified context — invariant 1)
+   * @param runId the run the worker just re-claimed
+   * @param stepKey the graph node the orphaned step runs
+   * @param actor the re-claiming worker's stable service identity (recorded in the event payload)
+   * @param expectedLeaseEpoch the {@code lease_epoch} the caller's successful claim returned
+   * @return {@code true} when the orphan was re-queued, {@code false} when there was nothing to do
+   * @throws IllegalArgumentException {@code expectedLeaseEpoch} is not a positive epoch
+   * @throws ResponseStatusException {@code 503} if no database is configured, {@code 404} if no
+   *     step matches for this tenant, {@code 409} if the step's fence no longer matches the claimed
+   *     epoch (a stale owner) or the conditional update matched no row (another writer won)
+   */
+  @Transactional
+  public boolean reconcileOrphanedStep(
+      UUID tenantId, UUID runId, String stepKey, String actor, int expectedLeaseEpoch) {
+    requireRepository(stepRepository);
+    StepStateSnapshot current =
+        stepRepository
+            .findState(tenantId, runId, stepKey)
+            .orElseThrow(
+                () ->
+                    new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "step '"
+                            + stepKey
+                            + "' on run "
+                            + runId
+                            + " was not found for this tenant"));
+
+    WorkflowStepState from = current.status();
+    // Only a genuinely in-flight step can be orphaned at re-claim. Every other state is owned by
+    // the state machine (terminal, approval-paused, retry-waiting) or is the no-op of a duplicate
+    // pass (already PENDING): reconciliation never touches them (idempotency).
+    if (from != WorkflowStepState.RUNNING && from != WorkflowStepState.READY) {
+      return false;
+    }
+    requireClaimedEpoch(
+        expectedLeaseEpoch, current.leaseEpoch(), "step '" + stepKey + "' on run " + runId);
+
+    applyStepTransition(
+        runId, tenantId, stepKey, from, expectedLeaseEpoch, WorkflowStepState.PENDING);
+    // The killed attempt of a RUNNING orphan is concluded as INCOMPLETE — visible-but-unfinished,
+    // never a fabricated success (S07-14). A READY orphan never started an attempt: nothing to
+    // conclude. A null history repository (the DB-less skeleton, S01-02) is a no-op, mirroring
+    // {@link #recordStepAttempt}.
+    if (from == WorkflowStepState.RUNNING && attemptHistoryRepository != null) {
+      try {
+        attemptHistoryRepository.concludeAttempt(
+            tenantId, runId, stepKey, AttemptRecord.OUTCOME_INCOMPLETE, null, null);
+      } catch (ConflictException e) {
+        throw new ResponseStatusException(
+            HttpStatus.CONFLICT,
+            "attempt history for step '" + stepKey + "' on run " + runId + " is out of date");
+      }
+    }
+    appendStepEvent(
+        tenantId,
+        runId,
+        current.stepId(),
+        stepKey,
+        from,
+        WorkflowStepState.PENDING,
+        "step.requeued",
+        actor);
+    return true;
+  }
+
+  /**
    * Shared flow for the run transition variants (fresh-read and claimed-epoch). Reads the current
    * state through a tenant-scoped lookup (a cross-tenant id is a {@code 404}), asserts the {@code
    * from -> to} edge (a forbidden pair is a {@code 400}) and — for the claimed-epoch variants —

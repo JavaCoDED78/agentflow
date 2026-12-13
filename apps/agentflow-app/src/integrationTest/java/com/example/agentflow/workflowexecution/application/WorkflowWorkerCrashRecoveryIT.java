@@ -1,6 +1,7 @@
 package com.example.agentflow.workflowexecution.application;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.groups.Tuple.tuple;
 
 import com.example.agentflow.audit.application.AuditService;
 import com.example.agentflow.audit.persistence.AuditRepository;
@@ -16,8 +17,10 @@ import com.example.agentflow.workflowexecution.domain.StepHandler;
 import com.example.agentflow.workflowexecution.domain.StepResult;
 import com.example.agentflow.workflowexecution.domain.WorkflowRunState;
 import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
+import com.example.agentflow.workflowexecution.persistence.AttemptHistoryRow;
 import com.example.agentflow.workflowexecution.persistence.RunView;
 import com.example.agentflow.workflowexecution.persistence.WorkflowRunRepository;
+import com.example.agentflow.workflowexecution.persistence.WorkflowStepAttemptHistoryRepository;
 import com.example.agentflow.workflowexecution.persistence.WorkflowStepRunRepository;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -29,38 +32,43 @@ import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.web.server.ResponseStatusException;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Fault-injection (kill / restart) verification of the S07-15 durable-execution acceptance: an
- * actively-owned run whose worker dies mid-step is <em>not lost</em> &mdash; once its lease expires
- * a fresh worker re-claims it (ownership transfer fenced by the {@code lease_epoch} counter) and
- * the run resumes no later than 60 seconds after the lease expiry in the test configuration.
+ * Fault-injection (kill / restart) verification of the S07-15 durable-execution acceptance and the
+ * S16-04 crash-recovery E2E: an actively-owned run whose worker dies mid-step is <em>not lost and
+ * not left hanging</em> &mdash; once its lease expires a fresh worker re-claims it (ownership
+ * transfer fenced by the {@code lease_epoch} counter), re-drives the run to completion and the run
+ * resumes no later than 60 seconds after the lease expiry in the test configuration.
  *
  * <p>This is a <strong>controlled standalone</strong> test in the same style as {@link
  * WorkflowWorkerEndToEndIT}: one Testcontainers PostgreSQL, the project migrations applied, and the
  * handful of beans the worker path touches wired against real SQL with real lease / fencing. No
  * Kafka, Keycloak or Spring context is booted.
  *
- * <h2>Why the assertion is a <em>re-claim</em>, not a re-drive to completion</h2>
+ * <h2>What the assertion proves: re-claim <em>and</em> re-drive to completion</h2>
  *
- * <p>The run-level state machine (run-state-machine.md) has no {@code RUNNING -> RUNNING} edge, so
- * a worker that re-claims an already-running run cannot transition the run forward again in the
- * same poll &mdash; {@link WorkflowWorker#processRun} claims, then {@code transitionRun(RUNNING)}
- * is denied and the poll makes no progress. The durable-recovery path is therefore the
- * <strong>lease re-claim</strong> (ADR-011): {@code WorkflowRunRepository#claim} is one fenced
- * {@code UPDATE ... RETURNING lease_epoch} that transfers {@code lease_owner} and bumps {@code
- * lease_epoch}, so the run's ownership moves to the new worker and the stale worker's later writes
- * are fenced out (invariant 5). That is exactly the "check the claim" the S07-15 acceptance asks
- * for. The run is verified to survive (still {@code RUNNING}, not lost) and to resume within the
- * SLA.
+ * <p>S07-15 asked for the durable re-claim (ADR-011): {@code WorkflowRunRepository#claim} is one
+ * fenced {@code UPDATE ... RETURNING lease_epoch} that transfers {@code lease_owner} and bumps
+ * {@code lease_epoch}, so the run's ownership moves to the new worker and the stale worker's later
+ * writes are fenced out (invariant 5). S16-04 (G1) closes the gap this test used to leave open: a
+ * worker that dies mid-step leaves its step {@code RUNNING} (or {@code READY}) forever, and the
+ * readiness resolver only ever considers {@code PENDING} steps &mdash; the run hung in {@code
+ * RUNNING}. The re-claiming worker now reconciles the run's orphaned in-flight steps back to {@code
+ * PENDING} (ADR-031) before driving, so the run is re-driven to {@code SUCCEEDED} in the same poll,
+ * the killed attempt is visible in the attempt history as {@code INCOMPLETE} (S07-14), and the dead
+ * worker's post-reclaim write is refused by the terminal-state gate or the epoch fence &mdash;
+ * never accepted.
  *
  * <h2>The scenario</h2>
  *
@@ -72,6 +80,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  *       extended and expires {@code duration-seconds} later.
  *   <li>Worker 2 is raised &mdash; its {@link WorkflowWorker#pollOnce} re-claims the expired lease,
  *       transferring ownership and fencing the epoch.
+ *   <li>The same poll reconciles the orphaned {@code RUNNING} step back to {@code PENDING} (closing
+ *       the killed attempt as {@code INCOMPLETE}), re-drives the run to {@code SUCCEEDED}, and the
+ *       dead worker's unblocked post-reclaim write is refused (invariant 5).
  * </ol>
  *
  * @see WorkflowWorkerEndToEndIT the deterministic end-to-end sibling
@@ -90,6 +101,7 @@ class WorkflowWorkerCrashRecoveryIT {
   private static WorkflowVersionRepository versionRepository;
   private static WorkflowRunRepository runRepository;
   private static WorkflowStepRunRepository stepRepository;
+  private static WorkflowStepAttemptHistoryRepository attemptHistoryRepository;
   private static RunStateMachineService transitionService;
   private static CheckpointAdapter checkpointAdapter;
   private static WorkflowVersionService versionService;
@@ -143,13 +155,17 @@ class WorkflowWorkerCrashRecoveryIT {
     versionRepository = versionRepo;
     runRepository = runRepo;
     stepRepository = stepRepo;
+    // The attempt history is wired for real: the reconciliation records the killed attempt as
+    // INCOMPLETE (S07-14 / S16-04), and the test asserts the history against real SQL.
+    attemptHistoryRepository = new WorkflowStepAttemptHistoryRepository(jdbc);
 
     AuditService auditService = new AuditService(auditRepo);
     WorkflowEventService eventService = new WorkflowEventService(eventRepo);
     versionService =
         new WorkflowVersionService(definitionRepo, versionRepo, auditService, properties);
 
-    transitionService = new RunStateMachineService(runRepo, stepRepo, null, eventService, null);
+    transitionService =
+        new RunStateMachineService(runRepo, stepRepo, attemptHistoryRepository, eventService, null);
     RunHeartbeatService heartbeat = new RunHeartbeatService(runRepo, Clock.systemUTC(), properties);
     checkpointAdapter = new CheckpointAdapter(stepRepo, properties);
   }
@@ -242,19 +258,36 @@ class WorkflowWorkerCrashRecoveryIT {
     runRepository.create(runId, tenant, versionId, null, null, "e2e@agentflow");
 
     // 3. A step handler that blocks the owning worker inside the step, until the test releases it.
+    //    The entered latch signals handler entry: the kill (step 7) must land strictly inside step
+    //    execution, never between the RUNNING commit and the heartbeat scheduling.
     CountDownLatch blockLatch = new CountDownLatch(1);
+    CountDownLatch handlerEntered = new CountDownLatch(1);
 
     // 4. Worker 1 claims and drives the run, then blocks inside step 'b' (its heartbeat keeps the
-    //    lease alive while it is blocked).
+    //    lease alive while it is blocked). The poll thread captures its outcome: after the
+    //    re-claim, its unblocked write is refused (step 12 asserts the refusal).
     UUID worker1 = UUID.randomUUID();
     WorkflowWorker worker1Worker =
-        buildWorker(worker1, List.<StepHandler>of(new BlockingStepHandler(blockLatch)));
-    worker1Thread = new Thread(() -> worker1Worker.pollOnce(tenant), "crash-test-worker-1");
+        buildWorker(
+            worker1, List.<StepHandler>of(new BlockingStepHandler(blockLatch, handlerEntered)));
+    AtomicReference<Throwable> worker1Failure = new AtomicReference<>();
+    worker1Thread =
+        new Thread(
+            () -> {
+              try {
+                worker1Worker.pollOnce(tenant);
+              } catch (Throwable failure) {
+                worker1Failure.set(failure);
+              }
+            },
+            "crash-test-worker-1");
     worker1Thread.setDaemon(true);
     worker1Thread.start();
 
-    // 5. Crash window: the run is RUNNING and step 'b' is RUNNING (the worker died mid-attempt).
-    awaitCrashWindow(tenant, runId);
+    // 5. Crash window: the run is RUNNING, step 'b' is RUNNING (the worker died mid-attempt) and
+    //    the handler is demonstrably on the stack — the kill in step 7 lands strictly inside step
+    //    execution, never between the RUNNING commit and the heartbeat scheduling.
+    awaitCrashWindow(tenant, runId, handlerEntered);
     RunView midRun = runRepository.findRun(tenant, runId).orElseThrow();
     assertThat(midRun.status()).isEqualTo(WorkflowRunState.RUNNING);
     assertThat(stepRepository.findStepStatuses(tenant, runId))
@@ -274,10 +307,14 @@ class WorkflowWorkerCrashRecoveryIT {
     awaitLeaseExpired(tenant, runId, leaseUntil);
 
     // 9. Raise a second worker; its poll re-claims the expired lease (ownership transfer +
-    // fencing).
+    // fencing), reconciles the orphaned step and re-drives the run. The BLOCK node is re-driven by
+    // a pre-counted-down latch (the crash window is behind us), so the same handler type works.
     UUID worker2 = UUID.randomUUID();
     WorkflowWorker worker2Worker =
-        buildWorker(worker2, List.<StepHandler>of(new DeterministicStepHandler()));
+        buildWorker(
+            worker2,
+            List.<StepHandler>of(
+                new BlockingStepHandler(new CountDownLatch(0), new CountDownLatch(0))));
     OffsetDateTime reclaimedAt = pollUntilReclaimed(worker2Worker, tenant, runId, worker2);
 
     // 10. The fault-injection result: ownership moved to worker 2, the epoch was fenced (bumped),
@@ -293,8 +330,8 @@ class WorkflowWorkerCrashRecoveryIT {
         .as("the new owner renewed the lease into the future")
         .isAfter(OffsetDateTime.now(ZoneOffset.UTC));
     assertThat(runRepository.findRun(tenant, runId).orElseThrow().status())
-        .as("the run survived the crash and is not lost")
-        .isEqualTo(WorkflowRunState.RUNNING);
+        .as("the orphaned step was re-queued and the run re-driven to completion (S16-04)")
+        .isEqualTo(WorkflowRunState.SUCCEEDED);
 
     // 11. Acceptance (S07-15): the re-claim happens within 60s of the lease expiry, and the test
     //     configuration's duration + recovery interval stays within that same 60s SLA.
@@ -308,15 +345,251 @@ class WorkflowWorkerCrashRecoveryIT {
     assertThat(LEASE_DURATION_SECONDS + RECOVERY_INTERVAL_SECONDS)
         .as("the test-config lease model bounds recovery to <= 60 seconds")
         .isLessThanOrEqualTo(60);
+    assertThat(stepRepository.findStepStatuses(tenant, runId))
+        .as("the orphaned step was re-driven to success")
+        .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.SUCCEEDED);
 
-    // 12. Release the blocked handler and let the dead worker's thread finish cleanly (its run
-    //     transition is fenced by the epoch, so it cannot overwrite the new owner) before shutdown.
+    // 11b. The steps in-flight at the crash are visible in the attempt history (S07-14 /
+    //      S16-04): the killed attempt is recorded as INCOMPLETE and the re-driven attempt as
+    //      SUCCEEDED - the history shows what happened, never a fabricated success.
+    List<AttemptHistoryRow> history = attemptHistoryRepository.findHistory(tenant, runId);
+    assertThat(history)
+        .extracting(AttemptHistoryRow::attempt, AttemptHistoryRow::outcome)
+        .containsExactly(tuple(1, "INCOMPLETE"), tuple(2, "SUCCEEDED"));
+
+    // 12. Release the blocked handler and let the dead worker's thread finish cleanly. Its
+    //     post-reclaim write is refused, never accepted (invariant 5): the step already moved on
+    //     under the new owner, so the stale write hits the terminal-state gate (400) or the epoch
+    //     fence (409) - it cannot overwrite the new owner's work.
     blockLatch.countDown();
     try {
       worker1Thread.join(10_000);
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
     }
+    assertThat(worker1Failure.get())
+        .as("the stale owner's post-reclaim write is refused, never accepted")
+        .isInstanceOf(ResponseStatusException.class);
+    ResponseStatusException refused = (ResponseStatusException) worker1Failure.get();
+    assertThat(refused.getStatusCode())
+        .as("the refusal is the terminal-state gate (400) or the epoch fence (409)")
+        .isIn(HttpStatus.BAD_REQUEST, HttpStatus.CONFLICT);
+  }
+
+  /**
+   * The other crash window (S16-04): the resolver committed {@code PENDING -> READY} but the owner
+   * died before the {@code READY -> RUNNING} commit — the step is a READY orphan with no attempt
+   * started. The re-claiming worker re-queues it to {@code PENDING} (no history row is concluded —
+   * no attempt ever began) and re-drives the run to {@code SUCCEEDED}.
+   */
+  @Test
+  void a_ready_orphan_is_requeued_on_re_claim_and_the_run_completes() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID deadOwner = UUID.randomUUID();
+
+    jdbc.update(
+        "INSERT INTO tenants (id, slug, status) VALUES ((?)::uuid, ?, ?)",
+        tenant.toString(),
+        tenant.toString(),
+        "ACTIVE");
+
+    WorkflowDefinition definition =
+        definitionRepository.insert(
+            WorkflowDefinition.draft(
+                tenant, "ready-orphan", "ready orphan recovery", "e2e@agentflow"));
+    String graphJson =
+        "{\"schemaVersion\":\"1.0.0\",\"nodes\":["
+            + "{\"id\":\"b\",\"type\":\"NOOP\",\"config\":{}}],"
+            + "\"edges\":[]}";
+    String checksum = sha256Hex(graphJson);
+    UUID versionId =
+        versionRepository
+            .create(tenant, definition.id(), 1, graphJson, checksum, "e2e@agentflow")
+            .orElseThrow()
+            .id();
+    versionRepository.activate(tenant, versionId, checksum);
+
+    runRepository.create(runId, tenant, versionId, null, null, "e2e@agentflow");
+
+    // The persisted crash window: the run is RUNNING under a dead owner (epoch 1, lease expired)
+    // and step 'b' is READY — the resolver's commit landed, the READY -> RUNNING commit never did
+    // (no attempt_started_at, no attempt-history row).
+    stepRepository.createStep(runId, tenant, "b", 1, "e2e@agentflow");
+    // The step table carries no tenant_id of its own (isolation flows through the parent run,
+    // V3_3_6), so the seed scopes through the same join the repository's own SQL uses.
+    jdbc.update(
+        "UPDATE workflow_step_runs s SET status = 'READY'"
+            + " FROM workflow_runs r"
+            + " WHERE s.run_id = r.id AND r.tenant_id = ? AND s.run_id = ? AND s.step_key = ?",
+        tenant,
+        runId,
+        "b");
+    jdbc.update(
+        "UPDATE workflow_runs SET status = 'RUNNING', lease_owner = (?::uuid), lease_epoch = 1,"
+            + " lease_until = ? WHERE id = ? AND tenant_id = ?",
+        deadOwner.toString(),
+        OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(30),
+        runId,
+        tenant);
+
+    // A fresh worker re-claims: the reconciliation re-queues the READY orphan and drives the run
+    // to success.
+    UUID worker = UUID.randomUUID();
+    WorkflowWorker workerWorker =
+        buildWorker(worker, List.<StepHandler>of(new DeterministicStepHandler()));
+    OffsetDateTime reclaimedAt = pollUntilReclaimed(workerWorker, tenant, runId, worker);
+
+    assertThat(readLease(tenant, runId).owner()).isEqualTo(worker);
+    assertThat(readLease(tenant, runId).epoch())
+        .as("the re-claim fenced the epoch")
+        .isGreaterThan(1);
+    assertThat(reclaimedAt).as("the re-claim was observed").isNotNull();
+    assertThat(runRepository.findRun(tenant, runId).orElseThrow().status())
+        .as("the READY orphan was re-queued and the run re-driven to completion (S16-04)")
+        .isEqualTo(WorkflowRunState.SUCCEEDED);
+    assertThat(stepRepository.findStepStatuses(tenant, runId))
+        .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.SUCCEEDED);
+    // A READY orphan never started an attempt: exactly one history row, concluded SUCCEEDED — no
+    // INCOMPLETE row exists for an attempt that never began.
+    assertThat(attemptHistoryRepository.findHistory(tenant, runId))
+        .extracting(AttemptHistoryRow::attempt, AttemptHistoryRow::outcome)
+        .containsExactly(tuple(1, "SUCCEEDED"));
+  }
+
+  /**
+   * The reconciliation fence and its idempotency against real SQL (S16-04, invariants 1 and 5): a
+   * stale epoch holder cannot reconcile (its write is refused), only the current lease holder
+   * re-queues the orphan, a duplicate reconcile is a no-op that leaves the history intact, and a
+   * foreign tenant cannot even see the step.
+   */
+  @Test
+  void only_the_current_lease_holder_reconciles_and_a_duplicate_reconcile_is_a_noop() {
+    UUID tenant = UUID.randomUUID();
+    UUID otherTenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID deadOwner = UUID.randomUUID();
+
+    jdbc.update(
+        "INSERT INTO tenants (id, slug, status) VALUES ((?)::uuid, ?, ?)",
+        tenant.toString(),
+        tenant.toString(),
+        "ACTIVE");
+    jdbc.update(
+        "INSERT INTO tenants (id, slug, status) VALUES ((?)::uuid, ?, ?)",
+        otherTenant.toString(),
+        otherTenant.toString(),
+        "ACTIVE");
+
+    WorkflowDefinition definition =
+        definitionRepository.insert(
+            WorkflowDefinition.draft(
+                tenant, "reconcile-fence", "reconcile fencing", "e2e@agentflow"));
+    String graphJson =
+        "{\"schemaVersion\":\"1.0.0\",\"nodes\":["
+            + "{\"id\":\"b\",\"type\":\"NOOP\",\"config\":{}}],"
+            + "\"edges\":[]}";
+    String checksum = sha256Hex(graphJson);
+    UUID versionId =
+        versionRepository
+            .create(tenant, definition.id(), 1, graphJson, checksum, "e2e@agentflow")
+            .orElseThrow()
+            .id();
+    versionRepository.activate(tenant, versionId, checksum);
+
+    runRepository.create(runId, tenant, versionId, null, null, "e2e@agentflow");
+
+    // The persisted crash window: the run is RUNNING under a dead owner (epoch 1), step 'b' is
+    // RUNNING with its crash marker set, and its killed attempt is open in the history. The
+    // step's fence is epoch 2 — a re-claim happened; the stale owner still passes epoch 1.
+    stepRepository.createStep(runId, tenant, "b", 1, "e2e@agentflow");
+    // The step table carries no tenant_id of its own (isolation flows through the parent run,
+    // V3_3_6), so the seed scopes through the same join the repository's own SQL uses.
+    jdbc.update(
+        "UPDATE workflow_step_runs s SET status = 'RUNNING', lease_epoch = 2,"
+            + " attempt_started_at = now()"
+            + " FROM workflow_runs r"
+            + " WHERE s.run_id = r.id AND r.tenant_id = ? AND s.run_id = ? AND s.step_key = ?",
+        tenant,
+        runId,
+        "b");
+    jdbc.update(
+        "UPDATE workflow_runs SET status = 'RUNNING', lease_owner = (?::uuid), lease_epoch = 1,"
+            + " lease_until = ? WHERE id = ? AND tenant_id = ?",
+        deadOwner.toString(),
+        OffsetDateTime.now(ZoneOffset.UTC).minusSeconds(30),
+        runId,
+        tenant);
+    attemptHistoryRepository.beginAttempt(tenant, runId, "b", "worker-1");
+
+    // 1. The stale owner's ordinary write is refused by the epoch fence (invariant 5).
+    ResponseStatusException staleWrite =
+        catchStatus(
+            () ->
+                transitionService.transitionStep(
+                    tenant,
+                    runId,
+                    "b",
+                    WorkflowStepState.SUCCEEDED,
+                    "step.succeeded",
+                    "stale-worker",
+                    1));
+    assertThat(staleWrite.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+
+    // 2. The stale owner cannot reconcile either: refused before any write — the orphan and the
+    //    open attempt are untouched.
+    ResponseStatusException staleReconcile =
+        catchStatus(
+            () -> transitionService.reconcileOrphanedStep(tenant, runId, "b", "stale-worker", 1));
+    assertThat(staleReconcile.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    assertThat(stepRepository.findStepStatuses(tenant, runId))
+        .as("the refused reconcile left the orphan untouched")
+        .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.RUNNING);
+    assertThat(attemptHistoryRepository.findHistory(tenant, runId))
+        .as("the refused reconcile left the killed attempt open")
+        .extracting(AttemptHistoryRow::attempt, AttemptHistoryRow::outcome)
+        .containsExactly(tuple(1, null));
+
+    // 3. The current lease holder reconciles: the orphan is re-queued and the killed attempt is
+    //    closed as INCOMPLETE.
+    boolean requeued =
+        transitionService.reconcileOrphanedStep(tenant, runId, "b", "agentflow-worker", 2);
+    assertThat(requeued).isTrue();
+    assertThat(stepRepository.findStepStatuses(tenant, runId))
+        .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.PENDING);
+    assertThat(attemptHistoryRepository.findHistory(tenant, runId))
+        .extracting(AttemptHistoryRow::attempt, AttemptHistoryRow::outcome)
+        .containsExactly(tuple(1, "INCOMPLETE"));
+
+    // 4. A duplicate reconcile is a no-op: the step is PENDING again and the history is unchanged.
+    boolean duplicate =
+        transitionService.reconcileOrphanedStep(tenant, runId, "b", "agentflow-worker", 2);
+    assertThat(duplicate).isFalse();
+    assertThat(attemptHistoryRepository.findHistory(tenant, runId))
+        .as("the duplicate reconcile changed nothing")
+        .extracting(AttemptHistoryRow::attempt, AttemptHistoryRow::outcome)
+        .containsExactly(tuple(1, "INCOMPLETE"));
+
+    // 5. A foreign tenant cannot even see the step (invariant 1): indistinguishable from missing.
+    ResponseStatusException foreign =
+        catchStatus(
+            () ->
+                transitionService.reconcileOrphanedStep(
+                    otherTenant, runId, "b", "agentflow-worker", 2));
+    assertThat(foreign.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+  }
+
+  /**
+   * Runs the action and returns the {@link ResponseStatusException} it threw; fails the test if the
+   * action completes without being refused.
+   */
+  private static ResponseStatusException catchStatus(Runnable action) {
+    try {
+      action.run();
+    } catch (ResponseStatusException e) {
+      return e;
+    }
+    throw new AssertionError("the action must be refused with a ResponseStatusException");
   }
 
   /**
@@ -329,9 +602,11 @@ class WorkflowWorkerCrashRecoveryIT {
     private static final String NODE_TYPE = "BLOCK";
 
     private final CountDownLatch blockLatch;
+    private final CountDownLatch entered;
 
-    BlockingStepHandler(CountDownLatch blockLatch) {
+    BlockingStepHandler(CountDownLatch blockLatch, CountDownLatch entered) {
       this.blockLatch = blockLatch;
+      this.entered = entered;
     }
 
     @Override
@@ -341,6 +616,11 @@ class WorkflowWorkerCrashRecoveryIT {
 
     @Override
     public StepResult handle(StepExecutionContext context) {
+      // Signal handler entry before blocking: the worker schedules its lease heartbeat right before
+      // invoking the handler, so an entered handler proves the heartbeat was scheduled on a live
+      // scheduler — the test's kill (destroy) can then land deterministically inside step execution
+      // instead of racing the heartbeat scheduling.
+      entered.countDown();
       try {
         blockLatch.await();
       } catch (InterruptedException e) {
@@ -354,16 +634,17 @@ class WorkflowWorkerCrashRecoveryIT {
   private record LeaseSnapshot(UUID owner, int epoch, OffsetDateTime leaseUntil) {}
 
   /**
-   * Waits until the run is {@code RUNNING} and the {@code b} step is {@code RUNNING} (the crash
-   * window the kill must leave behind), or fails.
+   * Waits until the run is {@code RUNNING}, the {@code b} step is {@code RUNNING} and the step
+   * handler is on the stack (the crash window the kill must leave behind), or fails.
    */
-  private static void awaitCrashWindow(UUID tenant, UUID runId) {
+  private static void awaitCrashWindow(UUID tenant, UUID runId, CountDownLatch handlerEntered) {
     long deadline = System.currentTimeMillis() + 20_000;
     while (System.currentTimeMillis() < deadline) {
       RunView view = runRepository.findRun(tenant, runId).orElseThrow();
       if (view.status() == WorkflowRunState.RUNNING
           && stepRepository.findStepStatuses(tenant, runId).stream()
-              .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.RUNNING)) {
+              .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.RUNNING)
+          && handlerEntered.getCount() == 0) {
         return;
       }
       sleepMs(50L);
@@ -371,6 +652,9 @@ class WorkflowWorkerCrashRecoveryIT {
     assertThat(stepRepository.findStepStatuses(tenant, runId))
         .as("the run must reach RUNNING with step 'b' executing (the crash window)")
         .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.RUNNING);
+    assertThat(handlerEntered.getCount())
+        .as("the step handler must be on the stack (the kill lands inside step execution)")
+        .isZero();
   }
 
   /**

@@ -36,6 +36,17 @@ public record AttemptRecord(
     String errorSummary) {
 
   /**
+   * The outcome recorded for an attempt a worker crash orphaned: the attempt never reached a
+   * conclusion of its own (neither a success nor a classified fault), and the re-claim
+   * reconciliation closed it as {@code INCOMPLETE} before re-queuing the step (S16-04, ADR-031). It
+   * is not a {@link com.example.agentflow.workflowexecution.domain.WorkflowStepState} name — the
+   * state machine has no such state — but the history's vocabulary for "this attempt died with its
+   * worker": the history shows what happened, never a fabricated success (invariant 6 — an external
+   * call is not exactly-once; the ambiguous attempt stays visible).
+   */
+  public static final String OUTCOME_INCOMPLETE = "INCOMPLETE";
+
+  /**
    * Build an API record from a persistence row, computing the duration from the start/finish
    * instants (invariant 10 — derived, never stored). An attempt that has not finished yet has no
    * duration, so it is reported as {@code 0}.

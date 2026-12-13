@@ -19,6 +19,7 @@ import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
 import com.example.agentflow.workflowexecution.persistence.RunStateSnapshot;
 import com.example.agentflow.workflowexecution.persistence.StepStateSnapshot;
 import com.example.agentflow.workflowexecution.persistence.WorkflowRunRepository;
+import com.example.agentflow.workflowexecution.persistence.WorkflowStepAttemptHistoryRepository;
 import com.example.agentflow.workflowexecution.persistence.WorkflowStepRunRepository;
 import java.util.Optional;
 import java.util.UUID;
@@ -48,6 +49,8 @@ class RunStateMachineServiceTest {
 
   private final WorkflowRunRepository runRepository = mock(WorkflowRunRepository.class);
   private final WorkflowStepRunRepository stepRepository = mock(WorkflowStepRunRepository.class);
+  private final WorkflowStepAttemptHistoryRepository attemptHistoryRepository =
+      mock(WorkflowStepAttemptHistoryRepository.class);
   private final WorkflowEventService eventService = mock(WorkflowEventService.class);
 
   private RunStateMachineService service;
@@ -557,6 +560,270 @@ class RunStateMachineServiceTest {
         .isInstanceOf(IllegalArgumentException.class);
 
     verify(stepRepository, never()).transition(any(), any(), any(), any(), anyInt(), any());
+  }
+
+  // ---------------------------------------------------------------------------
+  // Re-claim reconciliation of orphaned in-flight steps (S16-04, G1 / ADR-031)
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void reconcile_requeues_an_orphaned_running_step_and_closes_its_attempt_as_incomplete() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    // the crash window: the step was RUNNING when its owner died, so its attempt never concluded
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RUNNING, 4)));
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    boolean requeued = svc.reconcileOrphanedStep(tenant, runId, stepKey, "agentflow-worker", 4);
+
+    assertThat(requeued).isTrue();
+    // the orphan moves back to PENDING through the conditional update, fenced on the claim
+    verify(stepRepository)
+        .transition(
+            runId, tenant, stepKey, WorkflowStepState.RUNNING, 4, WorkflowStepState.PENDING);
+    // the killed attempt is closed as INCOMPLETE in the history - never as a fabricated success
+    verify(attemptHistoryRepository)
+        .concludeAttempt(tenant, runId, stepKey, "INCOMPLETE", null, null);
+    // the re-queue is an auditable fact scoped to the step's own row
+    verify(eventService)
+        .append(
+            tenant,
+            runId,
+            stepId,
+            "step.requeued",
+            "step=tool_call prior=RUNNING new=PENDING (actor=agentflow-worker)");
+    // reconciliation never opens a new attempt: the re-drive begins it through the normal path
+    verify(attemptHistoryRepository, never()).beginAttempt(any(), any(), any(), any());
+  }
+
+  @Test
+  void reconcile_requeues_an_orphaned_ready_step_without_touching_the_attempt_history() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    // the other crash window: the step was READY (the resolver committed PENDING -> READY) when
+    // its owner died before the READY -> RUNNING commit, so no attempt ever started
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.READY, 4)));
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    boolean requeued = svc.reconcileOrphanedStep(tenant, runId, stepKey, "agentflow-worker", 4);
+
+    assertThat(requeued).isTrue();
+    verify(stepRepository)
+        .transition(runId, tenant, stepKey, WorkflowStepState.READY, 4, WorkflowStepState.PENDING);
+    // a READY orphan never started an attempt: no history row is concluded or begun
+    verify(attemptHistoryRepository, never())
+        .concludeAttempt(any(), any(), any(), any(), any(), any());
+    verify(attemptHistoryRepository, never()).beginAttempt(any(), any(), any(), any());
+    verify(eventService)
+        .append(
+            tenant,
+            runId,
+            stepId,
+            "step.requeued",
+            "step=tool_call prior=READY new=PENDING (actor=agentflow-worker)");
+  }
+
+  @Test
+  void reconcile_refuses_a_stale_owner_before_any_write() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    // the row fences on epoch 4 (the re-claiming owner's claim); a stale owner passes epoch 3
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RUNNING, 4)));
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    ResponseStatusException ex =
+        expectException(() -> svc.reconcileOrphanedStep(tenant, runId, stepKey, "stale-worker", 3));
+
+    // invariant 5: the stale owner is refused before any write - no state change, no history,
+    // no event; only the current lease holder reconciles its run's orphans
+    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verify(stepRepository, never()).transition(any(), any(), any(), any(), anyInt(), any());
+    verify(attemptHistoryRepository, never())
+        .concludeAttempt(any(), any(), any(), any(), any(), any());
+    verify(eventService, never()).append(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void reconcile_is_a_noop_for_an_already_pending_step() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    // a repeat pass after a successful reconcile: the orphan is PENDING again, nothing to re-queue
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.PENDING, 4)));
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    boolean requeued = svc.reconcileOrphanedStep(tenant, runId, stepKey, "agentflow-worker", 4);
+
+    // idempotent: a re-claim may run the pass repeatedly; an already-PENDING step is a no-op
+    assertThat(requeued).isFalse();
+    verify(stepRepository, never()).transition(any(), any(), any(), any(), anyInt(), any());
+    verify(attemptHistoryRepository, never())
+        .concludeAttempt(any(), any(), any(), any(), any(), any());
+    verify(eventService, never()).append(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void reconcile_is_a_noop_for_terminal_paused_and_retry_waiting_steps() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    // only a genuinely in-flight step can be orphaned at re-claim: terminal, approval-paused and
+    // retry-waiting steps are owned by the state machine, not by a dead worker
+    when(stepRepository.findState(tenant, runId, "done"))
+        .thenReturn(
+            Optional.of(
+                new StepStateSnapshot(
+                    UUID.randomUUID().toString(), WorkflowStepState.SUCCEEDED, 4)));
+    when(stepRepository.findState(tenant, runId, "paused"))
+        .thenReturn(
+            Optional.of(
+                new StepStateSnapshot(
+                    UUID.randomUUID().toString(), WorkflowStepState.WAITING_FOR_APPROVAL, 4)));
+    when(stepRepository.findState(tenant, runId, "retry"))
+        .thenReturn(
+            Optional.of(
+                new StepStateSnapshot(
+                    UUID.randomUUID().toString(), WorkflowStepState.RETRY_WAIT, 4)));
+    when(stepRepository.findState(tenant, runId, "cancelled"))
+        .thenReturn(
+            Optional.of(
+                new StepStateSnapshot(
+                    UUID.randomUUID().toString(), WorkflowStepState.CANCELLED, 4)));
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    assertThat(svc.reconcileOrphanedStep(tenant, runId, "done", "agentflow-worker", 4)).isFalse();
+    assertThat(svc.reconcileOrphanedStep(tenant, runId, "paused", "agentflow-worker", 4)).isFalse();
+    assertThat(svc.reconcileOrphanedStep(tenant, runId, "retry", "agentflow-worker", 4)).isFalse();
+    assertThat(svc.reconcileOrphanedStep(tenant, runId, "cancelled", "agentflow-worker", 4))
+        .isFalse();
+    verify(stepRepository, never()).transition(any(), any(), any(), any(), anyInt(), any());
+    verify(attemptHistoryRepository, never())
+        .concludeAttempt(any(), any(), any(), any(), any(), any());
+    verify(eventService, never()).append(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void reconcile_a_step_of_another_tenant_is_a_404_indistinguishable_from_missing() {
+    UUID runId = UUID.randomUUID();
+    UUID otherTenant = UUID.randomUUID();
+    String stepKey = "tool_call";
+    // invariant 1: the tenant-scoped read finds nothing - a foreign step is indistinguishable
+    // from a missing one, and no write is ever attempted for it
+    when(stepRepository.findState(otherTenant, runId, stepKey)).thenReturn(Optional.empty());
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    ResponseStatusException ex =
+        expectException(
+            () -> svc.reconcileOrphanedStep(otherTenant, runId, stepKey, "agentflow-worker", 4));
+
+    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    verify(stepRepository, never()).transition(any(), any(), any(), any(), anyInt(), any());
+    verify(attemptHistoryRepository, never())
+        .concludeAttempt(any(), any(), any(), any(), any(), any());
+    verify(eventService, never()).append(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void reconcile_without_a_database_is_a_503_not_a_silent_no_op() {
+    RunStateMachineService noDb =
+        new RunStateMachineService(runRepository, null, null, eventService, null);
+
+    ResponseStatusException ex =
+        expectException(
+            () ->
+                noDb.reconcileOrphanedStep(
+                    UUID.randomUUID(), UUID.randomUUID(), "k", "agentflow-worker", 4));
+
+    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+  }
+
+  @Test
+  void reconcile_rejects_a_non_positive_claimed_epoch() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RUNNING, 4)));
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    assertThatThrownBy(
+            () -> svc.reconcileOrphanedStep(tenant, runId, stepKey, "agentflow-worker", 0))
+        .isInstanceOf(IllegalArgumentException.class);
+
+    verify(stepRepository, never()).transition(any(), any(), any(), any(), anyInt(), any());
+    verify(attemptHistoryRepository, never())
+        .concludeAttempt(any(), any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void reconcile_maps_a_repository_conflict_to_a_409() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RUNNING, 4)));
+    doThrow(new ConflictException("step out of date"))
+        .when(stepRepository)
+        .transition(any(), any(), any(), any(), anyInt(), any());
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    ResponseStatusException ex =
+        expectException(
+            () -> svc.reconcileOrphanedStep(tenant, runId, stepKey, "agentflow-worker", 4));
+
+    // the conditional update matched no row (another writer moved the step): the history and the
+    // event are not written - no divergent record of a re-queue that never landed
+    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verify(attemptHistoryRepository, never())
+        .concludeAttempt(any(), any(), any(), any(), any(), any());
+    verify(eventService, never()).append(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void reconcile_maps_an_attempt_history_conflict_to_a_409() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RUNNING, 4)));
+    doThrow(new ConflictException("attempt history out of date"))
+        .when(attemptHistoryRepository)
+        .concludeAttempt(any(), any(), any(), any(), any(), any());
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    ResponseStatusException ex =
+        expectException(
+            () -> svc.reconcileOrphanedStep(tenant, runId, stepKey, "agentflow-worker", 4));
+
+    // the killed attempt could not be concluded (the history row moved): the re-queue is refused
+    // with the same transaction, so no step re-queue and no event is recorded
+    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verify(eventService, never()).append(any(), any(), any(), any(), any());
+  }
+
+  private RunStateMachineService serviceWithAttemptHistory() {
+    return new RunStateMachineService(
+        runRepository, stepRepository, attemptHistoryRepository, eventService, null);
   }
 
   // Runs the transition and returns the thrown ResponseStatusException, or fails if none is thrown.

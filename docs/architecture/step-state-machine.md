@@ -60,6 +60,8 @@ stateDiagram-v2
     PENDING --> CANCELLED: run.cancel
     READY --> CANCELLED: run.cancel
     RUNNING --> CANCELLED: run.cancelled (drained)
+    READY --> PENDING: step.requeued (re-claim reconciliation of orphaned steps)
+    RUNNING --> PENDING: step.requeued (re-claim reconciliation of orphaned steps)
     SUCCEEDED --> [*]
     FAILED --> [*]
     SKIPPED --> [*]
@@ -73,7 +75,10 @@ to `RUNNING` on a retry, or in `FAILED` on a permanent failure, or — at a `HUM
 in `WAITING_FOR_APPROVAL`, where the run's lease is released while a human decides and the step
 resumes (`run.approved`) or fails (`run.rejected`). A step whose predecessor failed
 is `SKIPPED`; any not-yet-started step (`PENDING`/`READY`) goes straight to `CANCELLED` and a
-started step is cancelled after it drains.*
+started step is cancelled after it drains. A worker that dies mid-step leaves its step orphaned
+in flight (`RUNNING`/`READY`); the worker that re-claims the run re-queues such an orphan back to
+`PENDING` (`step.requeued`, fenced on its claimed lease epoch — `ADR-031`) so the resolver
+re-drives it and the run completes instead of hanging.*
 
 ## 3. Transition table
 
@@ -95,6 +100,7 @@ permits it.
 | 11 | `WAITING_FOR_APPROVAL` | `RUNNING` | `run.approved` (event; approval decision, scope `run:approve`) | The pending approval was **approved** — idempotent, keyed by `Idempotency-Key`; the step resumes. |
 | 12 | `WAITING_FOR_APPROVAL` | `FAILED` | `run.rejected` (event; approval decision *reject* or *expired*) | The pending approval was rejected or expired. The blocked side effect must not execute, so the step fails. |
 | 13 | `WAITING_FOR_APPROVAL` | `CANCELLED` | `run.cancelled` (event) | The run was cancelled while the step waited (its lease was already released). |
+| 14 | `RUNNING` / `READY` | `PENDING` | `step.requeued` (event; the re-claim reconciliation, `ADR-031`) | The worker that re-claims the run found the step still in flight (`RUNNING` with its crash-window marker set, or `READY`) — an orphan of a dead owner. The re-queue is fenced on the re-claiming owner's claimed `lease_epoch` (invariant 5), idempotent (an already-`PENDING` step is a no-op), and for a `RUNNING` orphan concludes the killed attempt in the history as `INCOMPLETE` in the same transaction (invariant 6 — never a fabricated success). It fires only on re-drive, never for a step actively owned by a live lease holder. |
 
 ### Design notes on the transitions
 
@@ -121,14 +127,18 @@ permits it.
 - **The attempt lifecycle is persisted so the crash window is diagnosable** (`S07-06`, invariant
     6 / `ADR-011`). `workflow_step_runs.attempt_started_at` is set to `now()` when the step enters
     `RUNNING` (recorded before the external side effect) and cleared to `NULL` when the attempt
-    reaches a terminal outcome (`SUCCEEDED`/`FAILED`/`CANCELLED`). It is left unchanged across a
-    non-terminal working transition (`RUNNING → RETRY_WAIT`, `RUNNING → WAITING_FOR_APPROVAL`), both
-    of which return to `RUNNING`. A step row that is still `RUNNING` with a non-null marker but no
-    terminal `workflow_events` row after the `RUNNING` transition is the crash window: the worker
-    died mid-attempt, so the outcome is ambiguous and the attempt is re-claimed, never assumed to
-    have failed. Together with the `attempt` number (the attempt identity, bumped on retry, see
-    `ADR-003`) and the append-only `workflow_events` log, the state and history distinguish a step
-    not started (`attempt_started_at` NULL) from an in-flight attempt with an unknown outcome.
+    reaches a terminal outcome (`SUCCEEDED`/`FAILED`/`CANCELLED`) or is re-queued by the re-claim
+    reconciliation (`RUNNING → PENDING`, `ADR-031`). It is left unchanged across a non-terminal
+    working transition (`RUNNING → RETRY_WAIT`, `RUNNING → WAITING_FOR_APPROVAL`), both of which
+    return to `RUNNING`. A step row that is still `RUNNING` with a non-null marker but no terminal
+    `workflow_events` row after the `RUNNING` transition is the crash window: the worker died
+    mid-attempt, so the outcome is ambiguous and the attempt is re-claimed, never assumed to have
+    failed. The re-claim is implemented (`ADR-031`, `S16-04`): the worker that re-claims the run
+    re-queues such an orphan (and a `READY` orphan) back to `PENDING`, concludes the killed
+    attempt in the history as `INCOMPLETE`, and the resolver re-drives it — the run completes
+    instead of hanging. Together with the `attempt` number (the attempt identity, bumped on retry,
+    see `ADR-003`) and the append-only `workflow_events` log, the state and history distinguish a
+    step not started (`attempt_started_at` NULL) from an in-flight attempt with an unknown outcome.
 - **The result is checkpointed for recovery, not the raw reference.** When a step reaches
   `SUCCEEDED`, the `workflowexecution.application.CheckpointAdapter` (`S07-07`) redacts the output
   (invariant 8), bounds it to `agentflow.checkpoint.max-inline-bytes` and persists it — inline for

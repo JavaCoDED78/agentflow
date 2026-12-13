@@ -80,6 +80,9 @@ class WorkflowStateMachineTest {
             "PENDING -> SKIPPED",
             "PENDING -> CANCELLED",
             "READY -> RUNNING",
+            // Re-claim reconciliation of orphaned in-flight steps (S16-04, ADR-031): a READY
+            // step whose worker died before the READY -> RUNNING commit is re-queued to PENDING.
+            "READY -> PENDING",
             "READY -> SKIPPED",
             "READY -> CANCELLED",
             "RUNNING -> SUCCEEDED",
@@ -87,6 +90,10 @@ class WorkflowStateMachineTest {
             "RUNNING -> WAITING_FOR_APPROVAL",
             "RUNNING -> FAILED",
             "RUNNING -> CANCELLED",
+            // Re-claim reconciliation of orphaned in-flight steps (S16-04, ADR-031): a RUNNING
+            // step whose owner died mid-attempt is re-queued to PENDING so the resolver re-drives
+            // it.
+            "RUNNING -> PENDING",
             "WAITING_FOR_APPROVAL -> RUNNING",
             "WAITING_FOR_APPROVAL -> FAILED",
             "WAITING_FOR_APPROVAL -> CANCELLED",

@@ -453,6 +453,12 @@ public class WorkflowWorker implements DisposableBean {
       return false;
     }
     materializeSteps(tenantId, runId, graph, epoch);
+    // S16-04 (G1): a worker that dies mid-step leaves its steps in-flight forever — the resolver
+    // only ever considers PENDING steps, so a RUNNING or READY orphan is never re-driven and the
+    // run hangs in RUNNING. This claim owns the run again: reconcile its orphaned in-flight steps
+    // back to PENDING (through the single transition service, fenced on this claim's epoch) so the
+    // resolver below re-judges and re-drives them and the run completes.
+    reconcileOrphanedSteps(tenantId, runId, epoch);
     // S11-13: a fresh per-run execution-limits monitor for this drive. The step handlers report
     // tool calls and concurrent-call slots into it (through the step context) so the loop can stop
     // the run the moment a per-run hard limit is reached.
@@ -472,6 +478,50 @@ public class WorkflowWorker implements DisposableBean {
           limitEx.limitValue());
     }
     return true;
+  }
+
+  /**
+   * Re-claim reconciliation of orphaned in-flight steps (S16-04, G1 / ADR-031): for every step of
+   * the run that is still in-flight ({@code RUNNING} or {@code READY}) after this worker claimed
+   * the run, re-queue it to {@code PENDING} through the single transition service so the readiness
+   * resolver re-judges and re-drives it.
+   *
+   * <p>Only genuinely orphaned steps are touched: the claim fences this worker as the run's owner,
+   * so a {@code RUNNING} / {@code READY} step at this point can only be an orphan of a dead owner —
+   * a live holder's steps are concluded by its own drive, and a live holder keeps the lease from
+   * expiring in the first place. (A {@code RUNNING} step always carries its crash-window marker:
+   * the entry transition sets {@code attempt_started_at}, so the state check is the equivalent of
+   * "RUNNING with the marker set" and needs no extra column read.) Terminal, approval-paused and
+   * retry-waiting steps are left to the state machine. A refused re-queue (a stale epoch, a lost
+   * race) is contained: it does not kill the drive of the rest of the run, and the next re-claim
+   * retries it (at-least-once, invariant 3).
+   */
+  private void reconcileOrphanedSteps(UUID tenantId, UUID runId, int leaseEpoch) {
+    for (StepStatusRow row : stepRepository.findStepStatuses(tenantId, runId)) {
+      WorkflowStepState state = row.status();
+      if (state != WorkflowStepState.RUNNING && state != WorkflowStepState.READY) {
+        continue;
+      }
+      try {
+        boolean requeued =
+            transitionService.reconcileOrphanedStep(
+                tenantId, runId, row.stepKey(), actor, leaseEpoch);
+        if (requeued) {
+          log.info(
+              "run {} step {} was orphaned in-flight at re-claim: re-queued to PENDING for re-drive",
+              runId,
+              row.stepKey());
+        }
+      } catch (ResponseStatusException refused) {
+        // The re-queue was refused (stale epoch, lost race): the step is not this owner's to
+        // reconcile. Never let one step's denial kill the drive of the rest of the run.
+        log.warn(
+            "run {} step {} re-queue refused ({}): the step is not this owner's to reconcile",
+            runId,
+            row.stepKey(),
+            refused.getStatusCode());
+      }
+    }
   }
 
   /**

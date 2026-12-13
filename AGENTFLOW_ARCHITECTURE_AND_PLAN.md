@@ -2664,6 +2664,11 @@ agentflow/
 Результат: documentation verification gate.
 Приёмка: ошибочные локальные ссылки и форматные нарушения ловятся автоматически; quickstart и обязательные runbooks проверены на чистом окружении; `CHANGELOG.md` содержит итоговые изменения версии.
 
+### S16-20 — реализовать re-drive для шагов в RETRY_WAIT с истёкшим backoff (P1)
+Действия: `next_retry_at` сейчас write-only — ни один код его не читает, поэтому шаг, упавший с retryable-ошибкой (или осиротевший в `RETRY_WAIT` после смерти владельца), паркует run в `RUNNING` навсегда: истёкший backoff ничем не перезапускается. Добавить триггер re-drive: при poll/re-claim переводить `RETRY_WAIT`-шаг с истёкшим `next_retry_at` обратно в исполнение через существующее ребро `RETRY_WAIT → RUNNING` единым transition service с epoch-fence (invariant 5) — та же fencing/idempotency-схема, что и re-claim reconciliation (S16-04, ADR-031). Open decision: где живёт триггер — drive loop, recovery scheduler или отдельный poller.
+Результат: re-drive истёкшего backoff + unit- и integration-тесты (Testcontainers, настоящий PostgreSQL).
+Приёмка: run, где шаг падает с retryable-ошибкой, завершается после истечения backoff; осиротевший `RETRY_WAIT`-шаг перезапускается при re-claim; stale-owner write отклоняется epoch-fence (invariant 5); нет exactly-once обещания (invariant 3).
+
 **Release gate Sprint 16:** другой разработчик запускает проект с чистого состояния, воспроизводит сценарий, проверяет security/recovery и видит end-to-end trace.
 
 ---
