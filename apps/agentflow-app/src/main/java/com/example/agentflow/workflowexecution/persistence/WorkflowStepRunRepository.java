@@ -136,8 +136,12 @@ public class WorkflowStepRunRepository {
                 + " AND s.step_key = ? AND s.status = ? AND s.lease_epoch = ?",
             ps -> {
               boolean beginAttempt = next == WorkflowStepState.RUNNING;
+              // An attempt concludes when the step leaves RUNNING: on a terminal outcome, or when
+              // the re-claim reconciliation re-queues an orphaned in-flight step back to PENDING
+              // (S16-04, ADR-031) — the crash-window marker must not survive the re-queue.
               boolean completeAttempt =
-                  expectedState == WorkflowStepState.RUNNING && next.isTerminal();
+                  expectedState == WorkflowStepState.RUNNING
+                      && (next.isTerminal() || next == WorkflowStepState.PENDING);
               ps.setString(1, next.name());
               ps.setBoolean(2, beginAttempt);
               ps.setBoolean(3, completeAttempt);

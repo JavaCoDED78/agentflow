@@ -24,12 +24,22 @@ import java.util.Set;
  *
  * <pre>
  *   PENDING                -> READY, SKIPPED, CANCELLED
- *   READY                  -> RUNNING, SKIPPED, CANCELLED
- *   RUNNING                -> SUCCEEDED, RETRY_WAIT, WAITING_FOR_APPROVAL, FAILED, CANCELLED
+ *   READY                  -> RUNNING, PENDING, SKIPPED, CANCELLED
+ *   RUNNING                -> SUCCEEDED, RETRY_WAIT, WAITING_FOR_APPROVAL, FAILED, CANCELLED,
+ *                            PENDING
  *   WAITING_FOR_APPROVAL   -> RUNNING, FAILED, CANCELLED
  *   RETRY_WAIT             -> RUNNING, CANCELLED
  *   SUCCEEDED, FAILED, SKIPPED, CANCELLED -> (terminal: no outgoing edge)
  * </pre>
+ *
+ * <p>The two {@code -> PENDING} edges (from {@code READY} and {@code RUNNING}) exist solely for the
+ * re-claim reconciliation of orphaned in-flight steps (S16-04, ADR-031): a worker that dies
+ * mid-step leaves its step in-flight forever, and the readiness resolver only ever considers {@code
+ * PENDING} steps, so the run would hang. The re-claiming worker re-queues such an orphan back to
+ * {@code PENDING} through the single transition service, fenced on its claimed {@code lease_epoch},
+ * so the resolver re-judges and re-drives it. No other transition targets {@code PENDING}: an
+ * already-scheduled or terminal step is never re-queued (idempotency), and a step actively owned by
+ * a live lease holder is never touched (the re-claim fences the epoch first).
  *
  * <p>Every edge is triggered by an explicit event/command with a guard condition. The guard is the
  * transition service's responsibility (S05-11): {@link #canTransitionTo} only checks that the
@@ -103,8 +113,10 @@ public enum WorkflowStepState {
   private static Map<WorkflowStepState, Set<WorkflowStepState>> buildAllowedSuccessors() {
     Map<WorkflowStepState, Set<WorkflowStepState>> map = new EnumMap<>(WorkflowStepState.class);
     map.put(PENDING, EnumSet.of(READY, SKIPPED, CANCELLED));
-    map.put(READY, EnumSet.of(RUNNING, SKIPPED, CANCELLED));
-    map.put(RUNNING, EnumSet.of(SUCCEEDED, RETRY_WAIT, WAITING_FOR_APPROVAL, FAILED, CANCELLED));
+    map.put(READY, EnumSet.of(RUNNING, PENDING, SKIPPED, CANCELLED));
+    map.put(
+        RUNNING,
+        EnumSet.of(SUCCEEDED, RETRY_WAIT, WAITING_FOR_APPROVAL, FAILED, CANCELLED, PENDING));
     map.put(WAITING_FOR_APPROVAL, EnumSet.of(RUNNING, FAILED, CANCELLED));
     map.put(RETRY_WAIT, EnumSet.of(RUNNING, CANCELLED));
     map.put(SUCCEEDED, EnumSet.noneOf(WorkflowStepState.class));

@@ -46,6 +46,8 @@ import java.util.UUID;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 /**
  * DB-free tests for the worker event loop ({@link WorkflowWorker}, S07-08). The persistence,
@@ -1418,6 +1420,148 @@ class WorkflowWorkerTest {
         registry.find(WorkflowWorker.STEP_RETRY_METRIC).counter();
     assertThat(retries).isNotNull();
     assertThat(retries.count()).isEqualTo(1.0);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Re-claim reconciliation of orphaned in-flight steps (S16-04, G1 / ADR-031)
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void a_reclaimed_run_reconciles_its_orphaned_in_flight_steps_before_re_driving_them() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    // a chain re-claimed after its owner died: 'a' had completed before the crash, 'b' was
+    // RUNNING mid-attempt and 'c' was READY (the resolver had committed PENDING -> READY) when
+    // the owner died; 'd' never started. Both orphans must be re-queued so the resolver re-drives
+    // them and the run completes.
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("a", WorkflowStepState.SUCCEEDED);
+    stepState.put("b", WorkflowStepState.RUNNING);
+    stepState.put("c", WorkflowStepState.READY);
+    stepState.put("d", WorkflowStepState.PENDING);
+    WorkflowGraph graph =
+        new WorkflowGraph(
+            List.of(node("a", "NOOP"), node("b", "NOOP"), node("c", "NOOP"), node("d", "NOOP")),
+            List.of(edge("a", "b"), edge("b", "c"), edge("c", "d")));
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    // the run was already RUNNING when claimed (the dead owner's lease expired): the claim skips
+    // the run.started transition (RUNNING -> RUNNING is forbidden) and drives the run
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.RUNNING, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    // the reconciliation re-queues an orphan (RUNNING / READY -> PENDING) through the single
+    // transition service; every other step is a no-op
+    when(transitionService.reconcileOrphanedStep(any(), any(), anyString(), anyString(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              String key = inv.getArgument(2);
+              WorkflowStepState current = stepState.get(key);
+              if (current == WorkflowStepState.RUNNING || current == WorkflowStepState.READY) {
+                stepState.put(key, WorkflowStepState.PENDING);
+                return true;
+              }
+              return false;
+            });
+    WorkflowWorker worker = buildWorker(List.of(new DeterministicStepHandler()));
+
+    int processed = worker.pollOnce(tenant);
+
+    assertThat(processed).isEqualTo(1);
+    // the run completes: both orphans were re-queued and re-driven to success alongside 'd'
+    assertThat(stepState.get("a")).isEqualTo(WorkflowStepState.SUCCEEDED);
+    assertThat(stepState.get("b")).isEqualTo(WorkflowStepState.SUCCEEDED);
+    assertThat(stepState.get("c")).isEqualTo(WorkflowStepState.SUCCEEDED);
+    assertThat(stepState.get("d")).isEqualTo(WorkflowStepState.SUCCEEDED);
+    // the reconciliation pass fenced on this claim's epoch and touched only the two orphans
+    ArgumentCaptor<String> reconciled = ArgumentCaptor.forClass(String.class);
+    verify(transitionService, times(2))
+        .reconcileOrphanedStep(
+            eq(tenant), eq(runId), reconciled.capture(), eq("agentflow-worker"), eq(LEASE_EPOCH));
+    assertThat(reconciled.getAllValues()).containsExactly("b", "c");
+    // the run is reconciled to SUCCEEDED once every step is terminal and successful (the run was
+    // already RUNNING at the claim, so run.started is not re-transitioned)
+    ArgumentCaptor<WorkflowRunState> runState = ArgumentCaptor.forClass(WorkflowRunState.class);
+    verify(transitionService)
+        .transitionRun(any(), any(), runState.capture(), anyString(), any(), anyInt());
+    assertThat(runState.getValue()).isEqualTo(WorkflowRunState.SUCCEEDED);
+  }
+
+  @Test
+  void a_reconciliation_denial_does_not_kill_the_drive_of_the_rest_of_the_run() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    // two independent nodes: 'b' is a RUNNING orphan whose re-queue is refused (a lost race or a
+    // stale epoch), 'a' is a fresh PENDING step the same claim must still drive
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("a", WorkflowStepState.PENDING);
+    stepState.put("b", WorkflowStepState.RUNNING);
+    WorkflowGraph graph =
+        new WorkflowGraph(List.of(node("a", "NOOP"), node("b", "NOOP")), List.of());
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.RUNNING, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    // the reconciliation of the orphan 'b' is refused: the step is not this owner's to re-queue
+    when(transitionService.reconcileOrphanedStep(any(), any(), anyString(), anyString(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              if ("b".equals(inv.getArgument(2))) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT);
+              }
+              return false;
+            });
+    WorkflowWorker worker = buildWorker(List.of(new DeterministicStepHandler()));
+
+    int processed = worker.pollOnce(tenant);
+
+    // the denial is contained: the rest of the run is still driven, and the orphan is left
+    // untouched - its re-queue is retried by the next re-claim (at-least-once, invariant 3)
+    assertThat(processed).isEqualTo(1);
+    assertThat(stepState.get("a")).isEqualTo(WorkflowStepState.SUCCEEDED);
+    assertThat(stepState.get("b")).isEqualTo(WorkflowStepState.RUNNING);
+    // a mixed terminal / in-flight step set must not close the run: it stays RUNNING
+    verify(transitionService, never())
+        .transitionRun(any(), any(), any(), anyString(), any(), anyInt());
   }
 
   private static WorkflowNode node(String id, String type) {

@@ -54,11 +54,13 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  *
  * <ol>
  *   <li>Worker 1 claims a run and blocks inside a step handler (heartbeat extends the lease).
- *   <li>Worker 1 is "killed" (heartbeat stopped); the lease expires.
- *   <li>Worker 2 re-claims the lease: ownership transfers and {@code lease_epoch} bumps.
+ *   <li>Worker 1 is "killed" (heartbeat stopped) strictly inside step execution; the lease expires.
+ *   <li>Worker 2 re-claims the lease: ownership transfers and {@code lease_epoch} bumps. The
+ *       re-claim reconciles the orphaned {@code RUNNING} step back to {@code PENDING} (S16-04 /
+ *       ADR-031) and re-drives it — worker 2 holds the step as {@code RUNNING} under its own epoch.
  *   <li>Worker 1's handler is released. Its {@code step.succeeded} write must be refused — the
  *       caller passes the {@code lease_epoch} it claimed; the row's fence has moved — and the run
- *       must stay {@code RUNNING} with no checkpoint.
+ *       then completes under the legitimate new owner (not lost).
  * </ol>
  *
  * <h2>Scenario 2 — two workers race one run</h2>
@@ -212,11 +214,15 @@ class WorkflowWorkerConcurrencyIT {
 
     runRepository.create(runId, tenant, versionId, null, null, "e2e@agentflow");
 
-    // 1. Worker 1 claims and drives the run, then blocks inside step 'b'.
+    // 1. Worker 1 claims and drives the run, then blocks inside step 'b'. The entered latch signals
+    //    handler entry: the kill (step 2) must land strictly inside step execution, never between
+    //    the RUNNING commit and the heartbeat scheduling.
     CountDownLatch blockLatch = new CountDownLatch(1);
+    CountDownLatch worker1Entered = new CountDownLatch(1);
     UUID worker1 = UUID.randomUUID();
     WorkflowWorker worker1Worker =
-        buildWorker(worker1, List.<StepHandler>of(new BlockingStepHandler(blockLatch)));
+        buildWorker(
+            worker1, List.<StepHandler>of(new BlockingStepHandler(blockLatch, worker1Entered)));
 
     AtomicReference<Throwable> staleFailure = new AtomicReference<>();
     Thread worker1Thread =
@@ -225,7 +231,7 @@ class WorkflowWorkerConcurrencyIT {
     worker1Thread.setUncaughtExceptionHandler((t, e) -> staleFailure.set(e));
     worker1Thread.start();
 
-    awaitCrashWindow(tenant, runId);
+    awaitCrashWindow(tenant, runId, worker1Entered);
     assertThat(runRepository.findRun(tenant, runId).orElseThrow().status())
         .isEqualTo(WorkflowRunState.RUNNING);
     assertThat(stepRepository.findStepStatuses(tenant, runId))
@@ -241,57 +247,85 @@ class WorkflowWorkerConcurrencyIT {
     // 3. Wait for the lease to expire.
     awaitLeaseExpired(tenant, runId, preCrash.leaseUntil());
 
-    // 4. Worker 2 re-claims the run: ownership transfers, the epoch bumps.
+    // 4. Worker 2 re-claims the run: ownership transfers, the epoch bumps. Its poll reconciles the
+    //    orphaned step back to PENDING and re-drives it (S16-04 / ADR-031); worker 2's handler
+    //    blocks, so the step stays RUNNING under worker 2's own epoch — the exact window in which
+    //    the stale owner's late commit must be fenced.
     UUID worker2 = UUID.randomUUID();
+    CountDownLatch worker2BlockLatch = new CountDownLatch(1);
+    CountDownLatch worker2Entered = new CountDownLatch(1);
     WorkflowWorker worker2Worker =
-        buildWorker(worker2, List.<StepHandler>of(new DeterministicStepHandler()));
-    OffsetDateTime reclaimedAt = pollUntilReclaimed(worker2Worker, tenant, runId, worker2);
+        buildWorker(
+            worker2,
+            List.<StepHandler>of(new BlockingStepHandler(worker2BlockLatch, worker2Entered)));
+    AtomicReference<Throwable> worker2Failure = new AtomicReference<>();
+    Thread worker2Thread =
+        new Thread(
+            () -> {
+              try {
+                // Poll until this worker claims the run and re-drives the orphaned step: the
+                // handler entry proves claim + reconcile + re-drive.
+                long deadline = System.currentTimeMillis() + 30_000;
+                while (worker2Entered.getCount() > 0 && System.currentTimeMillis() < deadline) {
+                  worker2Worker.pollOnce(tenant);
+                }
+              } catch (Throwable failure) {
+                worker2Failure.set(failure);
+              }
+            },
+            "concurrency-stale-worker-2");
+    worker2Thread.setDaemon(true);
+    worker2Thread.start();
+
+    OffsetDateTime reclaimedAt = awaitReclaim(tenant, runId, worker2, worker2Entered);
     assertThat(reclaimedAt).isNotNull();
+    assertThat(worker2Failure.get()).as("worker 2's re-claim poll must not fail").isNull();
 
     LeaseSnapshot afterReclaim = readLease(tenant, runId);
     assertThat(afterReclaim.owner()).isEqualTo(worker2);
     assertThat(afterReclaim.epoch()).isGreaterThan(preCrash.epoch());
+    assertThat(stepRepository.findStepStatuses(tenant, runId))
+        .as("the orphaned step was re-driven under the new owner")
+        .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.RUNNING);
 
     // 5. Release the blocked handler: the stale owner completes its step and tries to commit.
+    //    Worker 2 holds the re-driven step as RUNNING under its own epoch, so the stale commit —
+    //    which passes the epoch it claimed — hits the epoch fence: deterministically a conflict.
     blockLatch.countDown();
     joinWithTimeout(worker1Thread, 10_000);
 
     // 6. The stale write is fenced out — the caller passes the lease epoch it claimed, the row's
-    //    fence has moved — so it is refused loudly and nothing is persisted.
+    //    fence has moved — so it is refused loudly as a conflict and nothing is persisted.
     assertThat(staleFailure.get())
         .as("the stale owner's late commit must be refused (not silently applied)")
         .isNotNull();
-    if (staleFailure.get() instanceof ResponseStatusException responseStatusException) {
-      assertThat(responseStatusException.getStatusCode())
-          .as("the refused commit is a conflict")
-          .isEqualTo(HttpStatus.CONFLICT);
-    }
+    assertThat(staleFailure.get())
+        .as("the stale owner's late commit is refused with a status error")
+        .isInstanceOf(ResponseStatusException.class);
+    ResponseStatusException refused = (ResponseStatusException) staleFailure.get();
+    assertThat(refused.getStatusCode())
+        .as("the refused commit is a conflict")
+        .isEqualTo(HttpStatus.CONFLICT);
+
+    // 7. Release worker 2's handler: the legitimate owner completes the step and the run. The run
+    //    is not lost — it completes under the new owner even though the stale owner's write was
+    //    refused. The stale owner's success was never applied (its commit is the refusal above),
+    //    and the step's checkpoint belongs to the new owner's fenced write, not the stale owner's.
+    worker2BlockLatch.countDown();
+    joinWithTimeout(worker2Thread, 30_000);
+    assertThat(worker2Failure.get())
+        .as("worker 2's drive of the re-claimed run must not fail")
+        .isNull();
 
     RunView finalRun = runRepository.findRun(tenant, runId).orElseThrow();
     assertThat(finalRun.status())
-        .as("the run must not be moved by the fenced stale owner")
-        .isEqualTo(WorkflowRunState.RUNNING);
+        .as("the run completes under the legitimate new owner — not lost (S16-04)")
+        .isEqualTo(WorkflowRunState.SUCCEEDED);
     assertThat(stepRepository.findStepStatuses(tenant, runId))
-        .as("step 'b' must stay RUNNING — the stale owner's success is fenced out")
-        .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.RUNNING);
-    assertThat(stepRepository.findStepStatuses(tenant, runId))
-        .as("no step may be marked SUCCEEDED by the stale owner")
-        .noneMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.SUCCEEDED);
+        .as("step 'b' succeeded under the new owner's fenced write, never the stale owner's")
+        .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.SUCCEEDED);
 
-    // No checkpoint row may be written by the stale owner (it never reaches the checkpoint write).
-    // The checkpoint is stored inline on the step row (output_inline on workflow_step_runs): the
-    // stale owner must not have persisted one.
-    assertThat(
-            jdbc.queryForList(
-                "SELECT output_inline FROM workflow_step_runs s "
-                    + "JOIN workflow_runs r ON r.id = s.run_id "
-                    + "WHERE s.run_id = ? AND r.tenant_id = ? AND s.step_key = 'b'",
-                String.class,
-                runId,
-                tenant))
-        .as("the stale owner must not persist a checkpoint")
-        .allMatch(java.util.Objects::isNull);
-
+    worker1Worker.destroy();
     worker2Worker.destroy();
   }
 
@@ -387,9 +421,11 @@ class WorkflowWorkerConcurrencyIT {
     private static final String NODE_TYPE = "BLOCK";
 
     private final CountDownLatch blockLatch;
+    private final CountDownLatch entered;
 
-    BlockingStepHandler(CountDownLatch blockLatch) {
+    BlockingStepHandler(CountDownLatch blockLatch, CountDownLatch entered) {
       this.blockLatch = blockLatch;
+      this.entered = entered;
     }
 
     @Override
@@ -399,6 +435,11 @@ class WorkflowWorkerConcurrencyIT {
 
     @Override
     public StepResult handle(StepExecutionContext context) {
+      // Signal handler entry before blocking: the worker schedules its lease heartbeat right before
+      // invoking the handler, so an entered handler proves the heartbeat was scheduled on a live
+      // scheduler — the test's kill (destroy) can then land deterministically inside step execution
+      // instead of racing the heartbeat scheduling.
+      entered.countDown();
       try {
         blockLatch.await();
       } catch (InterruptedException e) {
@@ -410,13 +451,14 @@ class WorkflowWorkerConcurrencyIT {
 
   private record LeaseSnapshot(UUID owner, int epoch, OffsetDateTime leaseUntil) {}
 
-  private static void awaitCrashWindow(UUID tenant, UUID runId) {
+  private static void awaitCrashWindow(UUID tenant, UUID runId, CountDownLatch handlerEntered) {
     long deadline = System.currentTimeMillis() + 20_000;
     while (System.currentTimeMillis() < deadline) {
       RunView view = runRepository.findRun(tenant, runId).orElseThrow();
       if (view.status() == WorkflowRunState.RUNNING
           && stepRepository.findStepStatuses(tenant, runId).stream()
-              .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.RUNNING)) {
+              .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.RUNNING)
+          && handlerEntered.getCount() == 0) {
         return;
       }
       sleepMs(50L);
@@ -424,6 +466,9 @@ class WorkflowWorkerConcurrencyIT {
     assertThat(stepRepository.findStepStatuses(tenant, runId))
         .as("the run must reach RUNNING with step 'b' executing (the crash window)")
         .anyMatch(r -> "b".equals(r.stepKey()) && r.status() == WorkflowStepState.RUNNING);
+    assertThat(handlerEntered.getCount())
+        .as("the step handler must be on the stack (the kill lands inside step execution)")
+        .isZero();
   }
 
   private static void awaitLeaseExpired(UUID tenant, UUID runId, OffsetDateTime leaseUntil) {
@@ -440,21 +485,25 @@ class WorkflowWorkerConcurrencyIT {
         .isBefore(OffsetDateTime.now(ZoneOffset.UTC));
   }
 
-  private static OffsetDateTime pollUntilReclaimed(
-      WorkflowWorker worker, UUID tenant, UUID runId, UUID workerId) {
+  private static OffsetDateTime awaitReclaim(
+      UUID tenant, UUID runId, UUID workerId, CountDownLatch handlerEntered) {
     long deadline = System.currentTimeMillis() + 30_000;
     OffsetDateTime reclaimedAt = null;
     while (System.currentTimeMillis() < deadline) {
-      worker.pollOnce(tenant);
       if (workerId.equals(readLease(tenant, runId).owner())) {
         reclaimedAt = OffsetDateTime.now(ZoneOffset.UTC);
-        return reclaimedAt;
+        if (handlerEntered.getCount() == 0) {
+          return reclaimedAt;
+        }
       }
       sleepMs(100L);
     }
     assertThat(readLease(tenant, runId).owner())
         .as("a second worker must re-claim the run after the lease expires")
         .isEqualTo(workerId);
+    assertThat(handlerEntered.getCount())
+        .as("the re-claiming worker must re-drive the orphaned step into its handler")
+        .isZero();
     return OffsetDateTime.now(ZoneOffset.UTC);
   }
 

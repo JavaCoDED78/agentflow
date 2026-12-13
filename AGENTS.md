@@ -2,7 +2,7 @@
 
 AgentFlow is a platform for building and reliably running AI workflows. Its main deliverable is a small in-house durable workflow engine: it survives worker restarts, tolerates duplicate message delivery, enforces tenant isolation, caps the cost of AI calls, and explains execution through traces, metrics and an audit trail. It is **not** a chat wrapper around an LLM.
 
-The source of truth for architecture and backlog is `AGENTFLOW_ARCHITECTURE_AND_PLAN.md` (tasks `S01-01 … S16-19`, ADR-001…ADR-014). This file is a digest of rules for the agent. Nested `AGENTS.md` files (app → module → package) refine it: on conflict the file closest to the code being changed wins, but the "Invariants" section is never weakened anywhere.
+The source of truth for architecture and backlog is `AGENTFLOW_ARCHITECTURE_AND_PLAN.md` (tasks `S01-01 … S16-20`, ADR-001…ADR-031). This file is a digest of rules for the agent. Nested `AGENTS.md` files (app → module → package) refine it: on conflict the file closest to the code being changed wins, but the "Invariants" section is never weakened anywhere.
 
 ## Notation
 

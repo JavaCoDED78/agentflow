@@ -1707,3 +1707,96 @@ asserts the denial SHAPE (known-vs-unknown ids indistinguishable), not the full
 ACL matrix — the security test suites own that. The EXPIRE audit actor is the
 stable service principal `agentflow-worker` (the sweep's fencing identity), not
 a human account.
+
+## `e2e-recovery.sh` (S16-04)
+
+The crash-recovery E2E gate against the live local stack — the recovery-side
+counterpart of `e2e-happy-path.sh` / `e2e-approval.sh` (same phase structure and
+helpers). It proves the S16-04 acceptance (ADR-031) over real HTTP, real
+Keycloak tokens and read-only psql observation: start a run with enough steps
+to stretch its `RUNNING` window, **kill the app/worker JVM mid-step**, restart
+it, and observe that the run re-claims, re-queues the orphaned step
+(`step.requeued`), concludes the killed attempt `INCOMPLETE`, and **reaches
+`SUCCEEDED`** — with the pre-death checkpoints intact and no duplicate
+transitions. Two valid passes (kill landed mid-step + every recovery assertion
+held) are required; degenerate attempts (the kill missed the mid-step window)
+are retried within a bounded per-pass budget.
+
+```bash
+bash scripts/e2e-recovery.sh          # stack + app must already be up (the script header carries the exact boot property set)
+APP_BASE_URL=http://localhost:8081 bash scripts/e2e-recovery.sh   # non-default app port
+APP_LOG=/path/to/app.log bash scripts/e2e-recovery.sh             # a failing phase dumps the app-log tail
+```
+
+Phases: **0** preflight (compose containers healthy, app reachable, the app
+JVM locatable for the kill/restart, 2 tokens, read-only psql observation live)
+→ **1** workflow (ADMIN creates + activates the demo graph: `N_STEPS` chained
+`TOOL_CALL` (calculator) steps + 1 `FINALIZE` — dependency-free, repeatable
+node types; the chain stretches the run's `RUNNING` window so the kill lands
+mid-step) → **2** recovery passes (per pass: MEMBER starts a run with an
+Idempotency-Key → psql poll until a step is observed **mid-step** (`RUNNING`
+with the `attempt_started_at` crash-window marker; the kill fires on that
+observation, inside step execution, never between steps) → **kill the
+app/worker JVM immediately, without a grace period** (force-kill — `taskkill`
+on Windows with both git-bash flag forms tried, `kill -9` elsewhere — a crash,
+not a graceful shutdown) and verify the process is gone → snapshot the state
+at death (the authoritative snapshot: no writes are possible after the kill)
+→ restart the app, wait for health → observe within one shared
+deadline: `lease_epoch` incremented (re-claim), a `step.requeued`
+`workflow_events` row, an `INCOMPLETE` `workflow_step_attempt_history` row →
+the run reaches `SUCCEEDED` (the re-queued step is re-driven by the PENDING-only
+readiness resolver) → verify the G5 facts: pre-death checkpoints intact, no
+duplicate `(step_key, attempt)` pairs, the killed step's journey `INCOMPLETE`
+then `SUCCEEDED` on consecutive attempts → API observation: `GET /steps` all
+SUCCEEDED, `GET /attempts` shows the `INCOMPLETE` record, `GET /result` reads
+back) → **3** summary (phase results table; exit 0 only when
+`VALID_PASSES_REQUIRED` valid passes were completed).
+
+Prerequisites (the script header carries the exact boot property set): the
+core + messaging + identity compose profiles up (the demo graph needs no
+KB/LLM — the `ai-local` profile is not required), Flyway applied explicitly
+(`./gradlew flywayMigrate` — never on startup), test users created
+(`scripts/create-test-users.py`), `KEYCLOAK_TEST_PASSWORD` in `.env`, and the
+app running with the worker loop + recovery enabled and the tuned
+lease/recovery bounds: `--agentflow.worker.lease.duration-seconds=5`,
+`--agentflow.worker.lease.heartbeat-interval-seconds=1`,
+`--agentflow.worker.recovery-fixed-rate-ms=1000` (the real recovery-scan knob —
+`lease.recovery-interval-seconds` is javadoc-only),
+`--agentflow.worker.poll-interval-ms=500`, `--agentflow.storage.enabled=true`,
+Kafka producer bootstrap `localhost:10092`. The script's restart reuses the
+same property set. Tuning lives in one block at the top of the script
+(`N_STEPS=80`, poll cadence, budgets, `MAX_ATTEMPTS_PER_PASS`) — spike-derived
+values, calibrated against the live stack (2026-12-13: ~27 ms/step chain,
+~270 ms per `docker exec` psql round-trip → the kill fires immediately on the
+observation), overridable via environment variables.
+
+**Single-process kill/restart model (D2=a).** The local profile runs the API
+and the workflow worker in ONE JVM (bootRun); killing it also takes the API
+down for the kill window. The recovery path under test is identical because
+ALL run state lives in PostgreSQL (invariant 2) — the lease, the step
+checkpoints and the attempt history are in the database, not in the process.
+PostgreSQL is a container and is never touched: the psql access is SELECT-only
+observation (the helper refuses outright anything else), over the
+in-container unix socket with no password, so no secret is ever read, passed
+or printed.
+
+**What the live demo proves vs what the ITs prove.** The fix's live
+stale-writer behaviour — a stale/non-lease owner's writes refused (`409`), a
+duplicate re-claim / repeat reconcile pass a no-op, a foreign tenant's step
+404-indistinguishable-from-missing — needs two live JVMs and is asserted by the
+integration tests (`WorkflowWorkerCrashRecoveryIT`, `RunLeaseClaimIT`,
+`RunLeaseHeartbeatIT`, `WorkflowWorkerConcurrencyIT`). The demo's live
+equivalents: the dead owner's JVM process is verified gone, the epoch fence
+increments on the re-claim, and no post-death write by the old owner is
+observable (checkpoints intact, no duplicates). At-least-once (invariant 3): a
+killed step may execute twice; the `INCOMPLETE` history row makes the killed
+attempt visible, never a fabricated success (invariant 6).
+
+**Honest limits.** Single-host local stack — a demo-journey gate, never a
+production claim. Run artifacts (definitions, versions, runs) are left behind
+by design; every run uses a unique name suffix (`date +%s`), so re-running is
+safe. The only destructive act is the intentional mid-run JVM kill (the demo's
+subject). Degenerate attempts leave their run behind in whatever state it
+reached (a fresh run is started for the retry). If the script dies while the
+app is down, the cleanup trap prints the reminder to bring it back with the
+header property set.

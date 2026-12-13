@@ -193,7 +193,13 @@ of:
   expired, and recovery has not yet re-claimed it. Confirm with §4: if
   `lease_expired = true` and no fresh `lease_owner`/`lease_epoch`, recovery is
   pending — it arrives on the next scheduler pass (~35 s default; ≤60 s in the test config). Watch
-  `agentflow.workflow.recoveries` rise.
+  `agentflow.workflow.recoveries` rise. When the re-claim happens, the re-claiming worker
+  **reconciles the orphaned in-flight steps** (`ADR-031`): each `RUNNING`/`READY` step of the run
+  is re-queued to `PENDING` (`step.requeued` rows in `workflow_events`; the killed attempt is
+  concluded `INCOMPLETE` in the attempt history) and the resolver re-drives it — the run resumes
+  to `SUCCEEDED` instead of hanging. A `RUNNING` step still in flight *after* a re-claim was
+  observed (fresh `lease_owner`) points at a refused re-queue (stale epoch / lost race): the next
+  re-claim retries it.
 - **Recovery scheduler is down.** If `agentflow.workflow.recoveries` is flat and you
   repeatedly see `recovery pass failed; it will be retried on the next cadence`, the
   scheduler is unhealthy. Restart the worker/scheduler process; it re-claims on the
@@ -206,7 +212,10 @@ of:
 **Action:**
 
 1. Watch for ~35 s — most recover automatically: the run stays `RUNNING` (re-claimed
-   by a new worker) and resumes to `SUCCEEDED`.
+   by a new worker), the orphaned in-flight steps are re-queued (`step.requeued`)
+   and the run resumes to `SUCCEEDED`. Verify with `workflow_events`
+   (`step.requeued` rows) and the attempt history (the killed attempt shows
+   `INCOMPLETE` — the ambiguous outcome is recorded, never assumed successful).
 2. If still stuck after recovery should have fired and the worker is up → check the
    step's external dependency (provider/tool latency), not the run itself.
 3. If the run has no worker alive and the lease is stale and it will not recover →
