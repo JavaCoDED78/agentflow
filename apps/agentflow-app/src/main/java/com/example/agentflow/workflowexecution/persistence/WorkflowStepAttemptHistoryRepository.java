@@ -171,4 +171,22 @@ public class WorkflowStepAttemptHistoryRepository {
             stepKey);
     return max == null ? 1 : max + 1;
   }
+
+  /**
+   * S16-20: the highest attempt number recorded for {@code (run_id, step_key)} — the attempt that
+   * just failed, read when the retry pass computes the step's backoff deadline. The attempt history
+   * is the only place the retry number lives (the step row's {@code attempt} column is write-once
+   * and never carries it); the scoping mirrors {@link #nextAttemptNumber}.
+   *
+   * @return {@code MAX(attempt)}, or {@code 0} when no attempt has been recorded yet
+   */
+  public int findMaxAttempt(UUID runId, String stepKey) {
+    Integer max =
+        jdbc.queryForObject(
+            "SELECT COALESCE(MAX(attempt), 0) FROM " + TABLE + " WHERE run_id = ? AND step_key = ?",
+            Integer.class,
+            runId,
+            stepKey);
+    return max == null ? 0 : max;
+  }
 }

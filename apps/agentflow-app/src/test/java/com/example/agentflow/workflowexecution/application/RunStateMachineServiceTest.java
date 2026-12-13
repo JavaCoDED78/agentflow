@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -14,6 +15,7 @@ import static org.mockito.Mockito.when;
 import com.example.agentflow.common.ErrorClass;
 import com.example.agentflow.messaging.application.WorkflowEventService;
 import com.example.agentflow.workflowexecution.domain.ConflictException;
+import com.example.agentflow.workflowexecution.domain.RetryPolicy;
 import com.example.agentflow.workflowexecution.domain.WorkflowRunState;
 import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
 import com.example.agentflow.workflowexecution.persistence.RunStateSnapshot;
@@ -21,10 +23,15 @@ import com.example.agentflow.workflowexecution.persistence.StepStateSnapshot;
 import com.example.agentflow.workflowexecution.persistence.WorkflowRunRepository;
 import com.example.agentflow.workflowexecution.persistence.WorkflowStepAttemptHistoryRepository;
 import com.example.agentflow.workflowexecution.persistence.WorkflowStepRunRepository;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -291,7 +298,9 @@ class RunStateMachineServiceTest {
             safeReason);
 
     assertThat(result).isEqualTo(WorkflowStepState.FAILED);
-    // the error metadata rides the same conditional update as the step state (one durable fact)
+    // the error metadata rides the same conditional update as the step state (one durable fact);
+    // a terminal fault carries no retry deadline (S16-20: the column is non-NULL only in
+    // RETRY_WAIT)
     verify(stepRepository)
         .transition(
             runId,
@@ -301,7 +310,8 @@ class RunStateMachineServiceTest {
             5,
             WorkflowStepState.FAILED,
             errorToken,
-            safeReason);
+            safeReason,
+            null);
     // the event names the fault so the history is self-describing (S07-11)
     verify(eventService)
         .append(
@@ -335,11 +345,134 @@ class RunStateMachineServiceTest {
             5,
             WorkflowStepState.RUNNING,
             null,
+            null,
             null);
     // no error class: the payload carries no trailing "error=" segment
     verify(eventService)
         .append(
             tenant, runId, stepId, "step.running", "step=tool_call prior=RETRY_WAIT new=RUNNING");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void a_retryable_fault_parks_the_step_with_its_backoff_deadline() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    String errorToken = ErrorClass.TRANSIENT_INFRA.errorClass();
+    String safeReason = "connection refused";
+    Instant now = Instant.parse("2026-12-13T00:00:00Z");
+    Clock fixedClock = Clock.fixed(now, ZoneOffset.UTC);
+    // jitter off: the backoff is exactly the policy's delay, so the deadline is deterministic
+    RetryPolicy policy =
+        RetryPolicy.of(3, Duration.ofSeconds(2), 2.0, Duration.ofSeconds(60), false);
+    ObjectProvider<RetryPolicy> retryPolicies = mock(ObjectProvider.class);
+    when(retryPolicies.getIfAvailable(any())).thenReturn(policy);
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RUNNING, 5)));
+    // the failed attempt is the attempt history's MAX (the step row's attempt column is
+    // write-once and never the retry number)
+    when(attemptHistoryRepository.findMaxAttempt(runId, stepKey)).thenReturn(1);
+    RunStateMachineService svc =
+        new RunStateMachineService(
+            runRepository,
+            stepRepository,
+            attemptHistoryRepository,
+            eventService,
+            null,
+            null,
+            fixedClock,
+            retryPolicies);
+
+    WorkflowStepState result =
+        svc.transitionStep(
+            tenant,
+            runId,
+            stepKey,
+            WorkflowStepState.RETRY_WAIT,
+            "step.retry_wait",
+            errorToken,
+            safeReason,
+            5);
+
+    assertThat(result).isEqualTo(WorkflowStepState.RETRY_WAIT);
+    // the deadline rides the same conditional update as the step state (S16-20, invariants 3/4):
+    // the fixed clock + the first retry's backoff (2 s, jitter off) give the exact deadline
+    verify(attemptHistoryRepository).findMaxAttempt(runId, stepKey);
+    verify(stepRepository)
+        .transition(
+            runId,
+            tenant,
+            stepKey,
+            WorkflowStepState.RUNNING,
+            5,
+            WorkflowStepState.RETRY_WAIT,
+            errorToken,
+            safeReason,
+            now.plusMillis(2000));
+    // the event names the fault so the history is self-describing (S07-11)
+    verify(eventService)
+        .append(
+            tenant,
+            runId,
+            stepId,
+            "step.retry_wait",
+            "step=tool_call prior=RUNNING new=RETRY_WAIT error=transient_infra");
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void a_terminal_fault_writes_no_retry_deadline() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    Instant now = Instant.parse("2026-12-13T00:00:00Z");
+    Clock fixedClock = Clock.fixed(now, ZoneOffset.UTC);
+    RetryPolicy policy =
+        RetryPolicy.of(3, Duration.ofSeconds(2), 2.0, Duration.ofSeconds(60), false);
+    ObjectProvider<RetryPolicy> retryPolicies = mock(ObjectProvider.class);
+    when(retryPolicies.getIfAvailable(any())).thenReturn(policy);
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RUNNING, 5)));
+    RunStateMachineService svc =
+        new RunStateMachineService(
+            runRepository,
+            stepRepository,
+            attemptHistoryRepository,
+            eventService,
+            null,
+            null,
+            fixedClock,
+            retryPolicies);
+
+    svc.transitionStep(
+        tenant,
+        runId,
+        stepKey,
+        WorkflowStepState.FAILED,
+        "step.failed",
+        ErrorClass.TRANSIENT_INFRA.errorClass(),
+        "validation error",
+        5);
+
+    // a terminal fault leaves no deadline behind (the step will never re-drive) and never
+    // consults the attempt history for one
+    verify(stepRepository)
+        .transition(
+            runId,
+            tenant,
+            stepKey,
+            WorkflowStepState.RUNNING,
+            5,
+            WorkflowStepState.FAILED,
+            ErrorClass.TRANSIENT_INFRA.errorClass(),
+            "validation error",
+            null);
+    verify(attemptHistoryRepository, never()).findMaxAttempt(any(), anyString());
   }
 
   @Test
@@ -525,16 +658,21 @@ class RunStateMachineServiceTest {
         "connection refused",
         4);
 
+    // S16-20: the fault variant rides the 9-arg transition overload — the 9th bind is the retry
+    // deadline, non-null when the target is RETRY_WAIT; its exact value depends on the system
+    // clock, so it is matched loosely here (the deadline itself is asserted with a fixed clock in
+    // a_retryable_fault_parks_the_step_with_its_backoff_deadline)
     verify(stepRepository)
         .transition(
-            runId,
-            tenant,
-            stepKey,
-            WorkflowStepState.RUNNING,
-            4,
-            WorkflowStepState.RETRY_WAIT,
-            errorToken,
-            "connection refused");
+            eq(runId),
+            eq(tenant),
+            eq(stepKey),
+            eq(WorkflowStepState.RUNNING),
+            eq(4),
+            eq(WorkflowStepState.RETRY_WAIT),
+            eq(errorToken),
+            eq("connection refused"),
+            any());
   }
 
   @Test
@@ -818,6 +956,112 @@ class RunStateMachineServiceTest {
     // the killed attempt could not be concluded (the history row moved): the re-queue is refused
     // with the same transaction, so no step re-queue and no event is recorded
     assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verify(eventService, never()).append(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void re_drive_moves_a_retry_waiting_step_to_running_and_records_the_event() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    // the step's backoff has elapsed: the due-retry read (the worker's retry pass) found it
+    // parked in RETRY_WAIT
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RETRY_WAIT, 4)));
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    boolean reDriven = svc.reDriveRetryWaitStep(tenant, runId, stepKey, "agentflow-worker", 4);
+
+    assertThat(reDriven).isTrue();
+    // the re-drive is fenced on the claimed epoch (invariant 5) and moves the step back to
+    // RUNNING through the same conditional update; leaving RETRY_WAIT clears the deadline (S16-20)
+    verify(stepRepository)
+        .transition(
+            runId, tenant, stepKey, WorkflowStepState.RETRY_WAIT, 4, WorkflowStepState.RUNNING);
+    // the restart is a fresh attempt: entering RUNNING begins it (the fault that parked the step
+    // already concluded the previous attempt), and no attempt is concluded here
+    verify(attemptHistoryRepository).beginAttempt(tenant, runId, stepKey, "agentflow-worker");
+    verify(attemptHistoryRepository, never())
+        .concludeAttempt(any(), any(), any(), any(), any(), any());
+    // the re-drive is a step.* event in the same transaction as the transition (invariants 3/4)
+    verify(eventService)
+        .append(
+            tenant,
+            runId,
+            stepId,
+            "step.retry-due",
+            "step=tool_call prior=RETRY_WAIT new=RUNNING (actor=agentflow-worker)");
+  }
+
+  @Test
+  void re_drive_is_a_noop_for_a_step_not_waiting_for_a_retry() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    // a repeat pass (or a step another writer already re-drove): nothing to re-drive
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RUNNING, 4)));
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    boolean reDriven = svc.reDriveRetryWaitStep(tenant, runId, stepKey, "agentflow-worker", 4);
+
+    // idempotent (invariant 3): a non-RETRY_WAIT step is a no-op — no write, no attempt, no event
+    assertThat(reDriven).isFalse();
+    verify(stepRepository, never()).transition(any(), any(), any(), any(), anyInt(), any());
+    verify(attemptHistoryRepository, never()).beginAttempt(any(), any(), any(), any());
+    verify(eventService, never()).append(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void re_drive_refuses_a_stale_owner_before_any_write() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    // the row fences on epoch 4 (the re-claiming owner's claim); a stale owner passes epoch 3
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RETRY_WAIT, 4)));
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    ResponseStatusException ex =
+        expectException(() -> svc.reDriveRetryWaitStep(tenant, runId, stepKey, "stale-worker", 3));
+
+    // invariant 5: the stale owner is refused before any write - no state change, no attempt,
+    // no event; only the current lease holder re-drives its run's retries
+    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verify(stepRepository, never()).transition(any(), any(), any(), any(), anyInt(), any());
+    verify(attemptHistoryRepository, never()).beginAttempt(any(), any(), any(), any());
+    verify(eventService, never()).append(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void re_drive_maps_a_repository_conflict_to_a_409() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID stepId = UUID.randomUUID();
+    String stepKey = "tool_call";
+    when(stepRepository.findState(tenant, runId, stepKey))
+        .thenReturn(
+            Optional.of(new StepStateSnapshot(stepId.toString(), WorkflowStepState.RETRY_WAIT, 4)));
+    doThrow(new ConflictException("step out of date"))
+        .when(stepRepository)
+        .transition(
+            runId, tenant, stepKey, WorkflowStepState.RETRY_WAIT, 4, WorkflowStepState.RUNNING);
+    RunStateMachineService svc = serviceWithAttemptHistory();
+
+    ResponseStatusException ex =
+        expectException(
+            () -> svc.reDriveRetryWaitStep(tenant, runId, stepKey, "agentflow-worker", 4));
+
+    // the conditional update matched no row (another writer moved the step): no attempt begins
+    // and no event is recorded - no divergent record of a re-drive that never landed
+    assertThat(ex.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+    verify(attemptHistoryRepository, never()).beginAttempt(any(), any(), any(), any());
     verify(eventService, never()).append(any(), any(), any(), any(), any());
   }
 

@@ -5,7 +5,9 @@ import com.example.agentflow.workflowexecution.domain.Checkpoint;
 import com.example.agentflow.workflowexecution.domain.ConflictException;
 import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
 import java.sql.Types;
+import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -101,7 +103,8 @@ public class WorkflowStepRunRepository {
 
   /**
    * Transition a step from {@code expectedState} to {@code next} under a lease check and a single
-   * conditional update (invariants 2 and 4), recording the error metadata of a fault.
+   * conditional update (invariants 2 and 4), recording the error metadata of a fault and leaving
+   * the retry deadline untouched ({@code null}): the 9-arg overload below owns the deadline CASE.
    *
    * <p>{@code errorCode} / {@code errorSummary} are written only when non-null (COALESCE), so a
    * transition that carries no error (a retry or a success) never clobbers the error a previous
@@ -123,6 +126,51 @@ public class WorkflowStepRunRepository {
       WorkflowStepState next,
       String errorCode,
       String errorSummary) {
+    transition(
+        runId,
+        tenantId,
+        stepKey,
+        expectedState,
+        expectedLeaseEpoch,
+        next,
+        errorCode,
+        errorSummary,
+        null);
+  }
+
+  /**
+   * Transition a step from {@code expectedState} to {@code next} under a lease check and a single
+   * conditional update (invariants 2 and 4), recording the error metadata of a fault (S07-11) and —
+   * when the step enters {@code RETRY_WAIT} — its backoff deadline (S16-20).
+   *
+   * <p>{@code errorCode} / {@code errorSummary} are written only when non-null (COALESCE), so a
+   * transition that carries no error (a retry or a success) never clobbers the error a previous
+   * failed attempt left; the error is set on the faulting transition and cleared by the {@code
+   * S07-14} attempt-lifecycle.
+   *
+   * <p>The deadline column follows the {@code attempt_started_at} CASE pattern in the same guarded
+   * write: {@code next_action_at} is set to {@code nextActionAt} when {@code next} is {@code
+   * RETRY_WAIT} and cleared to {@code NULL} whenever the step leaves {@code RETRY_WAIT} (the
+   * re-drive to {@code RUNNING} or a terminal outcome) — the column is non-NULL only while the step
+   * waits (S16-20). Deadline and state are one durable fact (invariants 3/4): a step is never
+   * parked without its deadline, and a deadline never outlives the wait.
+   *
+   * @param errorCode the {@code ErrorClass#errorClass()} token for {@code next} (nullable)
+   * @param errorSummary the short redacted description ({@code null} or blank preserves the
+   *     existing value)
+   * @param nextActionAt the backoff deadline when {@code next} is {@code RETRY_WAIT} (S16-20);
+   *     {@code null} otherwise (the CASE then binds NULL)
+   */
+  public void transition(
+      UUID runId,
+      UUID tenantId,
+      String stepKey,
+      WorkflowStepState expectedState,
+      int expectedLeaseEpoch,
+      WorkflowStepState next,
+      String errorCode,
+      String errorSummary,
+      Instant nextActionAt) {
     int affected =
         jdbc.update(
             "UPDATE "
@@ -131,6 +179,9 @@ public class WorkflowStepRunRepository {
                 + " , attempt_started_at = CASE WHEN ? THEN now() WHEN ? THEN NULL ELSE attempt_started_at END"
                 + " , error_code = COALESCE(?, error_code)"
                 + " , error_summary = COALESCE(?, error_summary)"
+                // The CAST is required: PostgreSQL resolves an untyped parameter inside a CASE
+                // to text, and the timestamptz assignment then fails (S16-20 IT finding).
+                + " , next_action_at = CASE WHEN ? THEN CAST(? AS timestamptz) ELSE NULL END"
                 + " FROM workflow_runs r"
                 + " WHERE s.run_id = r.id AND r.tenant_id = ? AND s.run_id = ?"
                 + " AND s.step_key = ? AND s.status = ? AND s.lease_epoch = ?",
@@ -142,16 +193,28 @@ public class WorkflowStepRunRepository {
               boolean completeAttempt =
                   expectedState == WorkflowStepState.RUNNING
                       && (next.isTerminal() || next == WorkflowStepState.PENDING);
+              // S16-20: the retry deadline is parked on entering RETRY_WAIT and cleared whenever
+              // the step leaves it (the re-drive to RUNNING or a terminal outcome).
+              boolean parkDeadline = next == WorkflowStepState.RETRY_WAIT;
               ps.setString(1, next.name());
               ps.setBoolean(2, beginAttempt);
               ps.setBoolean(3, completeAttempt);
               ps.setString(4, errorCode);
               ps.setString(5, errorSummary);
-              ps.setObject(6, tenantId);
-              ps.setObject(7, runId);
-              ps.setString(8, stepKey);
-              ps.setString(9, expectedState.name());
-              ps.setInt(10, expectedLeaseEpoch);
+              ps.setBoolean(6, parkDeadline);
+              if (nextActionAt == null) {
+                ps.setNull(7, Types.TIMESTAMP_WITH_TIMEZONE);
+              } else {
+                // pgjdbc cannot map a bare Instant to TIMESTAMP_WITH_TIMEZONE; bind via
+                // OffsetDateTime in UTC — the established pattern (ApprovalRepository,
+                // KnowledgeBaseRepository; RunLeaseService/RunHeartbeatService likewise).
+                ps.setObject(7, OffsetDateTime.ofInstant(nextActionAt, ZoneOffset.UTC));
+              }
+              ps.setObject(8, tenantId);
+              ps.setObject(9, runId);
+              ps.setString(10, stepKey);
+              ps.setString(11, expectedState.name());
+              ps.setInt(12, expectedLeaseEpoch);
             });
     if (affected == 0) {
       throw new ConflictException(
@@ -165,6 +228,34 @@ public class WorkflowStepRunRepository {
               + expectedState
               + "'");
     }
+  }
+
+  /**
+   * The run's steps parked in {@code RETRY_WAIT} whose backoff deadline ({@code next_action_at})
+   * has elapsed — the worker's retry pass re-drives exactly these (S16-20). The readiness resolver
+   * only ever considers {@code PENDING} steps, so without this read a parked step is never
+   * re-driven until some other event wakes the run.
+   *
+   * <p>Tenant isolation flows through the parent run join (invariant 1: {@code workflow_step_runs}
+   * carries no {@code tenant_id} of its own), the deadline comparison uses the database clock
+   * ({@code now()}, the repository convention), and the order is deterministic (by {@code
+   * step_key}) so a repeated pass re-drives the same steps in the same order.
+   *
+   * @param tenantId the owning tenant (matched against the parent run in the {@code WHERE})
+   * @param runId the run the steps belong to
+   * @return the due steps' keys in deterministic order; empty when none is due
+   */
+  public List<String> findDueRetryWaitSteps(UUID tenantId, UUID runId) {
+    return jdbc.query(
+        "SELECT s.step_key FROM "
+            + TABLE
+            + " s JOIN workflow_runs r ON s.run_id = r.id"
+            + " WHERE s.run_id = ? AND r.tenant_id = ? AND s.status = 'RETRY_WAIT'"
+            + " AND s.next_action_at IS NOT NULL AND s.next_action_at <= now()"
+            + " ORDER BY s.step_key",
+        (rs, rowNum) -> rs.getString("step_key"),
+        runId,
+        tenantId);
   }
 
   /**

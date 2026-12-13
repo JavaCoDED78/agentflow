@@ -3,6 +3,7 @@ package com.example.agentflow.workflowexecution.application;
 import com.example.agentflow.messaging.application.WorkflowEventService;
 import com.example.agentflow.workflowexecution.domain.ConflictException;
 import com.example.agentflow.workflowexecution.domain.InvalidStateException;
+import com.example.agentflow.workflowexecution.domain.RetryPolicy;
 import com.example.agentflow.workflowexecution.domain.WorkflowRunState;
 import com.example.agentflow.workflowexecution.domain.WorkflowStepState;
 import com.example.agentflow.workflowexecution.persistence.RunStateSnapshot;
@@ -17,10 +18,12 @@ import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.Locale;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -87,6 +90,16 @@ public class RunStateMachineService {
   private final MeterRegistry meterRegistry;
   private final Clock clock;
 
+  /**
+   * S16-20: the retry backoff policy, resolved from the {@link ObjectProvider} (a plain {@code
+   * RetryPolicy} bean exists in a full context; the provider keeps the DB-less skeleton, S01-02,
+   * loadable). The resolved {@link #retryPolicy} is the one the fault path computes the backoff
+   * deadline with.
+   */
+  private final ObjectProvider<RetryPolicy> retryPolicies;
+
+  private final RetryPolicy retryPolicy;
+
   public RunStateMachineService(
       @Autowired(required = false) WorkflowRunRepository runRepository,
       @Autowired(required = false) WorkflowStepRunRepository stepRepository,
@@ -99,6 +112,7 @@ public class RunStateMachineService {
         attemptHistoryRepository,
         eventService,
         runQuotaGuard,
+        null,
         null,
         null);
   }
@@ -119,7 +133,8 @@ public class RunStateMachineService {
       WorkflowEventService eventService,
       @Autowired(required = false) RunQuotaGuard runQuotaGuard,
       MeterRegistry meterRegistry,
-      @Autowired(required = false) Clock clock) {
+      @Autowired(required = false) Clock clock,
+      @Autowired(required = false) ObjectProvider<RetryPolicy> retryPolicies) {
     this.runRepository = runRepository;
     this.stepRepository = stepRepository;
     this.attemptHistoryRepository = attemptHistoryRepository;
@@ -127,6 +142,35 @@ public class RunStateMachineService {
     this.runQuotaGuard = runQuotaGuard;
     this.meterRegistry = meterRegistry == null ? new SimpleMeterRegistry() : meterRegistry;
     this.clock = clock == null ? Clock.systemUTC() : clock;
+    this.retryPolicies = retryPolicies;
+    this.retryPolicy =
+        retryPolicies == null
+            ? RetryPolicy.ofDefaults()
+            : retryPolicies.getIfAvailable(RetryPolicy::ofDefaults);
+  }
+
+  /**
+   * Constructor without a retry-policy provider (the fault path's backoff deadline then falls back
+   * to {@link RetryPolicy#ofDefaults()}); kept so callers that only observe run transitions do not
+   * need to know about the S16-20 retry surface.
+   */
+  public RunStateMachineService(
+      WorkflowRunRepository runRepository,
+      WorkflowStepRunRepository stepRepository,
+      WorkflowStepAttemptHistoryRepository attemptHistoryRepository,
+      WorkflowEventService eventService,
+      RunQuotaGuard runQuotaGuard,
+      MeterRegistry meterRegistry,
+      Clock clock) {
+    this(
+        runRepository,
+        stepRepository,
+        attemptHistoryRepository,
+        eventService,
+        runQuotaGuard,
+        meterRegistry,
+        clock,
+        null);
   }
 
   /**
@@ -575,6 +619,92 @@ public class RunStateMachineService {
   }
 
   /**
+   * Re-drive trigger for a step parked in {@code RETRY_WAIT} whose backoff has elapsed (S16-20):
+   * move it back to {@code RUNNING} through the same conditional update every other transition
+   * uses, fenced on the caller's claimed {@code lease_epoch} (invariant 5, ADR-011).
+   *
+   * <p>Exactly what happens, in one transaction (invariants 3/4):
+   *
+   * <ul>
+   *   <li>the step is read through the tenant-scoped lookup (a cross-tenant id is a {@code 404},
+   *       indistinguishable from missing — invariant 1);
+   *   <li>only a genuinely {@code RETRY_WAIT} step is re-driven: every other state (the step was
+   *       re-driven or moved by another writer, or a duplicate pass) is the no-op of a repeat
+   *       (idempotency, invariant 3);
+   *   <li>the write is refused ({@code 409}) before any write when the step's fence no longer
+   *       matches the claimed epoch (invariant 5): only the current lease holder re-drives its
+   *       run's retries;
+   *   <li>the step moves back to {@code RUNNING} through the same conditional update (invariant 4),
+   *       which also clears the backoff deadline (the column is non-NULL only in {@code
+   *       RETRY_WAIT});
+   *   <li>entering {@code RUNNING} begins a fresh attempt in the attempt history (the fault that
+   *       parked the step already concluded the previous one — S07-14), and the {@code
+   *       step.retry-due} event rides the same transaction.
+   * </ul>
+   *
+   * <p>A conditional update that matched no row (another writer won the race) is a {@code 409} like
+   * every other fenced write; the worker's retry pass contains it and retries at the next poll
+   * (at-least-once, invariant 3 — the re-drive never promises exactly-once execution of the step's
+   * side effect).
+   *
+   * @param tenantId the owning tenant (from the verified context — invariant 1)
+   * @param runId the run the worker just re-claimed
+   * @param stepKey the graph node the parked step runs
+   * @param actor the re-driving worker's stable service identity (recorded in the event payload)
+   * @param expectedLeaseEpoch the {@code lease_epoch} the caller's successful claim returned
+   * @return {@code true} when the step was re-driven, {@code false} when there was nothing to do
+   * @throws ResponseStatusException {@code 404} if no step matches for this tenant, {@code 409} if
+   *     the step's fence no longer matches the claimed epoch (a stale owner) or the conditional
+   *     update matched no row (another writer won)
+   */
+  @Transactional
+  public boolean reDriveRetryWaitStep(
+      UUID tenantId, UUID runId, String stepKey, String actor, int expectedLeaseEpoch) {
+    requireRepository(stepRepository);
+    StepStateSnapshot current =
+        stepRepository
+            .findState(tenantId, runId, stepKey)
+            .orElseThrow(
+                () ->
+                    new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "step '"
+                            + stepKey
+                            + "' on run "
+                            + runId
+                            + " was not found for this tenant"));
+
+    WorkflowStepState from = current.status();
+    // Only a genuinely retry-waiting step is re-driven. Every other state (the step was re-driven
+    // or moved by another writer, or a duplicate pass) is the no-op of a repeat (invariant 3).
+    if (from != WorkflowStepState.RETRY_WAIT) {
+      return false;
+    }
+    requireClaimedEpoch(
+        expectedLeaseEpoch, current.leaseEpoch(), "step '" + stepKey + "' on run " + runId);
+
+    // The 6-arg overload: a re-drive carries no error metadata, and leaving RETRY_WAIT clears the
+    // deadline through the repository's CASE (S16-20). A zero-rows update (another writer won the
+    // race) is a 409 like every other conditional update.
+    applyStepTransition(
+        runId, tenantId, stepKey, from, expectedLeaseEpoch, WorkflowStepState.RUNNING);
+    // Entering RUNNING begins a fresh attempt (the fault that parked the step already concluded
+    // the previous one — S07-14), and the step.retry-due event rides the same transaction
+    // (invariants 3/4).
+    recordStepAttempt(tenantId, runId, stepKey, from, WorkflowStepState.RUNNING, actor, null, null);
+    appendStepEvent(
+        tenantId,
+        runId,
+        current.stepId(),
+        stepKey,
+        from,
+        WorkflowStepState.RUNNING,
+        "step.retry-due",
+        actor);
+    return true;
+  }
+
+  /**
    * Shared flow for the run transition variants (fresh-read and claimed-epoch). Reads the current
    * state through a tenant-scoped lookup (a cross-tenant id is a {@code 404}), asserts the {@code
    * from -> to} edge (a forbidden pair is a {@code 400}) and — for the claimed-epoch variants —
@@ -669,7 +799,13 @@ public class RunStateMachineService {
       fenceEpoch = expectedLeaseEpoch;
     }
     if (isFault) {
-      applyStepTransition(runId, tenantId, stepKey, from, fenceEpoch, to, errorClass, safeReason);
+      // S16-20: a step parked in RETRY_WAIT carries its backoff deadline in the same conditional
+      // update as the state (one durable fact, invariants 3/4); every other transition leaves it
+      // NULL — the repository's CASE clears the column whenever the step leaves RETRY_WAIT.
+      Instant nextActionAt =
+          to == WorkflowStepState.RETRY_WAIT ? retryDeadline(runId, stepKey) : null;
+      applyStepTransition(
+          runId, tenantId, stepKey, from, fenceEpoch, to, errorClass, safeReason, nextActionAt);
     } else {
       applyStepTransition(runId, tenantId, stepKey, from, fenceEpoch, to);
     }
@@ -812,10 +948,11 @@ public class RunStateMachineService {
 
   /**
    * Applies the guarded step update, recording the fault's {@code ErrorClass} token and its short
-   * safe reason when non-null (S07-11). A {@code null} error class — a retry (to {@code
-   * RETRY_WAIT}) or a success — records no error metadata; the error is set on the faulting
-   * transition only (the {@code COALESCE} in the repository update preserves the value until the
-   * {@code S07-14} attempt-lifecycle clears it).
+   * safe reason when non-null (S07-11) and — when the step is parked in {@code RETRY_WAIT} (S16-20)
+   * — its backoff deadline in the same conditional update (one durable fact, invariants 3/4). The
+   * deadline follows the repository's CASE pattern: set on entering {@code RETRY_WAIT}, cleared to
+   * {@code NULL} whenever the step leaves it (the re-drive to {@code RUNNING} or a terminal
+   * outcome).
    */
   private void applyStepTransition(
       UUID runId,
@@ -825,14 +962,39 @@ public class RunStateMachineService {
       int expectedLeaseEpoch,
       WorkflowStepState to,
       String errorClass,
-      String safeReason) {
+      String safeReason,
+      Instant nextActionAt) {
     try {
       stepRepository.transition(
-          runId, tenantId, stepKey, from, expectedLeaseEpoch, to, errorClass, safeReason);
+          runId,
+          tenantId,
+          stepKey,
+          from,
+          expectedLeaseEpoch,
+          to,
+          errorClass,
+          safeReason,
+          nextActionAt);
     } catch (ConflictException e) {
       throw new ResponseStatusException(
           HttpStatus.CONFLICT, "step '" + stepKey + "' on run " + runId + " is out of date");
     }
+  }
+
+  /**
+   * S16-20: the backoff deadline for a step about to be parked in {@code RETRY_WAIT} — the current
+   * instant (the injectable clock, invariant 10) plus the policy delay for the attempt that just
+   * failed. The failed attempt number is the attempt history's {@code MAX(attempt)}: the step row's
+   * {@code attempt} column is write-once and never carries the retry number. A {@code null} history
+   * repository (the DB-less skeleton, S01-02) counts as attempt 0 — the policy clamps it to the
+   * first retry's delay.
+   */
+  private Instant retryDeadline(UUID runId, String stepKey) {
+    int failedAttempt =
+        attemptHistoryRepository == null
+            ? 0
+            : attemptHistoryRepository.findMaxAttempt(runId, stepKey);
+    return clock.instant().plusMillis(retryPolicy.delayMillisForAttempt(failedAttempt));
   }
 
   /**

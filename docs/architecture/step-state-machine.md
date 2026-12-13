@@ -29,7 +29,7 @@ lifecycle is `PENDING → READY → RUNNING → SUCCEEDED`, with `RETRY_WAIT`, `
 | `READY` | No | All dependencies completed and the step is scheduled; it awaits a worker claiming it. |
 | `RUNNING` | No | A worker holds the lease and is executing the step. |
 | `WAITING_FOR_APPROVAL` | No | A `HUMAN_APPROVAL` node stopped the step; the run's lease is released while it awaits a human decision. Mirrors the run-level pause (`S05-01`). |
-| `RETRY_WAIT` | No | The step failed with a retryable error; it is in backoff before a re-claim. |
+| `RETRY_WAIT` | No | The step failed with a retryable error; it is in backoff before a re-claim — the deadline is the step-level `next_action_at` column (migration `V3_3_33`), set by the faulting transition and cleared by any transition leaving the state. |
 | `SUCCEEDED` | **Yes** | The step completed successfully and its output reference was persisted. |
 | `FAILED` | **Yes** | The step failed permanently, its retry budget was exhausted, or a policy check rejected it. |
 | `SKIPPED` | **Yes** | The step will not execute — either a failed predecessor cascades the skip, or a conditional edge predicate was false (see §3). |
@@ -48,13 +48,13 @@ stateDiagram-v2
     PENDING --> READY: step.schedulable (dependencies satisfied)
     READY --> RUNNING: run.started / step.started (lease acquired)
     RUNNING --> SUCCEEDED: step.succeeded
-    RUNNING --> RETRY_WAIT: step.failed (retryable, attempts remaining)
+    RUNNING --> RETRY_WAIT: step.retry_wait (retryable fault; per-run retry budget)
     RUNNING --> WAITING_FOR_APPROVAL: step.approval-needed (human-approval node)
     WAITING_FOR_APPROVAL --> RUNNING: run.approved (approved, idempotent)
     WAITING_FOR_APPROVAL --> FAILED: run.rejected (rejected/expired)
     WAITING_FOR_APPROVAL --> CANCELLED: run.cancelled (cancelled while waiting)
-    RETRY_WAIT --> RUNNING: run.retry-due
-    RUNNING --> FAILED: step.failed (permanent/attempts exhausted)
+    RETRY_WAIT --> RUNNING: step.retry-due (backoff elapsed; worker re-drive)
+    RUNNING --> FAILED: step.failed (permanent; or per-run retry budget exhausted)
     PENDING --> SKIPPED: step.skipped (failed predecessor cascades)
     READY --> SKIPPED: step.skipped (failed predecessor cascades)
     PENDING --> CANCELLED: run.cancel
@@ -70,8 +70,10 @@ stateDiagram-v2
 
 A plain-language caption: *a new step starts `PENDING`; once its upstream dependencies
 `SUCCEEDED` it becomes `READY` and a worker claims it (`step.started`, lease acquired) and moves
-it to `RUNNING`. `RUNNING` ends in `SUCCEEDED`, or in `RETRY_WAIT` on a retryable error and back
-to `RUNNING` on a retry, or in `FAILED` on a permanent failure, or — at a `HUMAN_APPROVAL` node —
+it to `RUNNING`. `RUNNING` ends in `SUCCEEDED`, or in `RETRY_WAIT` on a retryable error
+(`step.retry_wait`, its backoff deadline written in the same transition) and back to `RUNNING`
+when the worker re-drives it after the backoff elapsed (`step.retry-due`), or in `FAILED` on a
+permanent failure, or — at a `HUMAN_APPROVAL` node —
 in `WAITING_FOR_APPROVAL`, where the run's lease is released while a human decides and the step
 resumes (`run.approved`) or fails (`run.rejected`). A step whose predecessor failed
 is `SKIPPED`; any not-yet-started step (`PENDING`/`READY`) goes straight to `CANCELLED` and a
@@ -90,9 +92,9 @@ permits it.
 | 1 | `PENDING` | `READY` | `step.schedulable` (event; the scheduler observes dependencies) | All upstream steps are `SUCCEEDED` (for a root node, immediately when the run starts). A parallel fan-out node becomes `READY` only when every parent is `SUCCEEDED`. |
 | 2 | `READY` | `RUNNING` | `run.started`/`step.started` (event; a worker claims the step and acquires the lease) | A worker atomically claims a `READY` step and receives a lease (`lease_epoch` incremented). |
 | 3 | `RUNNING` | `SUCCEEDED` | `step.succeeded` (event; the step completed) | The step completed. Its result is persisted as a checkpoint through the single `workflowexecution.application.CheckpointAdapter` (`S07-07`): the redacted output is size-bounded inline (or externalized to object storage); the step's `output_ref` is not the reuse key — the checkpoint's `output_schema_version` is. |
-| 4 | `RUNNING` | `RETRY_WAIT` | `step.failed` (event; a retryable transient error) | The step failed with a retryable error and `attempt < maxAttempts` (`error-taxonomy.md`, transient class). |
-| 5 | `RETRY_WAIT` | `RUNNING` | `run.retry-due` (event; the scheduler fires on `next_action_at`) | The retry backoff elapsed and a worker re-claims the step. |
-| 6 | `RUNNING` | `FAILED` | `step.failed` (event; permanent) / `run.failed` | The step failed permanently, `attempt >= maxAttempts`, or a non-retryable error occurred (`error-taxonomy.md`, permanent class). |
+| 4 | `RUNNING` | `RETRY_WAIT` | `step.retry_wait` (event; a retryable transient error) | The step failed with a retryable error (`error-taxonomy.md`, transient class). There is no per-step attempt cap — the park is bounded by the per-run retry budget (`ADR-032` D3). The transition writes the step's backoff deadline `next_action_at` in the same conditional update (migration `V3_3_33`). |
+| 5 | `RETRY_WAIT` | `RUNNING` | `step.retry-due` (event; the worker's retry re-drive pass) | The step's backoff deadline elapsed: the deadline is the step-level `workflow_step_runs.next_action_at` column (migration `V3_3_33`, `ADR-032`), set by the faulting transition into `RETRY_WAIT` and cleared by any transition leaving it. On poll / re-claim the worker's `reconcileDueRetries` pass — right after the `S16-04` orphan reconciliation (`ADR-031`) — re-drives exactly the due steps (`next_action_at <= now()`, tenant-scoped through the run) through the single transition service, fenced on the claimed `lease_epoch` (invariant 5); a repeat is an idempotent no-op. |
+| 6 | `RUNNING` | `FAILED` | `step.failed` (event; permanent) / `run.failed` | The step failed permanently — a non-retryable error occurred (`error-taxonomy.md`, permanent class) — or a retryable fault found the run's retry budget exhausted (a per-run budget, not a per-step cap; `ADR-032` D3). |
 | 7 | `PENDING` / `READY` | `SKIPPED` | `step.skipped` (event; a failed predecessor) | A step this one depends on reached `FAILED` (cascade) so it cannot run. See design note below. |
 | 8 | `PENDING` / `READY` | `CANCELLED` | `run.cancel` (command; `POST /api/v1/runs/{runId}/cancel`) | The caller cancels a run whose step has not started draining; the step never ran. |
 | 9 | `RUNNING` | `CANCELLED` | `run.cancelled` (event; cancellation completes) | Cooperative cancel — see the design note below. The step is not torn down mid-flight. |
@@ -279,6 +281,9 @@ consistent with the run machine (`S05-01`):
   `RETRY_WAIT` is fenced. Lease/fencing/recovery are covered by durable-execution.md.
 - **Retry vs permanent.** Only transient classes route through `RETRY_WAIT` (guards 4–5);
   permanent classes go straight to `FAILED` (guard 6), per [`error-taxonomy.md`](error-taxonomy.md).
+  A parked step is re-driven when its backoff deadline (`next_action_at`) elapsed: the worker's
+  `reconcileDueRetries` pass on poll / re-claim moves it back to `RUNNING` (`step.retry-due`,
+  guard 5; fenced, idempotent — [`ADR-032`](../adr/ADR-032-step-retry-redrive.md)).
 - **The enum is the single definition.** The Java `WorkflowStepState` enum (`workflowexecution.domain`,
   `S05-10`) holds exactly these constants and classifies the four terminal states; the transition
   table is its documentation. If the enum and this table drift, the enum is wrong.
@@ -291,6 +296,9 @@ consistent with the run machine (`S05-01`):
 - **The pure state machine** — the enum and its `canTransitionTo` logic (`workflowexecution.domain`, DB-free, unit tested) in `S05-10`.
 - **Transition service** — the single point where transitions are applied with the optimistic lock and the append-only event (`S05-11`).
 - **Retry vs permanent** — [`error-taxonomy.md`](error-taxonomy.md).
+- **Retry re-drive** — the elapsed-backoff trigger, the deadline column and the lease release
+  ([`ADR-032`](../adr/ADR-032-step-retry-redrive.md), `S16-20`); the backoff math is `RetryPolicy`
+  (`S07-10`).
 - **Per-run execution limits** — the run/step budget the monitor enforces and the `limit_exceeded`
   stop (`S11-13`), [`docs/architecture/run-state-machine.md`](run-state-machine.md) transition 14.
 - **Canonical names** — [`docs/domain-glossary.md`](../domain-glossary.md) §5.
