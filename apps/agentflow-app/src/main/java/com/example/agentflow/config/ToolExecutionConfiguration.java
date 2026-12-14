@@ -4,6 +4,7 @@ import com.example.agentflow.config.props.ToolExecutorProps;
 import com.example.agentflow.toolexecution.application.BoundedToolExecutor;
 import com.example.agentflow.toolexecution.application.ToolInvocationListener;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.springframework.beans.factory.ObjectProvider;
@@ -54,6 +55,8 @@ public class ToolExecutionConfiguration {
    *     executor reports to {@link ToolInvocationListener#NONE}
    * @param meterRegistryProvider the provider of the {@link MeterRegistry} the duration timer is
    *     registered on; absent in sliced contexts, in which case metering is a silent no-op
+   * @param tracerProvider the provider of the {@link SdkTracerProvider} the S16-06 tool span's
+   *     tracer is obtained from; absent when tracing is disabled, in which case no span is started
    * @return the bounded executor the {@code TOOL_CALL} {@code StepHandler} drives calls through
    *     (wired in S08-12)
    */
@@ -62,7 +65,8 @@ public class ToolExecutionConfiguration {
       ExecutorService pool,
       AgentFlowProperties properties,
       ObjectProvider<ToolInvocationListener> history,
-      ObjectProvider<MeterRegistry> meterRegistryProvider) {
+      ObjectProvider<MeterRegistry> meterRegistryProvider,
+      ObjectProvider<SdkTracerProvider> tracerProvider) {
     ToolExecutorProps executor = properties.getTools().getExecutor();
     return new BoundedToolExecutor(
         pool,
@@ -70,6 +74,7 @@ public class ToolExecutionConfiguration {
         executor.getPerTenantMaxConcurrency(),
         history.getIfAvailable(() -> ToolInvocationListener.NONE),
         System::nanoTime,
-        meterRegistryProvider.getIfAvailable());
+        meterRegistryProvider.getIfAvailable(),
+        tracerProvider.getIfAvailable());
   }
 }

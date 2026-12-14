@@ -2669,6 +2669,36 @@ agentflow/
 Результат: re-drive истёкшего backoff + unit- и integration-тесты (Testcontainers, настоящий PostgreSQL).
 Приёмка: run, где шаг падает с retryable-ошибкой, завершается после истечения backoff; осиротевший `RETRY_WAIT`-шаг перезапускается при re-claim; stale-owner write отклоняется epoch-fence (invariant 5); нет exactly-once обещания (invariant 3).
 
+### S16-21 — true single-trace continuity across the worker boundary (+ ADR candidate) (P1)
+Действия: зарегистрировано по итогам S16-06 (spike G4; решение D5 плана S16-06 покрывает только WS1). API/producer leg и worker leg связаны только через `correlation_id`/runId (attribute-linked модель: root span на каждый handler invocation) — это не одна непрерывная trace: worker не восстанавливает traceparent (DB polling, G3). Требует schema migration (persist request traceparent вместе с run) либо consume `run-requested` через Kafka — изменение архитектуры, нужен ADR (ADR candidate).
+Результат: ADR + реализация: одна непрерывная trace от `POST /api/v1/runs` до worker step/tool spans.
+Приёмка: trace одного run содержит API-, outbox- и worker-spans под одним trace ID; фаза 5 `scripts/e2e-trace.sh` находит worker spans в run-create trace.
+
+### S16-22 — persistence-span decision (P2)
+Действия: зарегистрировано по итогам S16-06 (spike G5): persistence (JDBC) spans отсутствуют — ноль db/jdbc spans в окне из 411 traces, JDBC-инструментации нет ни в коде, ни в конфиге. Решение: принять Boot JDBC spans (и обновить catalogue/standards) либо документально зафиксировать их отсутствие.
+Результат: решение задокументировано (ADR или запись в `standards.md`/walkthrough).
+Приёмка: решение принято; span inventory walkthrough'а согласован с ним.
+
+### S16-23 — suppress/sampled scheduled-task span noise (P1)
+Действия: зарегистрировано по итогам S16-06 (spike F1): lease-recovery scheduler (`workflowRecoveryScheduler.recoverExpiredLeases`) эммитит один ROOT trace на каждый 5-секундный tick — 72% всех traces в 90-минутном окне (297/411); в production-рейтах это утонет реальные traces. Варианты: suppress/sampling scheduled-task spans либо один long-lived span на boot cycle.
+Результат: scheduler span noise suppressed/sampled (config as code).
+Приёмка: доля scheduler traces в окне поиска Tempo резко снижена; реальные trace journeys видны без фильтрации.
+
+### S16-24 — Idempotency-Key format validation to 400 (P1)
+Действия: зарегистрировано по итогам S16-06 (spike F3): не-UUID `Idempotency-Key` на `POST /api/v1/runs` даёт 500 вместо 400 — `UUID.fromString` (`WorkflowRunController.java:450`) бросает `IllegalArgumentException`, который global handler рендерит как 500. Требуется format validation → 400 RFC 9457 (error taxonomy, invariant 12).
+Результат: validation + 400 mapping + тест.
+Приёмка: malformed `Idempotency-Key` → 400 Problem Details; валидный UUID-путь не изменён.
+
+### S16-25 — run/step ids in failure-path log lines (P1)
+Действия: зарегистрировано по итогам S16-06 (spike F4): failure-path log lines не содержат run/step identifiers — строка `StepFailureClassifier` не несёт ID, permanent failure не производит WARN/ERROR line с identifiers (только outbox line содержит run ID). Ослабляет приёмку S16-06 (исследование одной ошибки без println). Механизм решения — с учётом pinned MDC-whitelist (five keys, `standards.md` §Logs): identifiers в message body либо расширение whitelist, с privacy-ограничениями.
+Результат: failure-path log lines несут run/step identifiers (или документально зафиксированное решение) + WARN severity для permanent failure.
+Приёмка: по одному failure run можно найти все его log lines по identifier без временной инструментации.
+
+### S16-26 — kafka-topics.md consumer-table correction (P2)
+Действия: зарегистрировано по итогам S16-06 (plan §4 divergence 2; spike §9.2): таблица consumer groups (`docs/architecture/kafka-topics.md:212`) документирует `agentflow.workflow-worker`, потребляющий `run-requested`/`step-ready`/`run-cancelled`/`run-finished`; в коде эти топики in-app не консумятся — run journey driven DB polling (топики produces outbox'ом, exercised только IT test consumers). Требуется correction или явная пометка known divergence.
+Результат: исправленная (или аннотированная) таблица consumer groups.
+Приёмка: таблица соответствует коду (или divergence явно помечен как known divergence со ссылкой на решение).
+
 **Release gate Sprint 16:** другой разработчик запускает проект с чистого состояния, воспроизводит сценарий, проверяет security/recovery и видит end-to-end trace.
 
 ---

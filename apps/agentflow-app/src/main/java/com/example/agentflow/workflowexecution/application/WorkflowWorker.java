@@ -25,6 +25,13 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.context.Context;
+import io.opentelemetry.context.Scope;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -43,6 +50,7 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -132,6 +140,9 @@ public class WorkflowWorker implements DisposableBean {
 
   /** The meter registry the S13-11 step meters register on (throwaway when unwired). */
   private final MeterRegistry meterRegistry;
+
+  /** The tracer the S16-06 step span starts on; {@code null} when tracing is disabled. */
+  private final Tracer tracer;
 
   /** The S13-11 step-duration timer; no labels. */
   private final Timer stepDuration;
@@ -246,11 +257,49 @@ public class WorkflowWorker implements DisposableBean {
   }
 
   /**
-   * Full constructor: also injects the {@link MeterRegistry} the S13-11 step meters register on. A
-   * {@code null} registry means "no shared registry" and the meters live on a throwaway one (no
-   * observability surface).
+   * Full constructor without a tracer provider: tracing is disabled and no step span is started
+   * (S16-06). A {@code null} meter registry means "no shared registry" and the meters live on a
+   * throwaway one (no observability surface).
    *
    * @param meterRegistry the registry the step meters register on; may be {@code null}
+   */
+  public WorkflowWorker(
+      WorkflowRunRepository runRepository,
+      WorkflowStepRunRepository stepRepository,
+      WorkflowVersionService versionService,
+      RunLeaseService leaseService,
+      RunHeartbeatService heartbeat,
+      RunStateMachineService transitionService,
+      CheckpointAdapter checkpointAdapter,
+      ApprovalRepository approvalRepository,
+      List<StepHandler> handlers,
+      AgentFlowProperties properties,
+      Clock clock,
+      MeterRegistry meterRegistry) {
+    this(
+        runRepository,
+        stepRepository,
+        versionService,
+        leaseService,
+        heartbeat,
+        transitionService,
+        checkpointAdapter,
+        approvalRepository,
+        handlers,
+        properties,
+        clock,
+        meterRegistry,
+        (SdkTracerProvider) null);
+  }
+
+  /**
+   * Spring wiring (S16-06): also injects the {@link SdkTracerProvider} the step span's tracer is
+   * obtained from; absent when tracing is disabled, in which case no span is started and the worker
+   * runs unchanged. A {@code null} clock / meter registry likewise keeps the DB-less skeleton and
+   * the sliced contexts booting.
+   *
+   * @param tracerProvider the provider of the tracer the S16-06 step span starts on; absent in
+   *     sliced contexts and when tracing is disabled
    */
   @Autowired
   public WorkflowWorker(
@@ -265,7 +314,48 @@ public class WorkflowWorker implements DisposableBean {
       List<StepHandler> handlers,
       AgentFlowProperties properties,
       @Autowired(required = false) Clock clock,
-      @Autowired(required = false) MeterRegistry meterRegistry) {
+      @Autowired(required = false) MeterRegistry meterRegistry,
+      ObjectProvider<SdkTracerProvider> tracerProvider) {
+    this(
+        runRepository,
+        stepRepository,
+        versionService,
+        leaseService,
+        heartbeat,
+        transitionService,
+        checkpointAdapter,
+        approvalRepository,
+        handlers,
+        properties,
+        clock,
+        meterRegistry,
+        tracerProvider == null ? null : tracerProvider.getIfAvailable());
+  }
+
+  /**
+   * Full constructor: also injects the {@link MeterRegistry} the S13-11 step meters register on and
+   * the {@link SdkTracerProvider} the S16-06 step span's tracer comes from. A {@code null} registry
+   * means "no shared registry" and the meters live on a throwaway one; a {@code null} tracer
+   * provider means tracing is disabled and no step span is started — observability never changes
+   * the worker's behaviour.
+   *
+   * @param meterRegistry the registry the step meters register on; may be {@code null}
+   * @param tracerProvider the provider of the tracer the step span starts on; may be {@code null}
+   */
+  public WorkflowWorker(
+      WorkflowRunRepository runRepository,
+      WorkflowStepRunRepository stepRepository,
+      WorkflowVersionService versionService,
+      RunLeaseService leaseService,
+      RunHeartbeatService heartbeat,
+      RunStateMachineService transitionService,
+      CheckpointAdapter checkpointAdapter,
+      ApprovalRepository approvalRepository,
+      List<StepHandler> handlers,
+      AgentFlowProperties properties,
+      Clock clock,
+      MeterRegistry meterRegistry,
+      SdkTracerProvider tracerProvider) {
     this.runRepository = runRepository;
     this.stepRepository = stepRepository;
     this.versionService = versionService;
@@ -301,6 +391,10 @@ public class WorkflowWorker implements DisposableBean {
             ? null
             : Executors.newSingleThreadScheduledExecutor(heartbeatThreadFactory());
     this.meterRegistry = meterRegistry == null ? new SimpleMeterRegistry() : meterRegistry;
+    this.tracer =
+        tracerProvider == null
+            ? null
+            : tracerProvider.get("com.example.agentflow.workflowexecution");
     this.stepDuration =
         Timer.builder(STEP_DURATION_METRIC)
             .description("Step handler duration in seconds (S13-11); no labels")
@@ -832,6 +926,16 @@ public class WorkflowWorker implements DisposableBean {
     // worker's {@code lease_epoch}. The task is cancelled the instant the step concludes.
     ScheduledFuture<?> leaseHeartbeat = startHeartbeat(tenantId, runId, owner, leaseEpoch);
     Instant stepStartedAt = clock.instant();
+    // S16-06 (D5): one step span per handler invocation. The worker leg has no propagated trace
+    // context, so the span is a ROOT (the D5 attribute-linked model carries the correlation
+    // instead: correlation_id = the run id — the convention the run-requested events already use).
+    // The span is made current around the handler call so nested instrumentation (the tool span,
+    // provider calls) auto-parents under it. Observability never fails the step: a disabled tracer
+    // yields no span, and every span call is null-safe.
+    Span stepSpan = startStepSpan(node.type(), runId);
+    String stepStatus = null;
+    String stepFault = null;
+    Scope stepScope = stepSpan == null ? null : stepSpan.makeCurrent();
     try {
       // S08-12: resolve the node's input wiring against the completed predecessors' persisted
       // outputs BEFORE the handler (and any tool) is invoked. An unresolvable wiring — an unknown
@@ -857,6 +961,7 @@ public class WorkflowWorker implements DisposableBean {
         enforceOutputSize(monitor, result.output());
         transitionStep(
             tenantId, runId, stepKey, WorkflowStepState.SUCCEEDED, "step.succeeded", leaseEpoch);
+        stepStatus = WorkflowStepState.SUCCEEDED.name().toLowerCase(Locale.ROOT);
         // S07-07: persist the checkpoint best-effort. The checkpoint is a reuse optimization, never
         // a gate: a save fault (object-storage outage, a rejected write, a corrupt reference) must
         // not roll a step that already transitioned to SUCCEEDED back to RETRY_WAIT — that would
@@ -875,6 +980,7 @@ public class WorkflowWorker implements DisposableBean {
         // A non-throwing FAILED is a decided domain outcome: permanent, no fault to classify.
         transitionStep(
             tenantId, runId, stepKey, WorkflowStepState.FAILED, "step.failed", leaseEpoch);
+        stepStatus = WorkflowStepState.FAILED.name().toLowerCase(Locale.ROOT);
       }
     } catch (RunExecutionLimitExceeded limitEx) {
       // A per-run limit was exceeded: close the run and the current step to a documented,
@@ -882,6 +988,8 @@ public class WorkflowWorker implements DisposableBean {
       // FAILED (S11-13), then unwind so the poll loop starts no further step for this run this
       // poll.
       failRunDueToLimit(tenantId, runId, stepKey, limitEx, leaseEpoch);
+      stepStatus = WorkflowStepState.FAILED.name().toLowerCase(Locale.ROOT);
+      stepFault = limitEx.errorClass() + ": " + limitEx.safeReason();
       throw limitEx;
     } catch (Throwable failure) {
       // S07-11: classify the fault the handler threw. Retry transient infra / provider faults;
@@ -901,6 +1009,8 @@ public class WorkflowWorker implements DisposableBean {
                 executionLimits.maxRetries(),
                 monitor.retriesUsed());
         failRunDueToLimit(tenantId, runId, stepKey, limitEx, leaseEpoch);
+        stepStatus = WorkflowStepState.FAILED.name().toLowerCase(Locale.ROOT);
+        stepFault = limitEx.errorClass() + ": " + limitEx.safeReason();
         throw limitEx;
       }
       if (next == WorkflowStepState.RETRY_WAIT) {
@@ -916,6 +1026,8 @@ public class WorkflowWorker implements DisposableBean {
           failureInfo.safeReason(),
           "step." + next.name().toLowerCase(Locale.ROOT),
           leaseEpoch);
+      stepStatus = next.name().toLowerCase(Locale.ROOT);
+      stepFault = failureInfo.errorClass().errorClass() + ": " + failureInfo.safeReason();
     } finally {
       // S13-11: record the step-handler duration (one sample per handler invocation).
       stepDuration.record(Duration.between(stepStartedAt, clock.instant()));
@@ -924,6 +1036,72 @@ public class WorkflowWorker implements DisposableBean {
       // pause, cancelled) matches zero rows on the next heartbeat anyway; reconcile (pollOnce)
       // releases the lease when the run reaches a lease-releasing state.
       stopHeartbeat(leaseHeartbeat);
+      // S16-06: conclude the step span (status + the classified fault) and restore the context
+      // stack the handler call ran under.
+      endStepSpan(stepSpan, stepStatus, stepFault);
+      if (stepScope != null) {
+        stepScope.close();
+      }
+    }
+  }
+
+  /**
+   * Start the S16-06 step span around one step-handler invocation: a ROOT span (the worker leg has
+   * no propagated trace context — the D5 attribute-linked model carries the correlation instead:
+   * {@code correlation_id} = the run id, the convention {@code RunService} already uses for the
+   * run-requested events), tagged with the closed-vocabulary attributes {@code agentflow.step.type}
+   * (the node type) and {@code correlation_id}. The caller makes the span current around the
+   * handler call so nested instrumentation (the tool span, provider calls) auto-parents under it.
+   * Never fails the step: observability is not business state.
+   *
+   * @param nodeType the node type the handler runs for (the closed {@code agentflow.step.type}
+   *     value)
+   * @param runId the run the step belongs to (the {@code correlation_id} value)
+   * @return the started span, or {@code null} when tracing is disabled
+   */
+  private Span startStepSpan(String nodeType, UUID runId) {
+    if (tracer == null) {
+      return null;
+    }
+    try {
+      return tracer
+          .spanBuilder("WorkflowWorker#executeStep")
+          .setParent(Context.root())
+          .setAttribute(AttributeKey.stringKey("agentflow.step.type"), nodeType)
+          .setAttribute(AttributeKey.stringKey("correlation_id"), runId.toString())
+          .startSpan();
+    } catch (RuntimeException | Error ignored) {
+      return null;
+    }
+  }
+
+  /**
+   * Conclude the S16-06 step span: the final step status (the closed {@code agentflow.step.status}
+   * vocabulary — {@code succeeded} / {@code failed} / {@code retry_wait}), and on a fault path
+   * {@code ERROR} status with the classified error as the exception event. The fault is the
+   * classified taxonomy value (error class + redacted safe reason), never the raw exception message
+   * (invariant 8). Never fails the step.
+   *
+   * @param span the step span, or {@code null} when tracing is disabled
+   * @param status the final step status token, or {@code null} when the step never concluded
+   * @param faultMessage the classified safe fault message, or {@code null} on the success and
+   *     decided-failed paths
+   */
+  private void endStepSpan(Span span, String status, String faultMessage) {
+    if (span == null) {
+      return;
+    }
+    try {
+      if (status != null) {
+        span.setAttribute(AttributeKey.stringKey("agentflow.step.status"), status);
+      }
+      if (faultMessage != null) {
+        span.setStatus(StatusCode.ERROR);
+        span.recordException(new RuntimeException(faultMessage));
+      }
+      span.end();
+    } catch (RuntimeException | Error ignored) {
+      // Span finalisation must never fail the step (observability, not business state).
     }
   }
 

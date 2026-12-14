@@ -146,15 +146,19 @@ management:
         # DatabaseReadinessGroupPostProcessor whenever the database contract is enabled here.
         # The liveness group stays process-level: a short database outage removes the pod from
         # rotation without restarting it or restart-looping it.
-  # OTLP trace exporter (S13-03): the local observability stack's Collector (S13-04, the
-  # `observability` compose profile) listens on the standard OTLP port. The common endpoint is
-  # used deliberately — Boot appends the signal-specific path (/v1/traces for traces). The
-  # localhost default is local development only and never ships to a real profile;
-  # AGENTFLOW_OTLP_ENDPOINT overrides it, and the kubernetes profile points at the in-cluster
-  # Collector service in the deployment sprint (S15).
+  # OTLP trace exporter (S13-03; corrected by the S16-06 trace gate): the local observability
+  # stack's Collector (S13-04, the `observability` compose profile) listens on the standard OTLP
+  # port and answers 404 on anything but the signal paths. The tracing-specific property carries
+  # the FULL path — verified live: the earlier common `management.opentelemetry.otlp.endpoint`
+  # key never reached the Collector, while this property with /v1/traces is proven by
+  # OtlpTracingExportTest and by the S16-06 gate run. The localhost default is local development
+  # only and never ships to a real profile; AGENTFLOW_OTLP_ENDPOINT overrides the full URL, and
+  # the kubernetes profile points at the in-cluster Collector service in the deployment sprint (S15).
   opentelemetry:
-    otlp:
-      endpoint: ${AGENTFLOW_OTLP_ENDPOINT:http://localhost:4318}
+    tracing:
+      export:
+        otlp:
+          endpoint: ${AGENTFLOW_OTLP_ENDPOINT:http://localhost:4318/v1/traces}
 
 # Log levels for the local profile (S01-19). The JSON layout lives in
 # logback-spring.xml; this only picks the level per logger. Our code runs at
