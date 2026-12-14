@@ -1897,7 +1897,7 @@ citations NON-EMPTY, so a blanket denial cannot pass vacuously. `phase_fail`
 exits at the first failing phase, so the summary table renders only on a full
 pass.
 
-## `e2e-trace.sh` (S16-06)
+## `e2e-trace.sh` (S16-06; phase 5 rewritten by S16-21)
 
 The trace-verification E2E gate against the live local stack — the
 observability-side counterpart of `e2e-happy-path.sh` / `e2e-approval.sh` /
@@ -1910,8 +1910,11 @@ and read-only Tempo API queries: start a run with a **client-generated W3C
 `KafkaMessageDeliverer#deliver`, the latter carrying
 `correlation_id` = the run id, both parented to the external client span, the
 two sibling roots under the client traceparent being legitimate) — worker leg
-(`WorkflowWorker#executeStep` + `BoundedToolExecutor#execute`, located by an
-attribute-indexed tag search on `correlation_id`, never on `rootTraceName`), ingestion leg
+(S16-21 single-trace model: `WorkflowWorker#executeStep` +
+`BoundedToolExecutor#execute` are asserted **inside the same run-create trace**
+by trace id, each carrying `correlation_id` = the run id — the worker restores
+the run's persisted `request_traceparent`; the old D5 tag-search discovery of
+root spans in fresh traces is superseded), ingestion leg
 (`DocumentIndexingWorker#handle` + `ResilientEmbeddingModel#embed` under the
 upload request's own trace, discovered by `correlation_id` = the document id —
 secondary, skip-able) — then run one deterministic failure probe (an
@@ -1943,14 +1946,17 @@ a fresh UUID Idempotency-Key — 202 — and polls `GET /api/v1/runs/<id>` to
 the OTLP export lands; assert the leg shape: the `http post` span and the
 deliver span parented to the client span, deliver `correlation_id` = the run
 id, security-chain spans present, span count ≥ 5) → **5** worker-leg-spans
-(Tempo tag search on `correlation_id` = the run id, fetch the matching traces by id,
-filter spans client-side by name — the D5 attribute-linked model; the scan retries
-within a bounded budget because the OTLP export batches; asserts ≥1 `executeStep` and
-≥1 `toolExecute`; `ResilientChatModel#chat` is reported N/A, not asserted — the demo
+(S16-21 single-trace model: re-poll `GET /api/traces/<traceID>` — the
+run-create trace — until ≥1 `executeStep` and ≥1 `toolExecute` span appear
+**inside it** with `correlation_id` = the run id; the wait reuses
+`WORKER_SCAN_BUDGET` because worker pickup is a ~3-4 s poll cycle plus OTLP
+export lag; the worker spans are ADDITIVE and never invalidate phase 4's shape
+checks; `ResilientChatModel#chat` is reported N/A, not asserted — the demo
 graph has no chat step) → **6** ingestion-leg (tag search keyed on the document id; a
 miss is SKIP, never a fabricated PASS) → **7** failure-probe (deterministic denial workflow pinned +
 activated, fresh traceparent, run FAILED, step `tool_policy_denial` /
-finalize SKIPPED / attempts FAILED / result 409, failure trace by id) → **8**
+finalize SKIPPED / attempts FAILED / result 409, failure trace by id + its
+informational in-trace worker-leg evidence) → **8**
 evidence + summary table (non-zero exit on any FAIL).
 
 Overridable budgets (seconds): `DOC_POLL_BUDGET` (default 300),
@@ -1982,15 +1988,22 @@ the exit code reflects every failing assertion, not just the first. SKIP rows
 bases, documents, definitions, versions and runs stay in the local database
 (there are no delete endpoints); unique name suffixes (`date +%s`) and
 content-unique uploads make re-running safe. The worker-leg span names
-(`WorkflowWorker#executeStep`, `BoundedToolExecutor#execute`) land with WS1 in
-parallel — this script asserts them, so a pre-WS1 app fails phase 5 by design
-(the gate requires WS1). **Live-verified 2026-12-14: all eight phases PASS**
-(`bash scripts/e2e-trace.sh` exit 0, run suffix 1797251484 — the WS4 record in the
-devlog carries the run history and the four defects the gate found). The Tempo
-query surface: trace-by-id (`/api/traces/<id>`), the attribute-indexed tag search
-(`/api/search?tags=correlation_id=<id>` — the leg discovery path, pinned live by
-the gate; the spike §2 claim that attribute search was unavailable was wrong) and
-the plain window search (inventory only — newest-first with a result cap, so it
-loses leg traces in the lease-recovery scheduler's noise; finding F1: one root
-trace per 5 s tick, ~72% of all traces). Every worker-leg assertion keys on span
-name + the `correlation_id` attribute, never on `rootTraceName`.
+(`WorkflowWorker#executeStep`, `BoundedToolExecutor#execute`) land with WS1 and
+join the run-create trace with S16-21 (the single-trace model) — this script
+asserts them in-trace, so a pre-S16-21 app fails phase 5 by design (the gate
+requires the single-trace continuity). **Live-verified 2026-12-14 under the old
+D5 model: all eight phases PASS** (`bash scripts/e2e-trace.sh` exit 0, run
+suffix 1797251484 — the WS4 record in the devlog carries the run history and
+the four defects the gate found); the S16-21 phase-5 rewrite is now
+**live-verified 2026-12-14 under the single-trace model: all eight phases
+PASS** (`bash scripts/e2e-trace.sh` exit 0, run suffix 1797275496 — phase 5
+found the worker step/tool spans INSIDE the run-create trace). The Tempo
+query surface: trace-by-id (`/api/traces/<id>` — the run-create AND worker-leg
+assertion path), the attribute-indexed tag search
+(`/api/search?tags=correlation_id=<id>` — the ingestion-leg discovery path,
+pinned live by the gate; the spike §2 claim that attribute search was unavailable
+was wrong) and the plain window search (inventory only — newest-first with a
+result cap, so it loses leg traces in the lease-recovery scheduler's noise;
+finding F1: one root trace per 5 s tick, ~72% of all traces). Every worker-leg
+assertion keys on span name + the `correlation_id` attribute INSIDE the
+run-create trace, never on `rootTraceName`.

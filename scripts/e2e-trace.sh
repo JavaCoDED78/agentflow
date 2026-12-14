@@ -20,17 +20,20 @@
 #                           `KafkaMessageDeliverer#deliver`, both parented to the EXTERNAL client
 #                           span (the two sibling roots under the client traceparent are expected -
 #                           spike report finding F6)
-#   5. worker-leg-spans   - the worker-leg spans are ROOT spans in fresh traces (D5 attribute-
-#                           linked model - they are NOT inside the run-create trace). They are
-#                           located by a Tempo TAG search on correlation_id (attribute-indexed,
-#                           exact): GET /api/search?tags=correlation_id=<runId>; the matched
-#                           traces are fetched by id and spans filtered client-side by name +
-#                           `correlation_id` == the run id (RunService: correlationId = runId).
-#                           The plain window search is NOT used for leg discovery: it is
-#                           newest-first with a result cap, and the lease-recovery scheduler
-#                           emits one root trace per 5 s tick (finding F1 - 72% of all traces),
-#                           so the leg traces fall past the cap (run3 diagnosis: 55 candidates,
-#                           0 leg traces). The filter NEVER keys on rootTraceName.
+#   5. worker-leg-spans   - S16-21 single-trace model: the worker restores the run's persisted
+#                           request traceparent, so the worker step/tool spans join the
+#                           run-create trace UNDER THE SAME TRACE ID (the old D5 model - ROOT
+#                           spans in fresh traces - is superseded). The assertion is in-trace:
+#                           the run-create trace (phase 4's, GET /api/traces/<id>) is re-fetched
+#                           until spans named WorkflowWorker#executeStep (>= 1) and
+#                           BoundedToolExecutor#execute (>= 1) appear INSIDE it with
+#                           correlation_id == the run id (RunService: correlationId = runId;
+#                           ToolCallStepHandler passes the run id as the tool-call correlation).
+#                           Worker pickup is a ~3-4 s DB-poll cycle plus OTLP export lag, so the
+#                           wait is bounded (WORKER_SCAN_BUDGET) but patient. The window scan is
+#                           NOT used for this leg anymore (it stays the ingestion leg's path -
+#                           finding F1: the lease-recovery scheduler emits one root trace per 5 s
+#                           tick, so window searches lose leg traces in a busy window).
 #   6. ingestion-leg      - SECONDARY, skip-able: `DocumentIndexingWorker#handle` +
 #                           `ResilientEmbeddingModel#embed` link under the UPLOAD request's own
 #                           trace (the ingestion producers pass traceparent = null, so the write-
@@ -44,7 +47,8 @@
 #                           step FAILED with errorCode `tool_policy_denial` (errorSummary mentions
 #                           `unknown_tool`), unreachable finalize step SKIPPED, run FAILED, result
 #                           endpoint 409 RFC 9457, and the failure run's run-create trace found by
-#                           its own client traceparent
+#                           its own client traceparent (its in-trace worker-leg spans are then
+#                           reported as informational evidence - soft, never a gate)
 #   8. summary            - PASS/FAIL table with phase timings + the D4 evidence block (exact
 #                           curl-able queries + recorded trace ids for every asserted leg);
 #                           non-zero exit on any FAIL
@@ -78,8 +82,9 @@
 #     local profile already points the OTLP exporter at http://localhost:4318 (the observability
 #     profile's collector; application-local.yml, overridable via AGENTFLOW_OTLP_ENDPOINT) and
 #     sampling is 1.0 (landed with S13-03). The worker leg span names (WorkflowWorker#executeStep,
-#     BoundedToolExecutor#execute) land with WS1 - this script asserts them, so a pre-WS1 app fails
-#     phase 5 by design (the gate requires WS1).
+#     BoundedToolExecutor#execute) land with WS1 and join the run-create trace with S16-21 (the
+#     single-trace model) - this script asserts them in-trace, so a pre-S16-21 app fails phase 5
+#     by design (the gate requires the single-trace continuity).
 #
 # Optional environment:
 #   APP_BASE_URL            default http://localhost:8080
@@ -89,7 +94,8 @@
 #   DOC_POLL_BUDGET         default 300 (seconds; document INDEXED wait - best effort)
 #   RUN_POLL_BUDGET         default 90  (seconds; run terminal-state wait)
 #   TRACE_POLL_BUDGET       default 90  (seconds; Tempo trace-by-id wait)
-#   WORKER_SCAN_BUDGET      default 150 (seconds; worker-leg window-scan retry budget)
+#   WORKER_SCAN_BUDGET      default 150 (seconds; in-trace worker-leg wait budget - worker
+#                           pickup ~3-4 s + run duration + OTLP export lag)
 #   INGESTION_SCAN_BUDGET   default 90  (seconds; ingestion-leg window-scan budget)
 #
 # Re-runnable: every run uses a unique name suffix (date +%s); knowledge base and workflow names
@@ -156,11 +162,9 @@ RUN_CREATED_EPOCH=0
 RUN_FINISHED_EPOCH=0
 UPLOAD_EPOCH=0
 INDEXED_EPOCH=0
-worker_start=0
-worker_end=0
 ingest_start=0
 ingest_end=0
-WORKER_TRACE_IDS=""
+WORKER_SPAN_IDS=""
 INGESTION_TRACE_IDS=""
 FAIL_WF_ID=""
 FAIL_VERSION_ID=""
@@ -374,7 +378,9 @@ PY
 # one root trace per 5 s tick (finding F1) - in a busy window the leg traces fall past the cap
 # and never appear (S16-06 live gate, run3 diagnosis: 55 candidates, 0 leg traces found).
 # Fetches each matching trace's JSON into OUTDIR (<traceID>.json; existing files are skipped,
-# so retries only add new data). The caller scans OUTDIR with tracecheck.py.
+# so retries only add new data). The caller scans OUTDIR with tracecheck.py. Since S16-21 the
+# only tag-search consumer is the ingestion leg (phase 6): the worker leg is asserted in-trace
+# (phase 5, by trace id).
 fetch_by_correlation() {
   local outdir=$1 corr=$2 wstart=$3
   mkdir -p "$outdir"
@@ -435,6 +441,10 @@ Subcommands:
   traceids SEARCH_FILE              print one traceID per line from a /api/search response
   run-creation TRACE_FILE CLIENT_SPAN_HEX RUN_ID HTTP_SPAN_NAME
                                     assert the run-create leg shape; print CHECK lines; exit 0/1
+  worker-leg TRACE_FILE TRACE_ID RUN_ID STEP_NAME TOOL_NAME EMBED_NAME
+                                    S16-21 in-trace worker-leg check: assert the worker
+                                    step/tool spans are INSIDE the trace with correlation_id ==
+                                    RUN_ID; print MATCH/CHECK/SUMMARY lines; exit 0/1
   scan TRACE_DIR NAMES_CSV CORRELATION
                                     window-scan analysis; print MATCH/ORPHAN/SUMMARY lines
 
@@ -578,6 +588,54 @@ def cmd_run_creation(path, client_span_hex, run_id, http_span_name):
     return 1 if failures else 0
 
 
+def cmd_worker_leg(path, trace_id, run_id, step_name, tool_name, embed_name):
+    """S16-21 in-trace worker-leg check (script phase 5): the worker step/tool spans must be
+    INSIDE the run-create trace (one trace id) and carry correlation_id == the run id
+    (WorkflowWorker#executeStep always sets it; ToolCallStepHandler passes the run id as the
+    tool-call correlation, so BoundedToolExecutor#execute carries it too). Prints MATCH
+    evidence lines (name | spanId | parentSpanId) for every qualifying span, CHECK verdicts
+    and a machine-readable SUMMARY|step|tool|embed for the shell loop. The embed span is
+    informational (name-only, any correlation): the demo graph's RETRIEVE_CONTEXT step embeds
+    inside the run's own trace and the embed wrapper carries no correlation attribute."""
+    try:
+        doc = load(path)
+    except Exception as exc:
+        print("CHECK worker-leg-parse FAIL cannot parse {}: {}".format(path, exc))
+        return 1
+    spans = spans_of(doc)
+    step_ids = []
+    tool_ids = []
+    embed_ids = []
+    for span in spans:
+        name = span.get("name") or ""
+        if name == embed_name:
+            embed_ids.append(to_hex(span.get("spanId")) or "-")
+            continue
+        if name not in (step_name, tool_name):
+            continue
+        if attr_map(span).get("correlation_id", "") != run_id:
+            continue
+        span_id = to_hex(span.get("spanId")) or "-"
+        parent_id = to_hex(span.get("parentSpanId")) or "-"
+        print("MATCH|{}|{}|{}".format(name, span_id, parent_id))
+        if name == step_name:
+            step_ids.append(span_id)
+        else:
+            tool_ids.append(span_id)
+
+    print("CHECK worker-step-spans {} {} '{}' span(s) inside trace {} with correlation_id={}{}".format(
+        "PASS" if step_ids else "FAIL", len(step_ids), step_name, trace_id, run_id,
+        "" if step_ids else " (expected >= 1)"))
+    print("CHECK worker-tool-spans {} {} '{}' span(s) inside trace {} with correlation_id={}{}".format(
+        "PASS" if tool_ids else "FAIL", len(tool_ids), tool_name, trace_id, run_id,
+        "" if tool_ids else " (expected >= 1)"))
+    print("CHECK worker-embed-spans INFO {} '{}' span(s) inside trace {} (informational - the "
+          "RETRIEVE_CONTEXT step's embed leg; never a gate)".format(
+              len(embed_ids), embed_name, trace_id))
+    print("SUMMARY|{}|{}|{}".format(len(step_ids), len(tool_ids), len(embed_ids)))
+    return 0 if (step_ids and tool_ids) else 1
+
+
 def cmd_scan(trace_dir, names_csv, correlation):
     names = {name.strip() for name in names_csv.split(",") if name.strip()}
     if not os.path.isdir(trace_dir):
@@ -626,6 +684,12 @@ def main():
             print("usage: run-creation TRACE_FILE CLIENT_SPAN_HEX RUN_ID HTTP_SPAN_NAME")
             return 2
         return cmd_run_creation(sys.argv[2], sys.argv[3].lower(), sys.argv[4], sys.argv[5])
+    if command == "worker-leg":
+        if len(sys.argv) != 8:
+            print("usage: worker-leg TRACE_FILE TRACE_ID RUN_ID STEP_NAME TOOL_NAME EMBED_NAME")
+            return 2
+        return cmd_worker_leg(sys.argv[2], sys.argv[3], sys.argv[4],
+                              sys.argv[5], sys.argv[6], sys.argv[7])
     if command == "scan":
         if len(sys.argv) != 5:
             print("usage: scan TRACE_DIR NAMES_CSV CORRELATION")
@@ -877,46 +941,52 @@ else
   fi
 fi
 
-# ---- Phase 5: worker-leg spans (tag search keyed on correlation_id) --------------
-# D5 attribute-linked model: after WS1 the step spans are ROOT spans in fresh traces carrying
-# correlation_id (== the run id, RunService) - NOT inside the run-create trace. Discovery:
-# Tempo tag search on correlation_id (attribute-indexed, exact), then the client-side span
-# filter in tracecheck.py keys on span name + correlation_id. NEVER key on rootTraceName
-# (finding F1) and never use the plain window search (newest-first + result cap; the
-# scheduler flood pushes the leg traces past the cap - run3 diagnosis).
+# ---- Phase 5: worker-leg spans INSIDE the run-create trace (S16-21 single-trace) ----
+# The worker restores the run's persisted request traceparent, so WorkflowWorker#executeStep
+# (and its nested BoundedToolExecutor#execute) join the run-create trace under the SAME trace
+# id - they are no longer ROOTs in fresh traces (the old D5 model). The assertion is in-trace:
+# re-fetch GET /api/traces/$TRACE_ID until >=1 executeStep and >=1 toolExecute span appear
+# INSIDE the trace with correlation_id == the run id. Worker pickup is a ~3-4 s DB-poll cycle
+# plus OTLP export lag, so the wait reuses the WORKER_SCAN_BUDGET idiom: bounded but patient.
+# Phase 4's shape checks stay valid - the worker spans are ADDITIVE spans in that trace.
 phase_begin "phase5-worker-leg-spans"
 
-WORKER_DIR="$TMPD/worker-traces"
-mkdir -p "$WORKER_DIR"
-worker_start=$(( RUN_CREATED_EPOCH - 10 ))
+WORKER_TRACE_FILE="$TMPD/trace-happy-worker-leg.json"
 worker_deadline=$(( SECONDS + WORKER_SCAN_BUDGET ))
-worker_scan_out=""
+worker_leg_out=""
 step_matches=0
 tool_matches=0
 embed_matches=0
 while true; do
-  fetch_by_correlation "$WORKER_DIR" "$RUN_ID" "$worker_start"
-  worker_scan_out="$(python3 "$(winpath "$TRACECHECK")" scan "$(winpath "$WORKER_DIR")" "$SPAN_STEP,$SPAN_TOOL_EXEC,$SPAN_EMBED" "$RUN_ID" 2>/dev/null || true)"
-  step_matches="$(printf '%s\n' "$worker_scan_out" | awk -F'|' -v n="$SPAN_STEP" '$1=="MATCH" && $3==n {c++} END {print c+0}')"
-  tool_matches="$(printf '%s\n' "$worker_scan_out" | awk -F'|' -v n="$SPAN_TOOL_EXEC" '$1=="MATCH" && $3==n {c++} END {print c+0}')"
-  embed_matches="$(printf '%s\n' "$worker_scan_out" | awk -F'|' -v n="$SPAN_EMBED" '($1=="MATCH" || $1=="ORPHAN") && $3==n {c++} END {print c+0}')"
+  TEMPO_CODE="$(curl -sS -o "$(winpath "$WORKER_TRACE_FILE")" -w '%{http_code}' --max-time 30 "$TEMPO_BASE_URL/api/traces/$TRACE_ID" 2>/dev/null)" || TEMPO_CODE=000
+  if [[ "$TEMPO_CODE" == "200" ]]; then
+    worker_leg_out="$(python3 "$(winpath "$TRACECHECK")" worker-leg "$(winpath "$WORKER_TRACE_FILE")" "$TRACE_ID" "$RUN_ID" "$SPAN_STEP" "$SPAN_TOOL_EXEC" "$SPAN_EMBED" 2>/dev/null || true)"
+    step_matches="$(printf '%s\n' "$worker_leg_out" | awk -F'|' '$1=="SUMMARY" {print $2+0; exit}')"
+    tool_matches="$(printf '%s\n' "$worker_leg_out" | awk -F'|' '$1=="SUMMARY" {print $3+0; exit}')"
+    embed_matches="$(printf '%s\n' "$worker_leg_out" | awk -F'|' '$1=="SUMMARY" {print $4+0; exit}')"
+    step_matches="${step_matches:-0}"
+    tool_matches="${tool_matches:-0}"
+    embed_matches="${embed_matches:-0}"
+  fi
   if (( step_matches >= 1 && tool_matches >= 1 )); then
     break
   fi
   if (( SECONDS >= worker_deadline )); then
     break
   fi
-  info "worker-leg spans incomplete (executeStep=$step_matches toolExecute=$tool_matches) - the OTLP export may still be batching; retrying in ${SCAN_RETRY_INTERVAL}s"
+  info "worker-leg spans incomplete inside trace $TRACE_ID (executeStep=$step_matches toolExecute=$tool_matches) - worker pickup (~3-4 s) + OTLP export lag; retrying in ${SCAN_RETRY_INTERVAL}s"
   sleep "$SCAN_RETRY_INTERVAL"
 done
-worker_end=$(date +%s)
-WORKER_TRACE_IDS="$(printf '%s\n' "$worker_scan_out" | awk -F'|' '$1=="MATCH" {print $2}' | sort -u | tr '\n' ',' | sed 's/,$//')"
-worker_summary="$(printf '%s\n' "$worker_scan_out" | awk -F'|' '$1=="SUMMARY" {print $2" trace(s) scanned, "$3" qualifying"}')"
+
+if [[ -n "$worker_leg_out" ]]; then
+  printf '%s\n' "$worker_leg_out"
+fi
+WORKER_SPAN_IDS="$(printf '%s\n' "$worker_leg_out" | awk -F'|' '$1=="MATCH" {print $2":"$3}' | tr '\n' ',' | sed 's/,$//')"
 
 if (( step_matches >= 1 && tool_matches >= 1 )); then
-  phase_pass "phase5-worker-leg-spans" "executeStep x$step_matches + toolExecute x$tool_matches (correlation_id=$RUN_ID); embed spans in window: $embed_matches; traces: ${WORKER_TRACE_IDS:-none}"
+  phase_pass "phase5-worker-leg-spans" "executeStep x$step_matches + toolExecute x$tool_matches INSIDE the run-create trace $TRACE_ID (correlation_id=$RUN_ID); embed spans: $embed_matches; worker span ids: ${WORKER_SPAN_IDS:-none}"
 else
-  phase_fail_soft "phase5-worker-leg-spans" "worker-leg spans missing after ${WORKER_SCAN_BUDGET}s: executeStep=$step_matches toolExecute=$tool_matches (expected >=1 each with correlation_id=$RUN_ID); $worker_summary; window [$worker_start..$worker_end]"
+  phase_fail_soft "phase5-worker-leg-spans" "worker-leg spans missing INSIDE the run-create trace $TRACE_ID after ${WORKER_SCAN_BUDGET}s: executeStep=$step_matches toolExecute=$tool_matches (expected >=1 each with correlation_id=$RUN_ID); last fetch HTTP ${TEMPO_CODE:-000}"
 fi
 info "ResilientChatModel#chat: not asserted present - the demo graph has no chat step (finding G6); the name stays in the vocabulary contract"
 
@@ -924,9 +994,9 @@ info "ResilientChatModel#chat: not asserted present - the demo graph has no chat
 # The upload endpoint takes NO client traceparent (verified in DocumentUploadController), so the
 # ingestion chain (DocumentIndexingWorker#handle + ResilientEmbeddingModel#embed under the
 # upload request's own trace) is discovered by a Tempo tag search on correlation_id == the
-# document id (DocumentService passes correlationId = documentId; same newest-first-cap
-# reasoning as phase 5 - the window search loses the leg traces in a flooded window).
-# A miss is SKIP, never FAIL.
+# document id (DocumentService passes correlationId = documentId; the window search must NOT be
+# used here either - newest-first + result cap, and the lease-recovery scheduler's root traces
+# push the leg traces past the cap in a busy window, finding F1). A miss is SKIP, never FAIL.
 phase_begin "phase6-ingestion-leg"
 
 INGESTION_DIR="$TMPD/ingestion-traces"
@@ -1161,16 +1231,32 @@ if (( PROBE_OK )); then
   fi
 fi
 
-# 7f. Informational: the failure run's worker-leg executeStep spans (no assertion - the denial
-# path's span wiring is WS1's contract; the tag search on the failure run id shows the denied
-# step's span in the evidence).
+# 7f. Informational: the failure run's worker-leg spans INSIDE its own run-create trace
+# (S16-21 single-trace model - the same in-trace check as phase 5). No assertion: the denial
+# path's span wiring is reported as evidence, soft and bounded (the failure run reached FAILED
+# before 7e, so the worker leg already ran; only OTLP export lag can delay the spans).
+# toolExecute=0 is EXPECTED here: the policy denial fires before the bounded tool call, so the
+# denied step produces the step span but no tool span. Never fails the run.
 if (( PROBE_OK )); then
-  FAIL_WORKER_DIR="$TMPD/fail-worker-traces"
-  mkdir -p "$FAIL_WORKER_DIR"
-  fetch_by_correlation "$FAIL_WORKER_DIR" "$FAIL_RUN_ID" "$(( FAIL_RUN_CREATED_EPOCH - 10 ))"
-  fail_scan_out="$(python3 "$(winpath "$TRACECHECK")" scan "$(winpath "$FAIL_WORKER_DIR")" "$SPAN_STEP" "$FAIL_RUN_ID" 2>/dev/null || true)"
-  fail_step_matches="$(printf '%s\n' "$fail_scan_out" | awk -F'|' -v n="$SPAN_STEP" '$1=="MATCH" && $3==n {c++} END {print c+0}')"
-  info "failure-run worker leg (informational, no assertion): executeStep spans with correlation_id=$FAIL_RUN_ID: $fail_step_matches"
+  FAIL_WORKER_TRACE_FILE="$TMPD/trace-fail-worker-leg.json"
+  fail_worker_out=""
+  fail_step_matches=0
+  fail_tool_matches=0
+  for fail_attempt in 1 2 3; do
+    code="$(curl -sS -o "$(winpath "$FAIL_WORKER_TRACE_FILE")" -w '%{http_code}' --max-time 30 "$TEMPO_BASE_URL/api/traces/$FAIL_TRACE_ID" 2>/dev/null)" || code=000
+    if [[ "$code" == "200" ]]; then
+      fail_worker_out="$(python3 "$(winpath "$TRACECHECK")" worker-leg "$(winpath "$FAIL_WORKER_TRACE_FILE")" "$FAIL_TRACE_ID" "$FAIL_RUN_ID" "$SPAN_STEP" "$SPAN_TOOL_EXEC" "$SPAN_EMBED" 2>/dev/null || true)"
+      fail_step_matches="$(printf '%s\n' "$fail_worker_out" | awk -F'|' '$1=="SUMMARY" {print $2+0; exit}')"
+      fail_tool_matches="$(printf '%s\n' "$fail_worker_out" | awk -F'|' '$1=="SUMMARY" {print $3+0; exit}')"
+      fail_step_matches="${fail_step_matches:-0}"
+      fail_tool_matches="${fail_tool_matches:-0}"
+    fi
+    if (( fail_step_matches >= 1 || fail_attempt == 3 )); then
+      break
+    fi
+    sleep 5
+  done
+  info "failure-run worker leg inside trace $FAIL_TRACE_ID (informational, no assertion): executeStep=$fail_step_matches toolExecute=$fail_tool_matches with correlation_id=$FAIL_RUN_ID (toolExecute=0 expected - the policy denial fires before the bounded tool call)"
 fi
 
 # 7g. Phase verdict - aggregate every CHECK line into ONE table row. A failure row already
@@ -1202,15 +1288,13 @@ header "evidence (D4 - reproducible queries; no browser needed)"
 info "recorded identifiers:"
 info "  happy run:   RUN_ID=$RUN_ID workflow=$WF_ID version=$VERSION_ID kb=$KB_ID document=$DOC_ID"
 info "  traceparent: $TRACEPARENT (trace=$TRACE_ID span=$SPAN_ID) idempotency-key=$IDEMPOTENCY_KEY"
-info "  worker-leg traces found: ${WORKER_TRACE_IDS:-none}"
+info "  worker span ids inside the run-create trace: ${WORKER_SPAN_IDS:-none (name:spanId pairs)}"
 info "  ingestion leg: DOC_ID=$DOC_ID traces=${INGESTION_TRACE_IDS:-none (skipped)}"
 info "  failure probe: FAIL_RUN_ID=$FAIL_RUN_ID workflow=$FAIL_WF_ID version=$FAIL_VERSION_ID"
 info "  fail traceparent: $FAIL_TRACEPARENT (trace=$FAIL_TRACE_ID span=$FAIL_SPAN_ID)"
 printf '  queries:\n'
-printf '    curl -sS "%s/api/traces/%s"\n' "$TEMPO_BASE_URL" "$TRACE_ID"
-printf '    curl -sS "%s/api/search?tags=correlation_id=%s&start=%s&end=%s&limit=100"   # worker-leg tag search; then GET /api/traces/<traceID> per result\n' \
-  "$TEMPO_BASE_URL" "$RUN_ID" "$worker_start" "$worker_end"
-printf '    curl -sS "%s/api/traces/%s"\n' "$TEMPO_BASE_URL" "$FAIL_TRACE_ID"
+printf '    curl -sS "%s/api/traces/%s"   # the run-create trace: API + outbox + worker spans under ONE trace id (S16-21)\n' "$TEMPO_BASE_URL" "$TRACE_ID"
+printf '    curl -sS "%s/api/traces/%s"   # the failure run-create trace (+ its informational in-trace worker-leg evidence)\n' "$TEMPO_BASE_URL" "$FAIL_TRACE_ID"
 printf '    curl -sS "%s/api/search?tags=correlation_id=%s&start=%s&end=%s&limit=100"   # ingestion-leg tag search\n' \
   "$TEMPO_BASE_URL" "$DOC_ID" "$ingest_start" "$ingest_end"
 printf '    curl -sS -H "Authorization: Bearer <member-token>" "%s/api/v1/runs/%s"\n' "$APP_BASE_URL" "$RUN_ID"

@@ -75,7 +75,7 @@ class MigrationsTest {
               "3.3.9", "3.3.10", "3.3.11", "3.3.12", "3.3.13", "3.3.14", "3.3.15", "3.3.16",
               "3.3.17", "3.3.18", "3.3.19", "3.3.20", "3.3.21", "3.3.22", "3.3.23", "3.3.24",
               "3.3.25", "3.3.26", "3.3.27", "3.3.28", "3.3.29", "3.3.30", "3.3.31", "3.3.32",
-              "3.3.33");
+              "3.3.33", "3.3.34");
     }
   }
 
@@ -204,6 +204,25 @@ class MigrationsTest {
     // backoff deadline).
     assertThat(nullableColumn("workflow_step_runs", "next_action_at")).isTrue();
     assertThat(columnComment("workflow_step_runs", "next_action_at")).contains("S16-20");
+  }
+
+  /**
+   * The {@code request_traceparent} trace context {@code S16-21} adds to {@code workflow_runs} is
+   * nullable: legacy rows and creates without a trace context keep {@code NULL}, so the worker
+   * falls back to a root step span for them. The column comment attributes it to S16-21 / {@code
+   * workflowexecution} and carries the correlation-only contract (a traceparent is a trace label,
+   * never a secret).
+   */
+  @Test
+  void run_request_traceparent_is_nullable_and_attributed() throws SQLException {
+    // S16-21: the traceparent is nullable (NULL = no trace context; root-span fallback).
+    assertThat(nullableColumn("workflow_runs", "request_traceparent")).isTrue();
+    assertThat(columnComment("workflow_runs", "request_traceparent")).contains("S16-21");
+    assertThat(columnComment("workflow_runs", "request_traceparent")).contains("workflowexecution");
+    // The migration stores the classification sentence-initial ("Correlation only, never a
+    // secret."), so the guard pins the stored text, not a lower-cased variant.
+    assertThat(columnComment("workflow_runs", "request_traceparent"))
+        .contains("Correlation only, never a secret");
   }
 
   /**

@@ -1,6 +1,7 @@
 package com.example.agentflow.workflowexecution.application;
 
 import com.example.agentflow.messaging.application.CorrelationHeaders;
+import com.example.agentflow.messaging.application.MessagingTracing;
 import com.example.agentflow.messaging.application.OutboxService;
 import com.example.agentflow.messaging.domain.OutboxEvent;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionDto;
@@ -138,7 +139,8 @@ public class RunService {
   public RunDto createRun(
       UUID tenantId, String createdBy, CreateRunRequest request, String payloadFingerprint) {
     // No incoming trace context: the request event still carries its correlation chain id and its
-    // (null) causation, only the optional traceparent is absent (S06-12).
+    // (null) causation, only the optional traceparent is absent (S06-12); S16-21 folds in the
+    // active server span's traceparent when one is current.
     return createRun(tenantId, createdBy, request, payloadFingerprint, null);
   }
 
@@ -153,8 +155,9 @@ public class RunService {
    * @param payloadFingerprint the lowercase-hex SHA-256 of the request payload, or {@code null}
    *     when the request carried no idempotency key
    * @param traceparent the W3C trace-parent header of the request, or {@code null} when absent;
-   *     threaded into the event's correlation headers so tracing survives, never as an
-   *     authorization input (invariant 1)
+   *     persisted on the run row and threaded into the event's correlation headers so tracing
+   *     survives (S16-21: the worker restores it as the parent of the run's step spans, folded in
+   *     from the active server span when absent), never as an authorization input (invariant 1)
    * @return the created run, with its id and initial {@code QUEUED / attempt 1} state; on an
    *     idempotent replay the original run is returned, never a duplicate
    * @throws org.springframework.web.server.ResponseStatusException {@code 503} if no database,
@@ -506,7 +509,8 @@ public class RunService {
 
   /**
    * Create the run against the pinned active version and append its outbox event in one transaction
-   * (S06-05), storing the idempotency key and payload fingerprint alongside the row.
+   * (S06-05), storing the idempotency key and payload fingerprint alongside the row, and the
+   * effective request traceparent (S16-21) so the worker can restore the run's trace.
    */
   private RunDto createAndPin(
       UUID tenantId,
@@ -544,14 +548,31 @@ public class RunService {
             HttpStatus.CONFLICT, "tenant quota exceeded: " + quota.reason());
       }
     }
+    // S16-21: the EFFECTIVE traceparent of this create — the incoming header when it carries one,
+    // else the fold-in of the active server span's traceparent (the same null/blank rule
+    // OutboxService.threadTraceContext applies). The run row and the run-requested event carry the
+    // SAME value: the worker restores it as the parent of its step spans, so one run yields ONE
+    // continuous trace. No validation or normalization here — a malformed value is stored verbatim
+    // and the worker's defensive parse makes it inert (the root-span fallback).
+    String effectiveTraceparent =
+        (traceparent != null && !traceparent.isBlank())
+            ? traceparent
+            : MessagingTracing.currentTraceparent();
     runRepository.create(
-        runId, tenantId, version.id(), request.idempotencyKey(), payloadFingerprint, createdBy);
+        runId,
+        tenantId,
+        version.id(),
+        request.idempotencyKey(),
+        payloadFingerprint,
+        createdBy,
+        effectiveTraceparent);
     // Append the request event in the SAME transaction as the run: neither commits without the
     // other (invariant 3). The payload is redacted correlation metadata, never a secret/prompt. The
     // run is the whole correlation chain for a request event, so correlationId = runId and
-    // causationId is null (there is no predecessor event); the request's traceparent is threaded
-    // through when present (S06-12). The tenant is scoped through outbox_events.tenant_id (a real
-    // FK), never through these correlation headers (invariant 1).
+    // causationId is null (there is no predecessor event); the EFFECTIVE traceparent (S16-21) is
+    // threaded through so the run row and the event carry the SAME trace context. The tenant is
+    // scoped through outbox_events.tenant_id (a real FK), never through these correlation headers
+    // (invariant 1).
     OutboxEvent event =
         OutboxEvent.pending(
             runId,
@@ -562,7 +583,7 @@ public class RunService {
             runId,
             tenantId,
             payloadJson(runId, version.id()),
-            CorrelationHeaders.of(runId.toString(), null, traceparent).toJson());
+            CorrelationHeaders.of(runId.toString(), null, effectiveTraceparent).toJson());
     outboxService.enqueue(event);
     return new RunDto(runId, version.id(), WorkflowRunState.QUEUED.name(), 1, OffsetDateTime.now());
   }
