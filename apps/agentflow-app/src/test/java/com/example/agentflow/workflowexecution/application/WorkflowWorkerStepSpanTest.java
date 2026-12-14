@@ -50,18 +50,24 @@ import org.junit.jupiter.api.Test;
 
 /**
  * DB-free tests for the S16-06 step span ({@link WorkflowWorker}): one {@code
- * WorkflowWorker#executeStep} span per step-handler invocation, a ROOT span (the worker leg has no
- * propagated trace context — the D5 attribute-linked model carries the correlation instead: {@code
- * correlation_id} = the run id), made current around the handler call so nested instrumentation
- * auto-parents under it, with the closed-vocabulary attributes {@code agentflow.step.type} / {@code
- * agentflow.step.status} and the classified fault recorded on the failure paths (never the raw
- * exception message — invariant 8). The worker harness mirrors {@code WorkflowWorkerTest}: mocked
- * persistence / transition / lease collaborators and a mutable step-state map, so each pass of the
- * event loop observes the state left by the previous one.
+ * WorkflowWorker#executeStep} span per step-handler invocation, parented under the run's persisted
+ * request traceparent (S16-21 single-trace continuity: the API/outbox leg and the worker leg land
+ * in ONE trace) — a run without one (legacy row, create without a trace context) falls back to a
+ * ROOT span — made current around the handler call so nested instrumentation auto-parents under it,
+ * with the closed-vocabulary attributes {@code agentflow.step.type} / {@code agentflow.step.status}
+ * and the classified fault recorded on the failure paths (never the raw exception message —
+ * invariant 8). The worker harness mirrors {@code WorkflowWorkerTest}: mocked persistence /
+ * transition / lease collaborators and a mutable step-state map, so each pass of the event loop
+ * observes the state left by the previous one.
  */
 class WorkflowWorkerStepSpanTest {
 
   private static final int LEASE_EPOCH = 3;
+
+  // A W3C Trace-Context trace-parent (the same shape the RunService tests thread): the run's
+  // persisted request traceparent the worker restores as the step-span parent (S16-21).
+  private static final String REQUEST_TRACE_PARENT =
+      "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
 
   private final WorkflowRunRepository runRepository = mock(WorkflowRunRepository.class);
   private final WorkflowStepRunRepository stepRepository = mock(WorkflowStepRunRepository.class);
@@ -72,7 +78,7 @@ class WorkflowWorkerStepSpanTest {
   private final ApprovalRepository approvalRepository = mock(ApprovalRepository.class);
 
   @Test
-  void a_successful_step_emits_one_root_step_span_with_the_closed_attributes() {
+  void a_run_without_a_request_traceparent_still_emits_a_root_step_span() {
     UUID tenant = UUID.randomUUID();
     UUID runId = UUID.randomUUID();
     UUID versionId = UUID.randomUUID();
@@ -97,9 +103,47 @@ class WorkflowWorkerStepSpanTest {
           .isEqualTo("succeeded");
       assertThat(span.getAttributes().get(AttributeKey.stringKey("correlation_id")))
           .isEqualTo(runId.toString());
-      // ROOT: the worker leg has no propagated trace context (D5 links the legs by attribute).
+      // S16-21 fallback: the run carries no request traceparent (a legacy row, or a create without
+      // a trace context), so the step span roots — the pre-S16-21 behaviour, kept for the NULL
+      // path (MessagingTracing.parentContext maps null to Context.root()).
       assertThat(span.getParentSpanContext().isValid()).isFalse();
       // A successful step leaves the OTel status UNSET (ERROR is reserved for fault paths).
+      assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.UNSET);
+    }
+  }
+
+  @Test
+  void a_run_with_a_request_traceparent_parents_the_step_span_under_that_trace() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("a", WorkflowStepState.PENDING);
+    WorkflowGraph graph = new WorkflowGraph(List.of(node("a", "NOOP")), List.of());
+    // S16-21: the run carries the creating request's traceparent; the step span rejoins that
+    // trace instead of rooting — one run = one trace.
+    stubLoop(tenant, runId, versionId, stepState, graph, REQUEST_TRACE_PARENT);
+
+    try (SpanFixture fixture = SpanFixture.create()) {
+      WorkflowWorker worker =
+          buildWorker(List.of(new DeterministicStepHandler()), fixture.provider);
+
+      int processed = worker.pollOnce(tenant);
+
+      assertThat(processed).isEqualTo(1);
+      assertThat(fixture.spans()).hasSize(1);
+      SpanData span = fixture.spans().get(0);
+      // The parent is the run's persisted trace context: VALID, carrying the traceparent's
+      // trace id and span id — the worker leg joins the ONE trace the run started in.
+      assertThat(span.getParentSpanContext().isValid()).isTrue();
+      assertThat(span.getTraceId()).isEqualTo("4bf92f3577b34da6a3ce929d0e0e4736");
+      assertThat(span.getParentSpanContext().getSpanId()).isEqualTo("00f067aa0ba902b7");
+      // The span name and attributes are unchanged by the trace continuity (the S16-06 contract).
+      assertThat(span.getName()).isEqualTo("WorkflowWorker#executeStep");
+      assertThat(span.getAttributes().get(AttributeKey.stringKey("agentflow.step.type")))
+          .isEqualTo("NOOP");
+      assertThat(span.getAttributes().get(AttributeKey.stringKey("correlation_id")))
+          .isEqualTo(runId.toString());
       assertThat(span.getStatus().getStatusCode()).isEqualTo(StatusCode.UNSET);
     }
   }
@@ -187,7 +231,7 @@ class WorkflowWorkerStepSpanTest {
     WorkflowGraph graph = new WorkflowGraph(List.of(node("a", "CAPTURE")), List.of());
     stubLoop(tenant, runId, versionId, stepState, graph);
     // The handler observes the current span: it must be the step span, so nested instrumentation
-    // (the tool span, provider calls) auto-parents under it (D5 continuity).
+    // (the tool span, provider calls) auto-parents under it (S16-21 single-trace continuity).
     List<String> currentSpanIds = new ArrayList<>();
     StepHandler capturing =
         new StepHandler() {
@@ -294,12 +338,32 @@ class WorkflowWorkerStepSpanTest {
       UUID versionId,
       Map<String, WorkflowStepState> stepState,
       WorkflowGraph graph) {
+    stubLoop(tenant, runId, versionId, stepState, graph, null);
+  }
+
+  /**
+   * The shared stubbing with the run's persisted request traceparent (S16-21): {@code null} keeps
+   * the root-span fallback (legacy/untraced run), a value makes the step span rejoin that trace.
+   */
+  private void stubLoop(
+      UUID tenant,
+      UUID runId,
+      UUID versionId,
+      Map<String, WorkflowStepState> stepState,
+      WorkflowGraph graph,
+      String requestTraceparent) {
     when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
     when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
     when(runRepository.findRun(tenant, runId))
         .thenReturn(
             Optional.of(
-                new RunView(runId, versionId, WorkflowRunState.QUEUED, 1, OffsetDateTime.now())));
+                new RunView(
+                    runId,
+                    versionId,
+                    WorkflowRunState.QUEUED,
+                    1,
+                    OffsetDateTime.now(),
+                    requestTraceparent)));
     when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
     when(stepRepository.findStepStatuses(tenant, runId))
         .thenAnswer(

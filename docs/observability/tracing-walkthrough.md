@@ -17,6 +17,12 @@ not), and how a single failure is investigated without temporary instrumentation
   HTTP API queries. Citations of the form "spike §N" point into that report; code citations were
   re-read against the current tree.
 - **Reproducible gate:** `bash scripts/e2e-trace.sh` — see [§2 Running it](#2-running-it).
+- **Update (S16-21, 2026-12-14):** true single-trace continuity has since **landed** — the worker
+  leg now joins the run-create trace under one trace ID
+  ([`ADR-033`](../adr/ADR-033-single-trace-continuity.md), Proposed pending user review); the D5
+  attribute-linked model is superseded and survives only as the NULL-traceparent fallback. The
+  S16-06 evidence base below is kept as history; every section that described the worker leg as
+  attribute-linked now states the current single-trace model.
 
 ## 1. Purpose and acceptance
 
@@ -34,6 +40,14 @@ What "done" means for this task, per the confirmed decisions (plan §6):
 | D3 | Reproducible script | `scripts/e2e-trace.sh` (e2e-* precedent) |
 | D4 | Evidence format | query links + recorded trace IDs (reproducible, lives in git) — no browser screenshots |
 | D5 | Worker-leg continuity | attribute-linked: a root span per handler invocation carrying `correlation_id` = the run id; cross-leg link via logs; no schema migration |
+
+> **Update (S16-21):** D5 is the S16-06 scope only. True single-trace continuity has since landed
+> ([`ADR-033`](../adr/ADR-033-single-trace-continuity.md)): the run persists its **effective**
+> request traceparent (`workflow_runs.request_traceparent`, migration `V3_3_34` — the incoming
+> header, else the fold-in of the active server span) and the worker restores it as the step-span
+> parent via `MessagingTracing.parentContext`, so one run yields **one trace**. D5's root-span
+> shape survives only as the fallback for a run whose stored traceparent is NULL, blank or
+> malformed (legacy rows included).
 
 The spike confirmed gaps G1–G7 against live data (spike §5) and produced findings F1–F6 (spike
 §8). This walkthrough is honest about every gap: each absent or partial signal is stated as
@@ -78,9 +92,13 @@ bash scripts/e2e-trace.sh          # non-zero exit on any FAIL
 Phases (script header): **0** preflight → **1** knowledge base + upload (INDEXED wait is best
 effort) → **2** workflow pin/activate → **3** happy run with a **client-generated W3C
 `traceparent`** and a fresh UUID `Idempotency-Key` → **4** run-create-trace assertions by trace
-ID → **5** worker-leg spans via an attribute-indexed tag search on `correlation_id` → **6** ingestion leg
-(secondary, skip-able — a miss is an honest SKIP) → **7** deterministic failure probe → **8**
-PASS/FAIL table + D4 evidence block (exact curl-able queries + recorded trace ids). Polling
+ID → **5** worker-leg spans **inside the run-create trace** (S16-21 single-trace model: phase 4's
+trace is re-fetched by ID until `WorkflowWorker#executeStep` and `BoundedToolExecutor#execute`
+appear in it with `correlation_id` == the run id — the old D5 tag-search discovery is superseded)
+→ **6** ingestion leg
+(secondary, skip-able — a miss is an honest SKIP) → **7** deterministic failure probe (the
+failure run's in-trace worker-leg spans are reported as informational evidence — soft, never a
+gate) → **8** PASS/FAIL table + D4 evidence block (exact curl-able queries + recorded trace ids). Polling
 budgets are overridable via env: `DOC_POLL_BUDGET` (300 s), `RUN_POLL_BUDGET` (90 s),
 `TRACE_POLL_BUDGET` (90 s), `WORKER_SCAN_BUDGET` (150 s), `INGESTION_SCAN_BUDGET` (90 s).
 
@@ -103,10 +121,13 @@ pinned live by the spike and the WS4 gate:
 
 1. **The client supplies its own `traceparent`.** `POST /api/v1/runs` accepts an optional
    `traceparent` request header (`WorkflowRunController.java:176-177`), and `RunService` threads
-   the incoming request's trace context into the run-requested event (`RunService.java:552-565`;
+   the incoming request's trace context into the run-requested event (`RunService.java:576-586`;
    the event's `correlation_id` is the run id — `CorrelationHeaders.of(runId.toString(), null,
-   traceparent)`). The client therefore **knows the trace ID before the run starts** — a UUID it
-   generated itself.
+   effectiveTraceparent)`). The client therefore **knows the trace ID before the run starts** — a UUID it
+   generated itself. Since S16-21 the same **effective** traceparent is also persisted on the run
+   row (`workflow_runs.request_traceparent` — the header when present, else the fold-in of the
+   active server span), and the worker restores it: the whole run, worker leg included, lives
+   under that one trace ID (§6 item 5, [`ADR-033`](../adr/ADR-033-single-trace-continuity.md)).
 2. **Look the trace up by ID:**
 
    ```bash
@@ -137,9 +158,12 @@ pinned live by the spike and the WS4 gate:
    ```
 
    The tag search is attribute-indexed and returns exactly the traces carrying the attribute
-   value. The E2E script locates worker-leg spans with it keyed on the run id (phase 5) and the
-   ingestion leg keyed on the document id (phase 6), then filters spans client-side by name +
-   `correlation_id`. Arbitrary span-attribute queries beyond tags would need traceQL.
+   value. The E2E script uses it for the ingestion leg keyed on the document id (phase 6) and
+   filters spans client-side by name + `correlation_id`. Since S16-21 the **worker leg is no
+   longer discovered this way**: its spans join the run-create trace, and phase 5 re-fetches that
+   trace by ID (the tag search remains the discovery path for a legacy run whose
+   `request_traceparent` is NULL — §4 worker row). Arbitrary span-attribute queries beyond tags
+   would need traceQL.
 
 **Why the client `traceparent` is the join key.** Success responses do not return a correlation
 id (only error responses carry it, via `GlobalExceptionHandler`), and on the HTTP leg
@@ -176,7 +200,7 @@ The honest map. The closed span-name vocabulary is six names
 |---|---|---|
 | API / run-create | `http post /api/v1/runs` root + the Spring Security chain (`security filterchain before` → `authenticate bearertoken` / `authorize request` → `secured request` → `security filterchain after`) + `KafkaMessageDeliverer#deliver` (spike §3 leg 1) | the server chain continues the client `traceparent`; the deliver span hangs off the **same client span** — for a non-exporting caller (curl) the trace shows **two sibling roots under the client parent: expected, not a defect** (finding F6; spike §3/§7) |
 | Async outbox | `KafkaMessageDeliverer#deliver`, parented on the record's stored `traceparent` (`KafkaMessageDeliverer.java:160-166`; `MessagingTracing.java:82`) | the caller's `traceparent` always wins; `null` folds in the active span (`OutboxService.java:67-85`) — see §6 |
-| Worker (run execution) | **NEW (S16-06):** `WorkflowWorker#executeStep` — one ROOT span per handler invocation (`WorkflowWorker.java:935`, `1062-1068`), made current around the handler invocation so nested spans auto-parent; `BoundedToolExecutor#execute` — child of the enclosing step span (`BoundedToolExecutor.java:316`, `379-386`) | **attribute-linked, NOT one trace (D5).** The worker leg has no propagated trace context (DB polling — §6 item 5), so each step span is a root carrying `correlation_id` = the run id. Discovery: Tempo tag search on `correlation_id` — never `rootTraceName` (finding F1: the lease-recovery scheduler emits one root trace per 5 s tick, 72% of all traces in the spike's 411-trace window — spike §6; the same flood defeats the plain window search — WS4 gate). True single-trace continuity is registered follow-up `S16-21` (+ ADR candidate) |
+| Worker (run execution) | **NEW (S16-06), re-parented by S16-21:** `WorkflowWorker#executeStep` — one span per handler invocation, parented on the run's persisted request traceparent (`WorkflowWorker.startStepSpan`, S16-21) and made current around the handler invocation so nested spans auto-parent; `BoundedToolExecutor#execute` — child of the enclosing step span (`BoundedToolExecutor.java:316`, `379-386`) | **SINGLE TRACE since S16-21** ([`ADR-033`](../adr/ADR-033-single-trace-continuity.md)): the worker restores the run's persisted `request_traceparent` via `MessagingTracing.parentContext`, so the step span — and with it the tool span — joins the run-create trace under the **same trace ID**. The D5 attribute-linked model (a root span per invocation, `correlation_id` discovery) is superseded; it survives only as the fallback for a run whose stored traceparent is NULL, blank or malformed (legacy rows, creates without a trace context) — such a root carries `correlation_id` = the run id and is found by the `correlation_id` tag search. Discovery for normal runs: the run-create trace by trace ID. Never `rootTraceName` (finding F1: the lease-recovery scheduler emits one root trace per 5 s tick, 72% of all traces in the spike's 411-trace window — spike §6; the same flood defeats the plain window search — WS4 gate). |
 | Ingestion | fully linked: `http post /api/v1/knowledge-bases/{knowledgeBaseId}/documents` root → `KafkaMessageDeliverer#deliver` + `DocumentIndexingWorker#handle` → `ResilientEmbeddingModel#embed` + a second `deliver` carrying `causation_id` (spike §3 leg 2, trace `f99ef16024bd31f1e49ab632c28f9272`, 10 spans) | the one place cross-component continuity is complete: the ingestion producers pass `traceparent = null` (`IngestionService.java:380-382`, `DocumentService.java:221` and `:317`), the write-time server span is folded in (`OutboxService.java:77`), the consumer restores it (`DocumentIndexingWorker.java:362-363`) |
 | Model | `ResilientEmbeddingModel#embed` fires in the demo journey (RETRIEVE_CONTEXT); `ResilientChatModel#chat` **never fires** — the demo graph has no chat step (finding G6, spike §5) | the embed span is built without an explicit parent (`ResilientEmbeddingModel.java:323`); on the worker leg it lands under the step span via the current context (WS1) |
 | Persistence | **ABSENT** — zero db/jdbc spans across all 411 window traces; no JDBC instrumentation in code or config (finding G5, spike §5/§6). Decision registered as follow-up `S16-22` | n/a |
@@ -234,17 +258,22 @@ traces and the step/tool DTOs — no temporary instrumentation.
    span). The worker leg produced **no spans at all in the spike's evidence** (G1/G2 — the spans
    did not exist yet): the tool was never invoked (the policy denial happens before execution —
    §4), and step execution was uninstrumented. **Since S16-06 WS1**, the same failure produces a
-   failed `WorkflowWorker#executeStep` span on the worker leg (status `failed`, `agentflow.step.type`
-   `TOOL_CALL`, `correlation_id` = the run id) — discoverable by the phase-5 tag search, still
-   not inside the run-create trace (D5).
+   failed `WorkflowWorker#executeStep` span on the worker leg (status `failed`,
+   `agentflow.step.type` `TOOL_CALL`, `correlation_id` = the run id) — and since **S16-21** that
+   span is **inside the run-create trace itself** (single trace,
+   [`ADR-033`](../adr/ADR-033-single-trace-continuity.md)): phase 5 finds it by re-fetching the
+   trace by ID, not by tag search.
 5. **Root cause reconstruction.** the graph references an unregistered tool → the invocation
    policy denies with reason `unknown_tool` → non-retryable classification → step `FAILED` → run
    `FAILED` terminally. Every link is backed by a persisted signal (API DTO, event row, log line,
    trace); nothing required temporary instrumentation.
 
 **Acceptance verdict (spike §4).** met for the state/event/log signals, with two registered
-weaknesses: the worker leg is attribute-linked, not single-trace (D5 — follow-up `S16-21`), and
-the failure-path log lines lack identifiers (F4 — follow-up `S16-25`). The task text also asked
+weaknesses **at the time of the verdict**: the worker leg was attribute-linked, not single-trace
+(D5 — since resolved for new runs by `S16-21` /
+[`ADR-033`](../adr/ADR-033-single-trace-continuity.md); legacy runs without a stored traceparent
+keep the root-span fallback), and the failure-path log lines lack identifiers (F4 — follow-up
+`S16-25`, still open). The task text also asked
 for "screenshot/query links"; decision D4 replaced screenshots with query links + recorded trace
 IDs (reproducible, lives in git).
 
@@ -256,24 +285,36 @@ The summary of spike §7, code-verified against the current tree:
    traceparent always wins"; correlation/causation IDs are preserved verbatim; when the caller
    passes `null`, the **currently active span's** traceparent is folded in
    (`MessagingTracing.currentTraceparent()`, line 77).
-2. **`RunService`** (`RunService.java:552-565`): the run-requested event threads the **incoming
+2. **`RunService`** (`RunService.java:576-586`): the run-requested event threads the **incoming
    HTTP request's** `traceparent` through (the S06-12 design) — so the async leg carries the
-   caller's trace context, not the server span's.
+   caller's trace context, not the server span's. Since S16-21 `RunService.createAndPin` also
+   persists the **effective** traceparent on the run row (`workflow_runs.request_traceparent` —
+   the incoming header when present, else item 1's fold-in), so the run row and the event carry
+   the SAME value (item 5).
 3. **Ingestion producers pass `traceparent = null`** (`IngestionService.java:380-382`,
    `DocumentService.java:221`/`:317`) → the write-time server span (`secured request`) is folded
    in → the whole ingestion chain links (spike §3 leg 2).
 4. **Consumers restore the stored context**: `KafkaMessageDeliverer.java:160-166` and
    `DocumentIndexingWorker.java:362-363` both call `MessagingTracing.parentContext(traceparent)`
    (`MessagingTracing.java:82`).
-5. **The workflow worker restores nothing** (DB polling, no consumer — G3/G4): its leg is
-   attribute-linked roots carrying `correlation_id` = the run id (D5 — `WorkflowWorker.java:1062-1068`).
+5. **The workflow worker restores the run's trace context (S16-21).** The run row persists the
+   effective request traceparent (`workflow_runs.request_traceparent`, migration
+   [`V3_3_34`](../../apps/agentflow-app/src/main/resources/migrations/V3_3_34__add_workflow_runs_request_traceparent.sql)
+   — the incoming header when present, else item 1's fold-in; [`ADR-033`](../adr/ADR-033-single-trace-continuity.md));
+   `WorkflowWorker.startStepSpan` restores it as the step-span parent via
+   `MessagingTracing.parentContext` (item 4's mechanism), so the worker leg **joins the
+   run-create trace under one trace ID**. NULL/blank/malformed → `Context.root()` — the D5
+   root-span fallback for legacy rows and creates without a trace context. The DB-polling drive
+   model is unchanged (G3 still stands: no in-app consumer for the run topics).
 
 **Design consequence (not a bug)** — spike §7: when the caller does not export spans (curl), the
 run-create trace contains two parentless spans — the server chain (parent = the client span) and
 the delivery span (parent = the same client span) — as siblings under an external parent. Tempo
 then reports an empty `rootTraceName` (the spike's quirk note, §2; the three `?` traces in the
 411-trace window are exactly the three run-create requests — F6). With an exporting client, the
-chain links through the client span. The WS1 worker-leg spans do not change this structure.
+chain links through the client span. The WS1 worker-leg spans do not change this structure;
+since S16-21 the worker step span joins the same trace as well — a third sibling under the
+external client parent when the client supplied the traceparent (same trace ID, later timestamps).
 
 ## 7. Plan-vs-code divergences (plan §4 — report, never silently fix)
 
@@ -299,7 +340,7 @@ Registered in [`AGENTFLOW_ARCHITECTURE_AND_PLAN.md`](../../AGENTFLOW_ARCHITECTUR
 
 | Id | Priority | Follow-up | Source |
 |---|---|---|---|
-| `S16-21` | P1 | true single-trace continuity across the worker boundary (+ ADR candidate) — D5 attribute-linking covers WS1 only | spike G4 / plan §11 |
+| `S16-21` | P1 | **LANDED (S16-21, 2026-12-14):** true single-trace continuity across the worker boundary — the run persists its effective request traceparent (`workflow_runs.request_traceparent`, migration `V3_3_34`) and the worker restores it as the step-span parent via `MessagingTracing.parentContext` ([`ADR-033`](../adr/ADR-033-single-trace-continuity.md), Proposed pending user review). D5 attribute-linking covered WS1 only and now survives as the NULL-traceparent fallback | spike G4 / plan §11 |
 | `S16-22` | P2 | persistence-span decision: adopt JDBC spans, or document the absence | spike G5 / plan §11 |
 | `S16-23` | P1 | scheduler span noise: suppress or sample scheduled-task spans (72% of traces in the spike window) | spike F1 / §6 |
 | `S16-24` | P1 | `Idempotency-Key` format validation → 400 (a non-UUID key renders 500) | spike F3 / §4 |

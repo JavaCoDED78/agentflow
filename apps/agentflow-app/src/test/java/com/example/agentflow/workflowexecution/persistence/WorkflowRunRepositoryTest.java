@@ -11,8 +11,12 @@ import static org.mockito.Mockito.when;
 import com.example.agentflow.workflowexecution.domain.ConflictException;
 import com.example.agentflow.workflowexecution.domain.WorkflowRunState;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Types;
+import java.time.OffsetDateTime;
 import java.util.Collections;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -138,16 +142,20 @@ class WorkflowRunRepositoryTest {
     UUID key = UUID.randomUUID();
     String fingerprint = "abcdef0123";
     String actor = "alice";
-    UUID created = repo.create(runId, tenant, version, key, fingerprint, actor);
+    // S16-21: the effective request traceparent is stored with the row (verbatim, correlation
+    // only).
+    String traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    UUID created = repo.create(runId, tenant, version, key, fingerprint, actor, traceparent);
 
     verify(jdbc).update(sql.capture(), setter.capture());
     // one creation path: a single INSERT of a QUEUED run with attempt 1 (S06-05), carrying the
-    // idempotency key, its payload fingerprint and the actor (S06-06); status/attempt are literals
+    // idempotency key, its payload fingerprint, the actor (S06-06) and the request traceparent
+    // (S16-21); status/attempt are literals
     assertThat(sql.getValue())
         .contains(
             "INSERT INTO workflow_runs (id, tenant_id, workflow_version_id, status, attempt, "
-                + "idempotency_key, idempotency_fingerprint, created_by)")
-        .contains("VALUES (?, ?, ?, 'QUEUED', 1, ?, ?, ?)");
+                + "idempotency_key, idempotency_fingerprint, created_by, request_traceparent)")
+        .contains("VALUES (?, ?, ?, 'QUEUED', 1, ?, ?, ?, ?)");
     setter.getValue().setValues(ps);
     verify(ps).setObject(1, runId);
     verify(ps).setObject(2, tenant);
@@ -155,6 +163,67 @@ class WorkflowRunRepositoryTest {
     verify(ps).setObject(4, key);
     verify(ps).setString(5, fingerprint);
     verify(ps).setString(6, actor);
+    verify(ps).setString(7, traceparent);
     assertThat(created).isEqualTo(runId);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void create_without_a_traceparent_binds_the_column_to_null() throws SQLException {
+    // The convenience overload (the call sites that predate the S16-21 single-trace continuity):
+    // a NULL request_traceparent — the worker's root-span fallback for legacy/untraced runs.
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowRunRepository repo = new WorkflowRunRepository(jdbc);
+    PreparedStatement ps = mock(PreparedStatement.class);
+    ArgumentCaptor<PreparedStatementSetter> setter =
+        ArgumentCaptor.forClass(PreparedStatementSetter.class);
+    when(jdbc.update(anyString(), any(PreparedStatementSetter.class))).thenReturn(1);
+
+    repo.create(UUID.randomUUID(), UUID.randomUUID(), UUID.randomUUID(), null, null, "alice");
+
+    verify(jdbc).update(anyString(), setter.capture());
+    setter.getValue().setValues(ps);
+    verify(ps).setNull(7, Types.VARCHAR);
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void find_run_maps_the_request_traceparent_into_the_view() throws SQLException {
+    // S16-21: the worker's run load (findRun) carries the persisted request traceparent so it can
+    // restore the step-span parent (one trace per run).
+    JdbcTemplate jdbc = mock(JdbcTemplate.class);
+    WorkflowRunRepository repo = new WorkflowRunRepository(jdbc);
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID version = UUID.randomUUID();
+    OffsetDateTime createdAt = OffsetDateTime.now();
+    String traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
+    ArgumentCaptor<String> sql = ArgumentCaptor.forClass(String.class);
+    // The query takes two varargs (runId, tenantId): one matcher per vararg element.
+    when(jdbc.query(anyString(), any(RowMapper.class), any(), any()))
+        .thenAnswer(
+            inv -> {
+              RowMapper<RunView> mapper = inv.getArgument(1);
+              ResultSet rs = mock(ResultSet.class);
+              when(rs.getObject("id")).thenReturn(runId);
+              when(rs.getObject("workflow_version_id")).thenReturn(version);
+              when(rs.getString("status")).thenReturn(WorkflowRunState.QUEUED.name());
+              when(rs.getInt("attempt")).thenReturn(1);
+              when(rs.getObject("created_at", OffsetDateTime.class)).thenReturn(createdAt);
+              when(rs.getString("request_traceparent")).thenReturn(traceparent);
+              return List.of(mapper.mapRow(rs, 0));
+            });
+
+    RunView view = repo.findRun(tenant, runId).orElseThrow();
+
+    // The traceparent column is part of the SELECT and mapped into the view.
+    verify(jdbc).query(sql.capture(), any(RowMapper.class), any(), any());
+    assertThat(sql.getValue()).contains("request_traceparent");
+    assertThat(view.runId()).isEqualTo(runId);
+    assertThat(view.workflowVersionId()).isEqualTo(version);
+    assertThat(view.status()).isEqualTo(WorkflowRunState.QUEUED);
+    assertThat(view.attempt()).isEqualTo(1);
+    assertThat(view.createdAt()).isEqualTo(createdAt);
+    assertThat(view.requestTraceparent()).isEqualTo(traceparent);
   }
 }

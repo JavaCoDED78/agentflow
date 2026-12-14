@@ -301,12 +301,20 @@ public class WorkflowRunRepository {
    * are {@code null} when the request carried no key, so only keyed creates participate in dedup
    * and mismatch detection.
    *
+   * <p>{@code requestTraceparent} (S16-21) is the creating request's effective W3C traceparent —
+   * the incoming header, else the folded-in active server span — stored verbatim (correlation only,
+   * never a secret) and restored by the worker as the parent of its step spans, so one run yields
+   * ONE trace. {@code null} for a create without a trace context: the worker falls back to a root
+   * step span.
+   *
    * @param runId the run id (also the returned identity)
    * @param tenantId the owning tenant
    * @param workflowVersionId the pinned active version the run executes
    * @param idempotencyKey the client's idempotency key, or {@code null} for an unkeyed create
    * @param payloadFingerprint the lowercase-hex SHA-256 of the request payload, or {@code null}
    * @param createdBy the actor, recorded for the audit trail (nullable)
+   * @param requestTraceparent the effective W3C traceparent of the creating request (S16-21), or
+   *     {@code null} when no trace context exists
    * @return the created run id
    */
   public UUID create(
@@ -315,13 +323,14 @@ public class WorkflowRunRepository {
       UUID workflowVersionId,
       UUID idempotencyKey,
       String payloadFingerprint,
-      String createdBy) {
+      String createdBy,
+      String requestTraceparent) {
     jdbc.update(
         "INSERT INTO "
             + TABLE
             + " (id, tenant_id, workflow_version_id, status, attempt, "
-            + "idempotency_key, idempotency_fingerprint, created_by) "
-            + "VALUES (?, ?, ?, 'QUEUED', 1, ?, ?, ?)",
+            + "idempotency_key, idempotency_fingerprint, created_by, request_traceparent) "
+            + "VALUES (?, ?, ?, 'QUEUED', 1, ?, ?, ?, ?)",
         ps -> {
           ps.setObject(1, runId);
           ps.setObject(2, tenantId);
@@ -329,8 +338,25 @@ public class WorkflowRunRepository {
           bindNullableKey(ps, 4, idempotencyKey);
           bindNullableString(ps, 5, payloadFingerprint);
           bindNullableString(ps, 6, createdBy);
+          bindNullableString(ps, 7, requestTraceparent);
         });
     return runId;
+  }
+
+  /**
+   * Convenience create without a request trace context (the call sites that predate the S16-21
+   * single-trace continuity): delegates with a {@code null} {@code requestTraceparent} — the run's
+   * step spans then fall back to a root span (the pre-S16-21 behaviour).
+   */
+  public UUID create(
+      UUID runId,
+      UUID tenantId,
+      UUID workflowVersionId,
+      UUID idempotencyKey,
+      String payloadFingerprint,
+      String createdBy) {
+    return create(
+        runId, tenantId, workflowVersionId, idempotencyKey, payloadFingerprint, createdBy, null);
   }
 
   /**
@@ -364,10 +390,12 @@ public class WorkflowRunRepository {
   }
 
   /**
-   * Read a run's identity + pinned version + status by its pair {@code (tenant_id, id)} — the
-   * tenant-scoped lookup the worker event loop uses to load the pinned version before it claims and
-   * schedules the run (S07-08). The {@code tenant_id} predicate is part of the {@code WHERE} clause
-   * (invariant 1), so a cross-tenant id is indistinguishable from a missing run.
+   * Read a run's identity + pinned version + status + request traceparent by its pair {@code
+   * (tenant_id, id)} — the tenant-scoped lookup the worker event loop uses to load the pinned
+   * version before it claims and schedules the run (S07-08) and, since S16-21, the run's persisted
+   * request traceparent it restores as the parent of its step spans (one trace per run). The {@code
+   * tenant_id} predicate is part of the {@code WHERE} clause (invariant 1), so a cross-tenant id is
+   * indistinguishable from a missing run.
    *
    * @param tenantId the owning tenant
    * @param runId the run to load
@@ -377,7 +405,7 @@ public class WorkflowRunRepository {
   public Optional<RunView> findRun(UUID tenantId, UUID runId) {
     List<RunView> results =
         jdbc.query(
-            "SELECT id, workflow_version_id, status, attempt, created_at FROM "
+            "SELECT id, workflow_version_id, status, attempt, created_at, request_traceparent FROM "
                 + TABLE
                 + " WHERE id = ? AND tenant_id = ?",
             (rs, rowNum) ->
@@ -386,7 +414,8 @@ public class WorkflowRunRepository {
                     (UUID) rs.getObject("workflow_version_id"),
                     WorkflowRunState.valueOf(rs.getString("status")),
                     rs.getInt("attempt"),
-                    rs.getObject("created_at", OffsetDateTime.class)),
+                    rs.getObject("created_at", OffsetDateTime.class),
+                    rs.getString("request_traceparent")),
             runId,
             tenantId);
     return results.isEmpty() ? Optional.empty() : Optional.of(results.get(0));

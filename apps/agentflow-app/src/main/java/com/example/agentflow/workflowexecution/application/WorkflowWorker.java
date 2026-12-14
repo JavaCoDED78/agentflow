@@ -2,6 +2,7 @@ package com.example.agentflow.workflowexecution.application;
 
 import com.example.agentflow.config.AgentFlowProperties;
 import com.example.agentflow.config.props.ExecutionProps;
+import com.example.agentflow.messaging.application.MessagingTracing;
 import com.example.agentflow.storage.ObjectStorageException;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionService;
 import com.example.agentflow.workflowdefinition.domain.WorkflowGraph;
@@ -29,7 +30,6 @@ import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.trace.Span;
 import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.api.trace.Tracer;
-import io.opentelemetry.context.Context;
 import io.opentelemetry.context.Scope;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import java.time.Clock;
@@ -562,8 +562,11 @@ public class WorkflowWorker implements DisposableBean {
       // (the readiness resolver only ever considers PENDING steps). The pass runs after the
       // orphan reconciliation — both are re-claim reconciliation — and before the drive, so a due
       // retry executes in the same poll that re-claimed the run.
-      reconcileDueRetries(tenantId, runId, graph, owner, epoch, monitor);
-      executeUntilQuiesced(tenantId, runId, graph, owner, epoch, monitor);
+      // S16-21: the run's persisted request traceparent is threaded through both passes into the
+      // step spans, so the worker leg rejoins the trace the creating request started (a run
+      // without one falls back to a root step span).
+      reconcileDueRetries(tenantId, runId, graph, owner, epoch, monitor, run.requestTraceparent());
+      executeUntilQuiesced(tenantId, runId, graph, owner, epoch, monitor, run.requestTraceparent());
       boolean runClosed = reconcileRun(tenantId, runId, epoch);
       // S16-20 (D2): a quiescent drive that left the run non-terminal (a retry backoff still
       // waiting) must not hold the lease until it expires — the approval-pause precedent above
@@ -645,6 +648,9 @@ public class WorkflowWorker implements DisposableBean {
    * invariant 3). A re-drive that matches no row is an idempotent no-op: the step was already
    * re-driven or moved by another writer, and its handler does not run twice (invariant 3 — the
    * transition service decides; the worker never promises exactly-once).
+   *
+   * <p>The run's persisted request traceparent (S16-21) is threaded through to each re-driven
+   * step's span parent, so a re-drive rejoins the run's trace like any other step.
    */
   private void reconcileDueRetries(
       UUID tenantId,
@@ -652,7 +658,8 @@ public class WorkflowWorker implements DisposableBean {
       WorkflowGraph graph,
       UUID owner,
       int leaseEpoch,
-      RunExecutionMonitor monitor) {
+      RunExecutionMonitor monitor,
+      String requestTraceparent) {
     List<String> dueSteps = stepRepository.findDueRetryWaitSteps(tenantId, runId);
     if (dueSteps.isEmpty()) {
       return;
@@ -683,7 +690,16 @@ public class WorkflowWorker implements DisposableBean {
               stepKey);
           // The step is RUNNING (the fenced re-drive moved it): its handler runs inline, exactly
           // as in the drive pass — a fault is contained by runHandler itself (S07-11).
-          runHandler(tenantId, runId, stepKey, nodes, outputs, owner, leaseEpoch, monitor);
+          runHandler(
+              tenantId,
+              runId,
+              stepKey,
+              nodes,
+              outputs,
+              owner,
+              leaseEpoch,
+              monitor,
+              requestTraceparent);
         }
       } catch (ResponseStatusException refused) {
         // Contained exactly like the orphan reconciliation's refusals (S16-04): the step is left
@@ -762,7 +778,8 @@ public class WorkflowWorker implements DisposableBean {
       WorkflowGraph graph,
       UUID owner,
       int leaseEpoch,
-      RunExecutionMonitor monitor) {
+      RunExecutionMonitor monitor,
+      String requestTraceparent) {
     Map<String, WorkflowNode> nodes = byId(graph);
     for (; ; ) {
       Map<String, WorkflowStepState> statusByKey =
@@ -803,7 +820,16 @@ public class WorkflowWorker implements DisposableBean {
       // for the next pass.
       DagReadinessResolver.Resolution resolution = readinessResolver.resolve(graph, statusByKey);
       boolean progressed =
-          applyResolution(tenantId, runId, resolution, nodes, outputs, owner, leaseEpoch, monitor);
+          applyResolution(
+              tenantId,
+              runId,
+              resolution,
+              nodes,
+              outputs,
+              owner,
+              leaseEpoch,
+              monitor,
+              requestTraceparent);
       if (!progressed) {
         break;
       }
@@ -824,7 +850,8 @@ public class WorkflowWorker implements DisposableBean {
       Map<String, String> outputs,
       UUID owner,
       int leaseEpoch,
-      RunExecutionMonitor monitor) {
+      RunExecutionMonitor monitor,
+      String requestTraceparent) {
     boolean progressed = false;
     // Cancel propagation and the failure cascade are decided outcomes: record them through the
     // state machine before any new step starts, so this pass's executions never outrun a
@@ -842,7 +869,8 @@ public class WorkflowWorker implements DisposableBean {
     // Ready steps run sequentially, in the resolver's deterministic topological order (S08-11) —
     // a parallel executor is a later, measured change.
     for (String stepKey : resolution.ready()) {
-      executeStep(tenantId, runId, stepKey, nodes, outputs, owner, leaseEpoch, monitor);
+      executeStep(
+          tenantId, runId, stepKey, nodes, outputs, owner, leaseEpoch, monitor, requestTraceparent);
       progressed = true;
     }
     return progressed;
@@ -873,10 +901,12 @@ public class WorkflowWorker implements DisposableBean {
       Map<String, String> outputs,
       UUID owner,
       int leaseEpoch,
-      RunExecutionMonitor monitor) {
+      RunExecutionMonitor monitor,
+      String requestTraceparent) {
     transitionStep(tenantId, runId, stepKey, WorkflowStepState.READY, "step.ready", leaseEpoch);
     transitionStep(tenantId, runId, stepKey, WorkflowStepState.RUNNING, "step.running", leaseEpoch);
-    runHandler(tenantId, runId, stepKey, nodes, outputs, owner, leaseEpoch, monitor);
+    runHandler(
+        tenantId, runId, stepKey, nodes, outputs, owner, leaseEpoch, monitor, requestTraceparent);
   }
 
   /**
@@ -884,6 +914,9 @@ public class WorkflowWorker implements DisposableBean {
    * RETRY_WAIT / FAILED), then checkpoints its output on success. The retry pass (S16-20) calls
    * this directly for a re-driven step: the fenced re-drive already moved it to {@code RUNNING}, so
    * there is no PENDING → READY → RUNNING scheduling here.
+   *
+   * <p>The run's persisted request traceparent (S16-21) is the parent of the step span this method
+   * opens: the worker leg of one run lands in the trace the creating request started.
    */
   private void runHandler(
       UUID tenantId,
@@ -893,7 +926,8 @@ public class WorkflowWorker implements DisposableBean {
       Map<String, String> outputs,
       UUID owner,
       int leaseEpoch,
-      RunExecutionMonitor monitor) {
+      RunExecutionMonitor monitor,
+      String requestTraceparent) {
     WorkflowNode node = nodes.get(stepKey);
     // S11-03 — the HUMAN_APPROVAL boundary: a HUMAN_APPROVAL node stops the step and the run at a
     // side-effect boundary. It records the durable approval (the checkpoint of where execution
@@ -926,13 +960,16 @@ public class WorkflowWorker implements DisposableBean {
     // worker's {@code lease_epoch}. The task is cancelled the instant the step concludes.
     ScheduledFuture<?> leaseHeartbeat = startHeartbeat(tenantId, runId, owner, leaseEpoch);
     Instant stepStartedAt = clock.instant();
-    // S16-06 (D5): one step span per handler invocation. The worker leg has no propagated trace
-    // context, so the span is a ROOT (the D5 attribute-linked model carries the correlation
-    // instead: correlation_id = the run id — the convention the run-requested events already use).
-    // The span is made current around the handler call so nested instrumentation (the tool span,
-    // provider calls) auto-parents under it. Observability never fails the step: a disabled tracer
-    // yields no span, and every span call is null-safe.
-    Span stepSpan = startStepSpan(node.type(), runId);
+    // S16-06 / S16-21: one step span per handler invocation, parented under the run's persisted
+    // request traceparent so the API leg and the worker leg of one run land in ONE trace (S16-21
+    // single-trace continuity). A run without one (a legacy row, a create without a trace context)
+    // falls back to a ROOT span — MessagingTracing.parentContext maps null/blank/malformed input
+    // to Context.root() — and the correlation_id attribute (= the run id, the convention the
+    // run-requested events already use) still carries the association. The span is made current
+    // around the handler call so nested instrumentation (the tool span, provider calls)
+    // auto-parents under it. Observability never fails the step: a disabled tracer yields no span,
+    // and every span call is null-safe.
+    Span stepSpan = startStepSpan(node.type(), runId, requestTraceparent);
     String stepStatus = null;
     String stepFault = null;
     Scope stepScope = stepSpan == null ? null : stepSpan.makeCurrent();
@@ -1046,27 +1083,32 @@ public class WorkflowWorker implements DisposableBean {
   }
 
   /**
-   * Start the S16-06 step span around one step-handler invocation: a ROOT span (the worker leg has
-   * no propagated trace context — the D5 attribute-linked model carries the correlation instead:
-   * {@code correlation_id} = the run id, the convention {@code RunService} already uses for the
-   * run-requested events), tagged with the closed-vocabulary attributes {@code agentflow.step.type}
-   * (the node type) and {@code correlation_id}. The caller makes the span current around the
-   * handler call so nested instrumentation (the tool span, provider calls) auto-parents under it.
-   * Never fails the step: observability is not business state.
+   * Start the S16-06 step span around one step-handler invocation: parented under the run's
+   * persisted request traceparent (S16-21 single-trace continuity — the worker leg of one run joins
+   * the trace the creating request started), or a ROOT span when the run carries none (a legacy row
+   * or a create without a trace context; {@link MessagingTracing#parentContext(String)} maps
+   * null/blank/malformed input to {@code Context.root()} — the honest fallback), tagged with the
+   * closed-vocabulary attributes {@code agentflow.step.type} (the node type) and {@code
+   * correlation_id} (= the run id, the convention {@code RunService} already uses for the
+   * run-requested events). The caller makes the span current around the handler call so nested
+   * instrumentation (the tool span, provider calls) auto-parents under it. Never fails the step:
+   * observability is not business state.
    *
    * @param nodeType the node type the handler runs for (the closed {@code agentflow.step.type}
    *     value)
    * @param runId the run the step belongs to (the {@code correlation_id} value)
+   * @param requestTraceparent the run's persisted request traceparent (S16-21), or {@code null} for
+   *     a legacy row / a create without a trace context (the root-span fallback)
    * @return the started span, or {@code null} when tracing is disabled
    */
-  private Span startStepSpan(String nodeType, UUID runId) {
+  private Span startStepSpan(String nodeType, UUID runId, String requestTraceparent) {
     if (tracer == null) {
       return null;
     }
     try {
       return tracer
           .spanBuilder("WorkflowWorker#executeStep")
-          .setParent(Context.root())
+          .setParent(MessagingTracing.parentContext(requestTraceparent))
           .setAttribute(AttributeKey.stringKey("agentflow.step.type"), nodeType)
           .setAttribute(AttributeKey.stringKey("correlation_id"), runId.toString())
           .startSpan();
