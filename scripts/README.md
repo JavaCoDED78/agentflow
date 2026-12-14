@@ -1800,3 +1800,99 @@ subject). Degenerate attempts leave their run behind in whatever state it
 reached (a fresh run is started for the retry). If the script dies while the
 app is down, the cleanup trap prints the reminder to bring it back with the
 header property set.
+
+## `e2e-tenant-isolation.sh` (S16-05)
+
+The tenant-isolation E2E gate against the live local stack — the isolation-side
+counterpart of `e2e-happy-path.sh` / `e2e-approval.sh` / `e2e-recovery.sh`
+(same phase structure and helpers). It builds the full journey in BOTH seeded
+demo tenants and proves the S16-05 acceptance over real HTTP with real
+Keycloak tokens: no Tenant-A resource is observable from Tenant B (and vice
+versa) through every surface the task names — ids, results, citations and
+approvals — through the nested run sub-resources (`/steps`, `/result`,
+`/approvals`, `/attempts`), the definitions and documents, the workflows list,
+a foreign-KB upload, a foreign-workflow run start, RAG retrieval (the
+two-`RETRIEVE_CONTEXT` graph: the own-KB node grounds with citations, the
+foreign-KB node grounds false with empty citations and leaks no q1 fact — the
+symmetric q1/q2-unique indicator scan) and the approval decision/list surfaces,
+with the no-tenant-member control (401 — the tenant comes only from the
+verified context). Every denial is paired with the unknown-id request under the
+same token (the single 403/404 policy); the positive controls (both tenants'
+own journeys complete SUCCEEDED with grounded citations) prove the denials are
+tenant-scoped masking, not blanket failure.
+
+```bash
+bash scripts/e2e-tenant-isolation.sh          # stack + app must already be up (the script header carries the exact boot property set)
+APP_BASE_URL=http://localhost:8081 bash scripts/e2e-tenant-isolation.sh   # non-default app port
+APP_LOG=/path/to/app.log bash scripts/e2e-tenant-isolation.sh             # a failing phase dumps the app-log tail
+```
+
+Phases: **0** preflight (compose containers healthy, app reachable, FIVE tokens
+acquired — tenant-a-admin, tenant-a-member, tenant-b-admin, tenant-b-member,
+no-tenant-member — read-only psql observation live, both seeded tenant rows
+present, the Ollama embedding model present) → **1** tenant-A journey (KB-A,
+the q1 demo PDF to INDEXED, definition-A `RETRIEVE_CONTEXT → FINALIZE`
+activated, run-A1 by a-member with an Idempotency-Key to SUCCEEDED — grounded
+citations in steps/result, positive control A) → **2** tenant-B journey (KB-B,
+the q2 PDF, definition-B with TWO `RETRIEVE_CONTEXT` nodes — retrieve-own
+(KB-B, q2 query) and retrieve-foreign (KB-A's id, q1 query) — activated,
+run-B1 by b-admin to SUCCEEDED; the foreign node renders `grounded=false` with
+empty citations and none of the q1-unique facts (3,400 / 1,100 / 26.2% / 3,100
+/ 1,650) anywhere in the step outputs or the result; the symmetric check: no
+q2-unique facts (4,650 / 3,900 / 1,350 / 10.7% / 29.0%) in run-A1's output;
+run-B1 fully readable by tenant-B's admin, positive control B) → **3** probes
+A→B (a-member and a-admin hit every Tenant-B surface — the run-read family,
+`GET /workflows/{def-B}`, `GET /documents/{doc-B}`, the workflows list (def-B
+absent), the upload into KB-B, the run start against def-B; every probe paired
+with the unknown-id request under the SAME token) → **4** probes B→A (the
+mirror for b-member and b-admin, plus the no-tenant-member control — 401, the
+tenant comes only from the verified context, invariant 1) → **5** approval
+surfaces (the gated definition-A2 — `RETRIEVE_CONTEXT → HUMAN_APPROVAL →
+TOOL_CALL(calculator) → FINALIZE` — run-A2 parked in WAITING_FOR_APPROVAL, the
+approval discovered via `GET /runs/{run-A2}/approvals`, the Tenant-B callers
+probing the decision POST and the approvals list; cleanup: a-admin approves and
+run-A2 reaches SUCCEEDED) → **6** summary (phase results table with timings on
+success; a FAIL exits non-zero at the failing phase). Runtime: ~80-90 s for a
+green run (the recorded 2026-12-14 runs: ~77 s and ~88 s).
+
+Prerequisites (the script header carries the exact boot property set): the boot
+recipe is the `e2e-happy-path.sh` section's recipe PLUS BOTH tenant UUIDs in
+the worker loop set — `--agentflow.worker.tenants=11111111-1111-4111-8111-111111111111,22222222-2222-4222-8222-222222222222`
+(otherwise Tenant B's runs never complete) — with the core + messaging +
+identity + ai-local compose profiles up (the Kafka EXTERNAL listener reachable
+at `localhost:10092`), Flyway applied explicitly (`./gradlew flywayMigrate` —
+never on startup), test users + the two demo tenants seeded
+(`python3 scripts/create-test-users.py`), `KEYCLOAK_TEST_PASSWORD` in the
+git-ignored repo-root `.env` (parsed, never sourced, never printed), the
+`nomic-embed-text` model pulled into the Ollama container
+(`docker exec agentflow-ollama ollama pull nomic-embed-text`), and the app
+running with the S16-02 demo property set — worker loops enabled,
+`storage.enabled=true`, Kafka producer bootstrap `localhost:10092`, embeddings
+via the Ollama endpoint. The booting shell must export the `AGENTFLOW_*`
+endpoints from `.env` with the carriage returns stripped — a stray `\r` inside
+a URL fails URI parsing at boot.
+
+**Known caveats.** Run artifacts (knowledge bases, definitions, versions, runs,
+documents in both tenants) are left behind by design — there are no delete
+endpoints; every run uses a unique name suffix (`date +%s`) and the demo PDFs
+are uploaded as content-unique per-run copies (a trailing marker after
+`%%EOF`), because the upload idempotency key is `(tenant_id, sha256)` — so
+re-running is safe. The psql access is SELECT-only observation via
+`docker exec agentflow-postgres psql` (the helper refuses outright anything
+else; the in-container unix socket needs no password, so no secret is ever read,
+passed or printed). Beyond the journeys' own writes the script never touches
+the stack; the tokens live in files under the mktemp directory (removed by the
+EXIT trap) and are never printed.
+
+**Honest limits.** Single-host local stack — a demo-journey gate, never a
+production claim. The isolation probes assert the denial SHAPE
+(known-vs-unknown ids indistinguishable) and the single-policy SET, not the
+full ACL matrix — the security test suites own that. The route-permission gate
+fires BEFORE the tenant mask, so a caller without the route permission renders
+403 authorization and a caller holding it the masked 404 (cross-tenant and
+unknown-id render identically either way — the S16-02 round-2 lesson). The
+positive controls keep the probe honest: both tenants' own journeys complete
+SUCCEEDED with grounded citations, and the own-KB retrieval asserts the
+citations NON-EMPTY, so a blanket denial cannot pass vacuously. `phase_fail`
+exits at the first failing phase, so the summary table renders only on a full
+pass.
