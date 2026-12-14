@@ -1896,3 +1896,101 @@ SUCCEEDED with grounded citations, and the own-KB retrieval asserts the
 citations NON-EMPTY, so a blanket denial cannot pass vacuously. `phase_fail`
 exits at the first failing phase, so the summary table renders only on a full
 pass.
+
+## `e2e-trace.sh` (S16-06)
+
+The trace-verification E2E gate against the live local stack — the
+observability-side counterpart of `e2e-happy-path.sh` / `e2e-approval.sh` /
+`e2e-recovery.sh` / `e2e-tenant-isolation.sh` (same phase structure and
+helpers). It proves the S16-06 acceptance over real HTTP, real Keycloak tokens
+and read-only Tempo API queries: start a run with a **client-generated W3C
+`traceparent`**, find its trace in Tempo **by trace id**
+(`GET /api/traces/<traceID>`), assert span presence per leg — run-create leg
+(`http post /api/v1/runs` root + the Spring Security chain +
+`KafkaMessageDeliverer#deliver`, the latter carrying
+`correlation_id` = the run id, both parented to the external client span, the
+two sibling roots under the client traceparent being legitimate) — worker leg
+(`WorkflowWorker#executeStep` + `BoundedToolExecutor#execute`, located by an
+attribute-indexed tag search on `correlation_id`, never on `rootTraceName`), ingestion leg
+(`DocumentIndexingWorker#handle` + `ResilientEmbeddingModel#embed` under the
+upload request's own trace, discovered by `correlation_id` = the document id —
+secondary, skip-able) — then run one deterministic failure probe (an
+unregistered tool → permanent `tool_policy_denial` → run FAILED, steps/
+attempts shape asserted, result endpoint 409, the failure run's trace found by
+its own client traceparent), print the PASS/FAIL table with per-phase timings
+and the D4 evidence block (exact curl-able queries + recorded trace ids for
+every asserted leg — reproducible evidence, no browser), and exit non-zero on
+any FAIL.
+
+```bash
+bash scripts/e2e-trace.sh          # stack + app must already be up (the script header carries the exact boot property set)
+APP_BASE_URL=http://localhost:8081 bash scripts/e2e-trace.sh   # non-default app port
+TEMPO_BASE_URL=http://localhost:3201 bash scripts/e2e-trace.sh # non-default Tempo query-API port
+APP_LOG=/path/to/app.log bash scripts/e2e-trace.sh             # a hard-failing phase dumps the app-log tail
+```
+
+Phases: **0** preflight (compose containers healthy — core stack plus the
+observability profile's collector and Tempo — app `/actuator/health` UP, Tempo
+queryable via a real `/api/search` probe, 2 tokens via
+`scripts/get-user-token.py`, never printed) → **1** knowledge base (ADMIN
+creates a KB, uploads the q1 demo PDF as a content-unique per-run copy — 202;
+the INDEXED wait is best effort, a slow ingestion pipeline never blocks the
+trace gate) → **2** workflow (create + pin + activate the demo graph
+RETRIEVE_CONTEXT → TOOL_CALL(calculator) → FINALIZE) → **3** happy run (MEMBER
+starts a run with a client-generated traceparent `00-<32 hex>-<16 hex>-01` and
+a fresh UUID Idempotency-Key — 202 — and polls `GET /api/v1/runs/<id>` to
+`SUCCEEDED`) → **4** run-create-trace (poll `GET /api/traces/<traceID>` until
+the OTLP export lands; assert the leg shape: the `http post` span and the
+deliver span parented to the client span, deliver `correlation_id` = the run
+id, security-chain spans present, span count ≥ 5) → **5** worker-leg-spans
+(Tempo tag search on `correlation_id` = the run id, fetch the matching traces by id,
+filter spans client-side by name — the D5 attribute-linked model; the scan retries
+within a bounded budget because the OTLP export batches; asserts ≥1 `executeStep` and
+≥1 `toolExecute`; `ResilientChatModel#chat` is reported N/A, not asserted — the demo
+graph has no chat step) → **6** ingestion-leg (tag search keyed on the document id; a
+miss is SKIP, never a fabricated PASS) → **7** failure-probe (deterministic denial workflow pinned +
+activated, fresh traceparent, run FAILED, step `tool_policy_denial` /
+finalize SKIPPED / attempts FAILED / result 409, failure trace by id) → **8**
+evidence + summary table (non-zero exit on any FAIL).
+
+Overridable budgets (seconds): `DOC_POLL_BUDGET` (default 300),
+`RUN_POLL_BUDGET` (90), `TRACE_POLL_BUDGET` (90), `WORKER_SCAN_BUDGET` (150),
+`INGESTION_SCAN_BUDGET` (90).
+
+Prerequisites: the same live-stack recipe as `e2e-happy-path.sh` — profiles
+core + messaging + identity + ai-local **plus observability** (the OTel
+collector on 4318, Tempo's query API on 3200, the Kafka EXTERNAL listener on
+10092), `./gradlew flywayMigrate`, `python3 scripts/create-test-users.py`,
+`KEYCLOAK_TEST_PASSWORD` in the git-ignored repo-root `.env` (parsed, never
+sourced or echoed), the `nomic-embed-text` model pulled into Ollama — and the
+app booted with the S16-02 demo property set. Tracing export needs no extra
+flag: the local profile points the OTLP exporter at the full endpoint
+`http://localhost:4318/v1/traces` (`management.tracing.export.otlp.endpoint` in
+`application-local.yml`, overridable via `AGENTFLOW_OTLP_ENDPOINT`) and sampling is
+1.0 — the live gate fixed this property from a dead common key (WS4 record in the
+devlog).
+
+**Failure semantics.** A deliberate deviation from the sibling gates:
+journey-blocking setup errors (preflight, KB, workflow, run creation, terminal
+state) use `phase_fail` — the script exits at the first one, like the
+precedent. Trace-ASSERTION failures use `phase_fail_soft` — they are recorded
+in the table and the run continues, so the PASS/FAIL table always renders and
+the exit code reflects every failing assertion, not just the first. SKIP rows
+(the secondary ingestion leg) never affect the exit code.
+
+**Known caveats.** Same artifact policy as the sibling gates: created knowledge
+bases, documents, definitions, versions and runs stay in the local database
+(there are no delete endpoints); unique name suffixes (`date +%s`) and
+content-unique uploads make re-running safe. The worker-leg span names
+(`WorkflowWorker#executeStep`, `BoundedToolExecutor#execute`) land with WS1 in
+parallel — this script asserts them, so a pre-WS1 app fails phase 5 by design
+(the gate requires WS1). **Live-verified 2026-12-14: all eight phases PASS**
+(`bash scripts/e2e-trace.sh` exit 0, run suffix 1797251484 — the WS4 record in the
+devlog carries the run history and the four defects the gate found). The Tempo
+query surface: trace-by-id (`/api/traces/<id>`), the attribute-indexed tag search
+(`/api/search?tags=correlation_id=<id>` — the leg discovery path, pinned live by
+the gate; the spike §2 claim that attribute search was unavailable was wrong) and
+the plain window search (inventory only — newest-first with a result cap, so it
+loses leg traces in the lease-recovery scheduler's noise; finding F1: one root
+trace per 5 s tick, ~72% of all traces). Every worker-leg assertion keys on span
+name + the `correlation_id` attribute, never on `rootTraceName`.

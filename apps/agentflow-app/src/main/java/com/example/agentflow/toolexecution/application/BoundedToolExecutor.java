@@ -8,6 +8,12 @@ import com.example.agentflow.toolexecution.domain.ToolInvocationOutcome;
 import com.example.agentflow.toolexecution.domain.ToolInvocationRecord;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
+import io.opentelemetry.api.common.AttributeKey;
+import io.opentelemetry.api.trace.Span;
+import io.opentelemetry.api.trace.SpanBuilder;
+import io.opentelemetry.api.trace.StatusCode;
+import io.opentelemetry.api.trace.Tracer;
+import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -110,6 +116,9 @@ public final class BoundedToolExecutor {
 
   private final MeterRegistry meterRegistry;
 
+  /** The tracer the S16-06 tool span starts on; {@code null} when tracing is disabled. */
+  private final Tracer tracer;
+
   /**
    * @param pool the thread pool the calls run on; never {@code null}. Its size is a configuration
    *     concern (the wiring sizes it from {@code agentflow.tools.executor.pool-size}); the executor
@@ -183,6 +192,36 @@ public final class BoundedToolExecutor {
       ToolInvocationListener listener,
       LongSupplier nanoTime,
       MeterRegistry meterRegistry) {
+    this(
+        pool,
+        globalMaxConcurrency,
+        perTenantMaxConcurrency,
+        listener,
+        nanoTime,
+        meterRegistry,
+        (SdkTracerProvider) null);
+  }
+
+  /**
+   * @param pool the thread pool the calls run on; never {@code null}
+   * @param globalMaxConcurrency the maximum number of tool calls this process runs at once
+   * @param perTenantMaxConcurrency the maximum number of tool calls a single tenant may occupy
+   * @param listener the invocation-history seam (S08-13) every concluded call is reported to
+   * @param nanoTime the monotonic time source the latency measurement reads
+   * @param meterRegistry the registry the S13-13 duration timer registers on; may be {@code null}
+   *     (the metering is skipped entirely)
+   * @param tracerProvider the provider of the tracer the S16-06 tool span starts on; may be {@code
+   *     null} (tracing is disabled and no span is started — observability never changes the call's
+   *     outcome)
+   */
+  public BoundedToolExecutor(
+      ExecutorService pool,
+      int globalMaxConcurrency,
+      int perTenantMaxConcurrency,
+      ToolInvocationListener listener,
+      LongSupplier nanoTime,
+      MeterRegistry meterRegistry,
+      SdkTracerProvider tracerProvider) {
     if (pool == null) {
       throw new IllegalArgumentException("pool must not be null");
     }
@@ -206,6 +245,8 @@ public final class BoundedToolExecutor {
     this.listener = listener;
     this.nanoTime = nanoTime;
     this.meterRegistry = meterRegistry;
+    this.tracer =
+        tracerProvider == null ? null : tracerProvider.get("com.example.agentflow.toolexecution");
   }
 
   /**
@@ -268,8 +309,14 @@ public final class BoundedToolExecutor {
       throw new IllegalArgumentException("attempt must be at least 1 but was " + attempt);
     }
     long startNanos = nanoTime.getAsLong();
+    // S16-06 (D5): the tool span — a child of the enclosing step span when the caller made it
+    // current (the worker runs the handler on this thread), a root otherwise. The closed
+    // attributes never carry the argument payload or the result body (invariant 8); the failure
+    // paths record the executor's stable, redacted token, never the exception message.
+    Span toolSpan = startToolSpan(context, descriptor);
     try {
       T result = executeBounded(context, descriptor, call);
+      concludeToolSpan(toolSpan, ToolInvocationOutcome.SUCCEEDED, null);
       notifyHistory(
           context,
           descriptor,
@@ -287,6 +334,7 @@ public final class BoundedToolExecutor {
           ToolExecutionThrottleException.REASON_TOOL_TIMEOUT.equals(throttle.reason())
               ? ToolInvocationOutcome.TIMED_OUT
               : ToolInvocationOutcome.THROTTLED;
+      concludeToolSpan(toolSpan, outcome, redactedSummaryOf(throttle));
       notifyHistory(
           context,
           descriptor,
@@ -301,6 +349,7 @@ public final class BoundedToolExecutor {
       // A ToolExecutionError wraps a checked tool fault; any other RuntimeException is the tool's
       // own unchecked fault — both are reported as FAULTED with a redacted, stable token.
       Throwable cause = fault instanceof ToolExecutionError error ? error.getCause() : fault;
+      concludeToolSpan(toolSpan, ToolInvocationOutcome.FAULTED, redactedSummaryOf(cause));
       notifyHistory(
           context,
           descriptor,
@@ -311,6 +360,69 @@ public final class BoundedToolExecutor {
           stableTokenOf(cause),
           redactedSummaryOf(cause));
       throw fault;
+    }
+  }
+
+  /**
+   * Start the S16-06 tool span for one call: the closed-vocabulary attributes {@code
+   * agentflow.tool.name} (the descriptor name), {@code agentflow.tool.risk_class} (the descriptor's
+   * risk class in its storage representation) and {@code agentflow.tool.outcome} (set at
+   * conclusion), plus {@code correlation_id} when the call context carries one. The span parents
+   * under the enclosing step span when the caller made it current (D5 attribute-linked continuity)
+   * and is a root otherwise. Never the argument payload or the result body (invariant 8). Never
+   * fails the call: observability is not business state.
+   *
+   * @param context the verified call context (its correlation id, when present)
+   * @param descriptor the resolved tool descriptor (name + risk class)
+   * @return the started span, or {@code null} when tracing is disabled
+   */
+  private Span startToolSpan(ToolExecutionContext context, ToolDescriptor descriptor) {
+    if (tracer == null) {
+      return null;
+    }
+    try {
+      SpanBuilder builder =
+          tracer
+              .spanBuilder("BoundedToolExecutor#execute")
+              .setAttribute(AttributeKey.stringKey("agentflow.tool.name"), descriptor.name())
+              .setAttribute(
+                  AttributeKey.stringKey("agentflow.tool.risk_class"),
+                  descriptor.riskClass().name());
+      String correlationId = context.correlationId();
+      if (correlationId != null && !correlationId.isBlank()) {
+        builder.setAttribute(AttributeKey.stringKey("correlation_id"), correlationId);
+      }
+      return builder.startSpan();
+    } catch (RuntimeException | Error ignored) {
+      return null;
+    }
+  }
+
+  /**
+   * Conclude the S16-06 tool span: the bounded {@code agentflow.tool.outcome} token (the same
+   * closed vocabulary as the duration meter's {@code outcome} label), and on a non-success path
+   * {@code ERROR} status with the executor's stable, redacted failure token as the exception event
+   * — never the exception message (invariant 8). Never fails the call.
+   *
+   * @param span the tool span, or {@code null} when tracing is disabled
+   * @param outcome the concluded outcome (the closed {@code agentflow.tool.outcome} value)
+   * @param faultMessage the stable, redacted failure token, or {@code null} on success
+   */
+  private void concludeToolSpan(Span span, ToolInvocationOutcome outcome, String faultMessage) {
+    if (span == null) {
+      return;
+    }
+    try {
+      span.setAttribute(
+          AttributeKey.stringKey("agentflow.tool.outcome"),
+          outcome.name().toLowerCase(Locale.ROOT));
+      if (faultMessage != null) {
+        span.setStatus(StatusCode.ERROR);
+        span.recordException(new RuntimeException(faultMessage));
+      }
+      span.end();
+    } catch (RuntimeException | Error ignored) {
+      // Span finalisation must never fail the call (observability, not business state).
     }
   }
 

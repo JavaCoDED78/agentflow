@@ -324,7 +324,9 @@ public final class TelemetryCatalogue {
           "ResilientChatModel#chat",
           "ResilientEmbeddingModel#embed",
           "KafkaMessageDeliverer#deliver",
-          "DocumentIndexingWorker#handle");
+          "DocumentIndexingWorker#handle",
+          "WorkflowWorker#executeStep",
+          "BoundedToolExecutor#execute");
 
   /**
    * The closed set of MDC keys the S13-09 encoder may write (standards.md §Logs) — the pinned log

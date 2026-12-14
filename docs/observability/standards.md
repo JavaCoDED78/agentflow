@@ -59,7 +59,8 @@ agentflow.<domain>.<what>.<unit>
   counter over a *bounded* state label, not a per-run counter.
 
 **Traces** name spans by operation (`POST /api/v1/workflows`, `OutboxPublisherService#pollOnce`,
-`ToolExecutor.execute`, `KafkaMessageDeliverer#deliver`, `DocumentIndexingWorker#handle`) with the standard
+`ToolExecutor.execute`, `KafkaMessageDeliverer#deliver`, `DocumentIndexingWorker#handle`,
+`WorkflowWorker#executeStep`, `BoundedToolExecutor#execute`) with the standard
 OTel semantic-convention attributes plus the `agentflow.*` extensions below. Span names follow the service's own operation vocabulary, not a literal
 HTTP path with ids embedded.
 
@@ -100,17 +101,22 @@ Trace attributes follow the same bounded discipline as labels, plus the trace-sp
   `causation_id` (the event that caused this one), plus `trace_id`/`span_id` when emitted by
   the OTel SDK. These are correct in traces and logs; they never cross into metric labels.
 - **Operation identity:** `agentflow.operation` (e.g. `workflow_run.start`, `tool_call`),
-  `agentflow.step.type`, `agentflow.step.status`, `agentflow.run.state` — bounded, closed
-  vocabularies. A run's id is not an attribute; the *trace* is keyed by `trace_id` in the backend.
+  `agentflow.step.type` (the closed node-type vocabulary of `WorkflowNodeTypeRegistry` —
+  `RETRIEVE_CONTEXT` / `LLM_PLAN` / `TOOL_CALL` / `HUMAN_APPROVAL` / `LLM_EVALUATE` / `FINALIZE`),
+  `agentflow.step.status` (`succeeded` / `failed` / `retry_wait` — the final step outcome),
+  `agentflow.run.state` — bounded, closed vocabularies. A run's id is not an
+  attribute; the *trace* is keyed by `trace_id` in the backend.
 - **AI/RAG:** `agentflow.ai.provider`, `agentflow.ai.model` (the closed model id from config),
   `agentflow.ai.prompt_version` (name/version, from the `ai.prompt` catalogue — never the template
   text), `agentflow.ai.budget_outcome` (`allowed` / `insufficient_budget` / `settled`),
   `agentflow.rag.retrieval.outcome` (`ok` / `insufficient_evidence` / `no_provider`),
   `agentflow.ingestion.outcome`. The **content** of a prompt, a document or a retrieval result is
   never an attribute.
-- **Tool execution:** `agentflow.tool.name` (the closed descriptor name), `agentflow.tool.risk_class`,
-  `agentflow.tool.outcome` (`success` / `denied` / `timeout` / `error`). Never the argument
-  payload, the result body, or the raw error text in an attribute.
+- **Tool execution:** `agentflow.tool.name` (the closed descriptor name), `agentflow.tool.risk_class`
+  (the descriptor's risk class in its storage representation — `READ_ONLY` / `WRITE` /
+  `EXTERNAL_SIDE_EFFECT`), `agentflow.tool.outcome` (`succeeded` / `throttled` / `timed_out` /
+  `faulted` — the same closed vocabulary as the tool-duration meter's `outcome` label). Never the
+  argument payload, the result body, or the raw error text in an attribute.
 
 ## Redaction
 
