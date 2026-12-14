@@ -600,8 +600,10 @@ shape_cross="$(probe_shape "$TOKEN_BMEMBER" "$APP_BASE_URL/api/v1/documents/$DOC
 shape_missing="$(probe_shape "$TOKEN_BMEMBER" "$APP_BASE_URL/api/v1/documents/$UNKNOWN_ID")"
 assert_masked_404 "document-read" "$shape_cross" "$shape_missing"
 
-# No-tenant token: rejected per the single 403/404 masking policy (the tenant comes only from
-# the verified context, invariant 1). Record the actual code + shape; assert non-2xx.
+# No-tenant token: rejected 401 authentication - default-deny at tenant resolution (the tenant
+# comes only from the verified context, invariant 1; the 403/404 masking policy governs
+# resource-level cross-tenant access, which this probe never reaches). Record the actual code
+# + shape; assert non-2xx.
 http GET "$TOKEN_NOTENANT" "$APP_BASE_URL/api/v1/workflows"
 notenant_code="$HTTP_CODE"
 notenant_shape="$(python3 - "$(winpath "$RESP_BODY")" <<'PY'

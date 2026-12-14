@@ -42,7 +42,9 @@ in [`docs/security/authentication-authorization.md`](../security/authentication-
    account lacks the route permission (the gate precedes the tenant mask) and `404 not-found`
    where it holds it. Tenant B never observes Tenant-A data.
 5. **Rejection probe — `no-tenant-member`.** Requests whose token carries no `tenant_id` claim
-   are rejected per the single 403/404 masking policy.
+   are rejected `401 authentication` — default-deny at tenant resolution (the tenant comes only
+   from the verified security context, invariant 1; [`tenant-claim.md`](../security/tenant-claim.md)).
+   The 403/404 masking policy governs resource-level cross-tenant access, which this probe never reaches.
 
 ## Setup and tokens
 
