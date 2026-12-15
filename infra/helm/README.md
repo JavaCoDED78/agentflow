@@ -234,8 +234,8 @@ One **NetworkPolicy per workload** — the API, the workflow-worker, the ingesti
 **Egress is bounded to (namespace, ports).** Every egress rule is a namespace selector with a port set — never a CIDR, never a host, never an external destination:
 
 - every policy egresses to **CoreDNS** (`kube-system`, UDP/TCP 53);
-- the API egresses to postgres (5432), redis (6379), Kafka (9092), Keycloak (8080) and the Garage S3 API (3900) in the release namespace;
-- the workers egress to postgres (5432), redis (6379), Kafka (9092) and the Garage S3 API (3900) — never Keycloak;
+- the API egresses to postgres (5432), redis (6379), Kafka (9093), Keycloak (8080) and the Garage S3 API (3900) in the release namespace;
+- the workers egress to postgres (5432), redis (6379), Kafka (9093) and the Garage S3 API (3900) — never Keycloak;
 - the migration Job egresses to postgres (5432) only — never the rest.
 
 `networkPolicy.egress.destinations` is the only knob — `{name, namespace, ports}` — and is **additive**: the default set is always rendered, so a profile that needs egress to another in-namespace service (e.g. an internal S3/Garage endpoint) declares the extra destination explicitly; nothing is rendered beyond what the values declare. `networkPolicy.egress.namespace` defaults to the release namespace and may be overridden — a prod profile whose infrastructure services live in another namespace sets it once.
@@ -490,8 +490,8 @@ the api role). `--set roles.<role>.replicaCount=N` scales that role independentl
 ### What the app needs at runtime
 
 The chart carries **non-secret** config in the ConfigMap (`SPRING_PROFILES_ACTIVE=kubernetes`,
-`AGENTFLOW_DEPLOYMENT_ENVIRONMENT=kubernetes`, and `AGENTFLOW_KEYCLOAK_ISSUER_URI` from the
-local overlay). Credentials flow only through the per-role `secretRef` entries — each role sees
+`AGENTFLOW_DEPLOYMENT_ENVIRONMENT=kubernetes`, and `AGENTFLOW_KEYCLOAK_ISSUER_URI` +
+`AGENTFLOW_WORKER_TENANTS` from the local overlay). Credentials flow only through the per-role `secretRef` entries — each role sees
 exactly the Secrets listed in `roles.<role>.secretRefs` (S15-09). The kubernetes profile
 then needs, in the Secret (`agentflow-local-secrets` in the local overlay):
 
@@ -502,7 +502,8 @@ then needs, in the Secret (`agentflow-local-secrets` in the local overlay):
 | `FLYWAY_URL` / `FLYWAY_USERNAME` / `FLYWAY_PASSWORD` | the migration Job | the three values the Job's `envFrom` (name-only, via `migrations.secretRef`) injects for the migration step; a missing one makes the Job fail loudly (exit 2) |
 | `AGENTFLOW_DB_HOST` / `AGENTFLOW_DB_PORT` / `AGENTFLOW_DB_NAME` / `AGENTFLOW_DB_USERNAME` / `AGENTFLOW_DB_PASSWORD` | no (skeleton) | the typed PostgreSQL contract — `enabled` defaults off, so the app boots and passes readiness with no database; the migrations job carries the same credentials via its `envFrom` Secret |
 | `AGENTFLOW_REDIS_HOST` / `AGENTFLOW_REDIS_PORT` | no | kubernetes defaults: `redis` / `6379` |
-| `AGENTFLOW_KAFKA_BOOTSTRAP` | no | kubernetes default: `kafka:9092` |
+| `AGENTFLOW_KAFKA_BOOTSTRAP` | no | empty by design (S15-44): set the cluster's internal bootstrap Service DNS (the `tls` listener, port 9093) — the kubernetes profile binds no default, so an unwired deploy fails loudly instead of dialling a placeholder |
+| `AGENTFLOW_WORKER_TENANTS` | no (skeleton) | the workflow-worker poll loop's tenant set (`agentflow.worker.tenants`, comma-separated UUIDs) — an operator-set start-up set, never a trust anchor (invariant 1). The kubernetes profile binds no default: an empty list serves nothing, so with the producer OFF (the demo posture drives runs by DB polling, S16-26) every run would stay QUEUED. The local overlay sets the single demo tenant |
 
 Create the Secret out of band, e.g. in the local namespace:
 

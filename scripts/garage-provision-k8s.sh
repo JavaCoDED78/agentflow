@@ -321,7 +321,7 @@ else
   if ! kubectl get secret "$SECRET" -n "$SECRET_NAMESPACE" >/dev/null 2>&1; then
     fail "the runtime key '$ACTIVE_KEY' exists but the runtime Secret '$SECRET' is missing"
     echo "       recovery: the credential secret is only available at creation time (never re-printable)." >&2
-    echo "                 Either delete the stale runtime key (kubectl exec -n $NAMESPACE $POD -- /garage key delete $ACTIVE_KEY)" >&2
+    echo "                 Either delete the stale runtime key (kubectl exec -n $NAMESPACE $POD -- /garage key delete $ACTIVE_KEY --yes)" >&2
     echo "                 and re-run this script, or provision the Secret out of band with the original key's credentials." >&2
     exit 1
   fi

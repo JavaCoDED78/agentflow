@@ -5,6 +5,24 @@
   "registrationAllowed": false,
   "accessTokenLifespan": 300,
   "revokeRefreshToken": false,
+  "users": [
+    {
+      "username": "service-account-agentflow-service",
+      "serviceAccountClientId": "agentflow-service",
+      "enabled": true,
+      "realmRoles": [
+        "workflow:read",
+        "workflow:write",
+        "workflow:activate",
+        "run:execute"
+      ],
+      "attributes": {
+        "tenant_id": [
+          "11111111-1111-4111-8111-111111111111"
+        ]
+      }
+    }
+  ],
   "roles": {
     "realm": [
       {
@@ -222,7 +240,19 @@
         "agentflow"
       ],
       "webOrigins": [],
-      "protocol": "openid-connect"
+      "protocol": "openid-connect",
+      "protocolMappers": [
+        {
+          "name": "subject-sub",
+          "protocol": "openid-connect",
+          "consentRequired": false,
+          "protocolMapper": "oidc-sub-mapper",
+          "config": {
+            "access.token.claim": "true",
+            "introspection.token.claim": "true"
+          }
+        }
+      ]
     },
     {
       "clientId": "agentflow-api",

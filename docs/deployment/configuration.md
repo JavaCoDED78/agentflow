@@ -595,11 +595,13 @@ instead of burning the publisher's bounded retries on a secret that can never su
 The gate is [`check-helm-kafka.sh`](../../scripts/check-helm-kafka.sh) (CI `helm-kafka-gate`):
 the schema negatives (enabled without a bootstrap server, a PLAINTEXT protocol, a foreign
 mechanism, a credential-shaped key and an unknown key inside `kafka.security.secrets`), the
-default/local renders carry zero Kafka wiring (the local overlay keeps the publisher OFF), the
+default render carries zero Kafka wiring, the local overlay (D2=1 clean-room contract) carries
+the wiring with the cluster values and keeps the publisher OFF, the
 enabled render carries exactly the keys and name-only refs above, every rendered env key is
 bound in the kubernetes profile (no hardcoded broker address), the provisioning script matches
 the chart's names without decoding a value — plus self-tests against planted tampering (a
-planted PLAINTEXT protocol, a planted JAAS credential value, a shared client id).
+planted PLAINTEXT protocol, a planted JAAS credential value, a shared client id and a
+planted publisher-on flag).
 
 ## Required vs optional — the summary
 

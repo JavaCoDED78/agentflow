@@ -56,13 +56,29 @@ manifests. **Applied by the operator, never GitOps** — like the rest of
 ## Operator commands (never in Git)
 
 ```bash
+# 0. The plugin prerequisites (once per cluster) — the pins ride in the table above;
+#    commands proven live 2026-12-15 (the S16-08 clean-room run):
+helm repo add jetstack https://charts.jetstack.io
+helm repo update jetstack
+helm upgrade --install cert-manager jetstack/cert-manager \
+  --namespace cert-manager \
+  --create-namespace \
+  --version v1.21.3 \
+  --set crds.enabled=true
+kubectl -n cert-manager wait --for=condition=Available --timeout=180s deployment/cert-manager
+
+helm upgrade --install plugin-barman-cloud cnpg/plugin-barman-cloud \
+  --version 0.9.0 \
+  --namespace cnpg-system
+kubectl -n cnpg-system wait --for=condition=Available --timeout=180s deployment/plugin-barman-cloud
+
 # 1. The backup credentials Secret — out of band, never in Git:
 bash scripts/garage-provision-k8s.sh \
   --namespace agentflow-local \
   --bucket agentflow-backups \
   --key agentflow-backup \
-  --secret agentf...als --new-key agentf...als \
-  --namespace agentflow-data
+  --secret agentflow-backup-credentials \
+  --secret-namespace agentflow-data
 
 # 2. Apply the backup manifests
 kubectl apply -f infra/postgresql/backup/objectstore.yaml
@@ -72,7 +88,7 @@ kubectl apply -f infra/postgresql/backup/scheduled-backup.yaml
 kubectl apply -f infra/postgresql/cluster/cluster-local.yaml
 
 # 4. Trigger a base backup on demand (never rely on the 04:00 schedule)
-kubectl cnpg backup agentflow --namespace agentflow-data   --method plugin --plugin-name barman-cloud.cloudnative-pg.io
+kubectl cnpg backup agentflow --namespace agentflow-data --method plugin --plugin-name barman-cloud.cloudnative-pg.io
 ```
 
 ## Verified (2026-12-04, demo cluster)

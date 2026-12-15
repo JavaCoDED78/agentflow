@@ -24,11 +24,11 @@
 #   6. The allowedFrom render — a prod-like render (networkPolicy.ingress.allowedFrom set)
 #      carries exactly ONE ingress rule in the api policy, from the declared identity,
 #      at the service port; the worker policies still carry no ingress rule.
-#   7. The local overlay render — NO ingress rule, policies still rendered (deny-all),
-#      including the migrations Job policy (S15-31 enables migrations there too).
+#   7. The local overlay render — NO ingress rule, policies rendered (deny-all), the
+#      migrations Job included (S15-31) + the postgres/kafka namespace overrides (D2=1).
 #   8. Self-tests — the checker FAILS on a render with a planted ipBlock egress rule
-#      (an external host) and on a planted worker ingress rule — a gate that cannot
-#      fail is not a gate.
+#      (an external host), a planted worker ingress rule and a misplaced kafka
+#      namespace override — a gate that cannot fail is not a gate.
 #
 # Exit 0 — all checks pass.
 #         Exit 1 — any check fails.
@@ -290,7 +290,7 @@ for role, body in workers:
 print('==> prod-like allowedFrom render OK: one api ingress rule from the controller identity; workers stay deny-all')
 PYEOF
 
-log "-- Gate 7/8: local overlay — no ingress rule, policies still rendered"
+log "-- Gate 7/8: local overlay — no ingress rule, policies rendered, postgres+kafka ns overrides"
 python3 - "$(native "$LOCAL_RENDER")" <<'PYEOF' || fail "Gate 7: local overlay check failed"
 import re, sys
 
@@ -305,11 +305,13 @@ for src, body in docs:
         print('FAIL: the local overlay render carries an ingress rule — the local kind cluster has no ingress controller', file=sys.stderr); sys.exit(1)
 if np_count != 4:
     print(f'FAIL: the local overlay render carries {np_count} NetworkPolicies (expected exactly 4 — the three roles + the migrations Job)', file=sys.stderr); sys.exit(1)
-# S15-30: the CNPG cluster lives in the separate agentflow-data namespace, so the
-# postgres destination must carry a per-destination namespace override — the ONE egress
-# rule that crosses into another namespace. The other destinations (redis/kafka/keycloak)
-# stay in the release namespace.
+# S15-30 + D2=1 (S16-08): the CNPG cluster lives in the separate agentflow-data
+# namespace and the Strimzi cluster in its own agentflow-kafka namespace, so the
+# postgres and kafka destinations each carry a per-destination namespace override —
+# the ONLY egress rules that cross into another namespace. The remaining
+# destinations (redis/keycloak/garage) stay in the release namespace.
 postgres_ns_seen = False
+kafka_ns_seen = False
 for src, body in docs:
     if 'networkpolicy.yaml' not in src or 'kind: NetworkPolicy' not in body:
         continue
@@ -325,14 +327,20 @@ for src, body in docs:
             if ns_name != 'agentflow-data':
                 print(f'FAIL: the {role!r} policy postgres rule targets namespace {ns_name!r} — expected agentflow-data', file=sys.stderr); sys.exit(1)
             postgres_ns_seen = True
+        elif '9093' in ports:
+            if ns_name != 'agentflow-kafka':
+                print(f'FAIL: the {role!r} policy kafka rule targets namespace {ns_name!r} — expected agentflow-kafka', file=sys.stderr); sys.exit(1)
+            kafka_ns_seen = True
         elif ns_name not in ('kube-system', 'default', 'agentflow-data'):
             print(f'FAIL: the {role!r} policy carries a rule targeting namespace {ns_name!r}', file=sys.stderr); sys.exit(1)
 if not postgres_ns_seen:
     print('FAIL: the local overlay render carries no postgres rule targeting agentflow-data (S15-30 per-destination namespace override missing)', file=sys.stderr); sys.exit(1)
-print('==> local overlay OK: no ingress rule, four role policies + postgres ns override (agentflow-data)')
+if not kafka_ns_seen:
+    print('FAIL: the local overlay render carries no kafka rule targeting agentflow-kafka (D2=1 per-destination namespace override missing)', file=sys.stderr); sys.exit(1)
+print('==> local overlay OK: no ingress rule, four role policies + postgres/kafka ns overrides (agentflow-data/agentflow-kafka)')
 PYEOF
 
-log "-- Gate 8/8: self-tests — the checker fails on a planted external egress rule and a planted worker ingress rule"
+log "-- Gate 8/8: self-tests — planted external egress, worker ingress and misplaced kafka ns override"
 
 # 7a. Tamper: plant an ipBlock egress entry (an external host) into the api policy.
 python3 - "$(native "$DEFAULT_RENDER")" <<'PYEOF'
@@ -396,9 +404,42 @@ case "$SELF_EXIT" in
   *) fail "self-test: unexpected exit $SELF_EXIT — the tampering step is broken" ;;
 esac
 
+# 7c. Tamper: repoint the local overlay's kafka egress rule at the wrong namespace —
+# the D2=1 override must target agentflow-kafka; a misplaced kafka rule silently
+# breaks the app-to-broker path (the egress allowlist never matches the Strimzi ns).
+python3 - "$(native "$LOCAL_RENDER")" <<'PYEOF'
+import re, sys
+
+render = open(sys.argv[1], encoding='utf-8').read()
+tampered = render.replace('kubernetes.io/metadata.name: "agentflow-kafka"',
+                          'kubernetes.io/metadata.name: "default"', 1)
+assert 'kubernetes.io/metadata.name: "default"' in tampered, 'tamper did not plant a misplaced kafka rule'
+
+docs = re.findall(r'---\n# Source: ([^\n]+)\n(.*?)(?=\n---\n# Source: |\Z)', tampered, flags=re.DOTALL)
+for src, body in docs:
+    if 'networkpolicy.yaml' not in src or 'kind: NetworkPolicy' not in body:
+        continue
+    for block in body.split('- to:')[1:]:
+        ns_m = re.search(r'kubernetes\.io/metadata\.name:\s*"?([^"\s]+)"?', block)
+        ports = re.findall(r'port:\s*(\d+)', block)
+        if ns_m is None or not ports:
+            continue
+        if '9093' in ports and ns_m.group(1) != 'agentflow-kafka':
+            print(f'REJECTED the misplaced kafka rule (targets {ns_m.group(1)!r} — the D2=1 override must be agentflow-kafka)')
+            raise SystemExit(1)
+print('CHECKER_ACCEPTED')
+raise SystemExit(0)
+PYEOF
+SELF_EXIT=$?
+case "$SELF_EXIT" in
+  1) log "self-test OK: the checker rejects a misplaced kafka namespace override (D2=1)" ;;
+  0) fail "self-test: the checker ACCEPTED a misplaced kafka namespace override — the gate is not fail-capable" ;;
+  *) fail "self-test: unexpected exit $SELF_EXIT — the tampering step is broken" ;;
+esac
+
 echo
 echo "==> NETWORK POLICY GATE: PASS"
 log "default render: one policy per role (deny-all ingress) + the migrations Job"
 log "every egress rule bounded to (namespace, ports) — no ipBlock, no external host"
 log "the prod-like allowedFrom render carries exactly ONE api ingress rule (deny-all workers)"
-log "self-tests reject a planted ipBlock and a planted worker ingress rule"
+log "self-tests reject a planted ipBlock, a planted worker ingress rule and a misplaced kafka namespace override"
