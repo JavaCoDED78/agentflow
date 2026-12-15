@@ -33,3 +33,20 @@ description = "Historical local-dev placeholder in .env.example at commit 7c162d
 condition = "AND"
 commits = [ "7c162de14e47835891df2732849c58a255dee941" ]
 paths = [ '''.env.example''' ]
+
+# The S16-07 clean-room report transcribed a local e2e run's client-generated
+# idempotency UUID (RFC 4122 v4, produced at runtime by
+# scripts/e2e-happy-path.sh for the create-run Idempotency-Key header) after
+# an "idempotencyKey=" label at commit fbc9eae774713ed1d5f945571367050ad040924a
+# - the generic-api-key rule read the key=value shape as a credential.
+# Triaged 2026-12-15 by content: a run-scoped dedup token, not a credential.
+# The report line was rephrased off the assignment form in the fix-forward
+# commit (the full UUID stays as evidence); this entry covers the
+# already-pushed history blob only. Scoped to that one commit AND that one
+# path, following the 7c162de precedent above - a future real secret in the
+# report (or anywhere else) is still caught.
+[[allowlists]]
+description = "S16-07 report: client-generated idempotency UUID at commit fbc9eae (test-run dedup token, not a credential)"
+condition = "AND"
+commits = [ "fbc9eae774713ed1d5f945571367050ad040924a" ]
+paths = [ '''docs/testing/compose-clean-room-report.md''' ]

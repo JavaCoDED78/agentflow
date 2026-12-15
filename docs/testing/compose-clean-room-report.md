@@ -164,7 +164,7 @@ Happy path (run suffix 1797320838) — all phases PASS:
 - phase1-kb-create: `kbId=f034baaf-4e26-4ffc-99db-3b4c3674a401`, name `s16-02-demo-1797320838` (1 s);
 - phase2-upload-index: 3 documents INDEXED (8 s) — q1 `a4ca3044-ed15-4a48-8737-594fb434da2d`, q2 `277f0b43-2edd-49a3-82e8-bcc38d1dbce3`, platform `8193c107-d766-4e63-9df3-6bdbec368019`;
 - phase3-workflow: `workflowId=0f34ba51-9417-405a-be9c-8ec2760769bc`, `versionId=e6e809d9-e33e-406e-ad01-b37eadb9e759` ACTIVATED (0 s);
-- phase4-run: `runId=8cf08d56-dd3b-42c7-80f7-a366549ced0f` SUCCEEDED (7 s), `idempotencyKey=b554bb86-13a6-4165-8723-73388ea8cc3b`;
+- phase4-run: `runId=8cf08d56-dd3b-42c7-80f7-a366549ced0f` SUCCEEDED (7 s); the create-run request carried its idempotency key `b554bb86-13a6-4165-8723-73388ea8cc3b`;
 - phase5-verify: 3 SUCCEEDED steps; calculator result 4200; grounded retrieve; finalize summary+citations (1 s);
 - phase6-isolation: b-member run-read and steps-read masked denial identical to unknown-id (403|authorization); b-member document-read masked 404 not_found identical to unknown-id; no-tenant `GET /api/v1/workflows` rejected HTTP 401, shape `401|authentication` (1 s).
 
