@@ -243,7 +243,8 @@ Strimzi Operator/CRD Ready
   the release namespace by `scripts/kafka-provision-k8s.sh` (the S15-29 mirror pattern — names
   and keys only, values never decoded); `enabled: true` means the mirrors exist — a missing
   mirror leaves the pod in `CreateContainerConfigError` (the fail-loud posture for a persistent
-  config error). The local kind overlay keeps the publisher OFF (no broker in the demo render).
+  config error). The local kind overlay keeps the publisher OFF; the clean-room cluster
+  deploys the Strimzi stack separately (D2=1) and the chart render never contains a broker.
   Gate: `scripts/check-helm-kafka.sh` (CI `helm-kafka-gate`); the app-side contract lives in
   `docs/deployment/configuration.md` ("Kafka client wiring").
 

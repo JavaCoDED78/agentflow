@@ -15,10 +15,10 @@
 #   3. Default render (kafka.enabled=false) — zero Kafka wiring in any
 #      non-comment line: no AGENTFLOW_KAFKA_* key, no kafka-ca volume/mount,
 #      no credentials secretRef. The chart renders no Kafka surface by default.
-#   4. Local overlay render — the local kind cluster carries NO Kafka: zero
-#      wiring AND the publisher-OFF contract (AGENTFLOW_KAFKA_PRODUCER_ENABLED
-#      "false" — values-local.yaml; the kubernetes profile enables the producer,
-#      a bootstrap-less producer would fail the context at boot).
+#   4. Local overlay render (D2=1, S16-08) — the clean-room profile DEPLOYS the
+#      Strimzi stack: the four non-secret keys with the cluster values, the three
+#      role-scoped client ids AND the publisher-OFF contract (producer "false" —
+#      demo posture; the smoke gate drives runs by DB polling, S16-26).
 #   5. Kafka-enabled render — the ConfigMap carries exactly the four
 #      non-secret keys (bootstrap DNS as configured, SASL_SSL, SCRAM-SHA-512,
 #      the truststore mount path); every role Deployment carries the two
@@ -38,7 +38,7 @@
 #      roles (never the operations/smoke identities), and it never decodes a
 #      credential value (no base64 -d anywhere).
 #   8. Self-tests — the checker FAILS on a planted PLAINTEXT protocol, a
-#      planted JAAS credential value and a shared (non-role-scoped) client id.
+#      planted JAAS value, a shared client id and a planted publisher-on flag.
 #
 # Exit 0 — all checks pass.
 #         Exit 1 — any check fails.
@@ -182,33 +182,60 @@ for pattern in forbidden:
 print('==> default render OK: no Kafka wiring anywhere (kafka.enabled=false)')
 PYEOF
 
-log "-- Gate 4/8: local overlay render — zero wiring + the publisher-OFF contract"
-python3 - "$(native "$LOCAL_RENDER")" "$(native "$ROOT_NATIVE/infra/helm/agentflow/values.yaml")" <<'PYEOF' || fail "Gate 4: local overlay Kafka check failed"
+log "-- Gate 4/8: local overlay render — the clean-room wiring contract (D2=1) + publisher-OFF"
+python3 - "$(native "$LOCAL_RENDER")" "$(native "$ROOT_NATIVE/infra/helm/agentflow/values.yaml")" "$KAFKA_BOOTSTRAP_DNS" <<'PYEOF' || fail "Gate 4: local overlay Kafka check failed"
 import re, sys
 
 render = open(sys.argv[1], encoding='utf-8').read()
 vals = open(sys.argv[2], encoding='utf-8').read()
+bootstrap_dns = sys.argv[3]
 text = "\n".join(ln for ln in render.splitlines() if not ln.lstrip().startswith('#'))
 prefix = re.search(r'^\s*credentialsSecretPrefix:\s*"([^"]+)"', vals, flags=re.MULTILINE)
 if not prefix:
     print('FAIL: values.yaml carries no credentialsSecretPrefix', file=sys.stderr)
     sys.exit(1)
-cred_names = [f'{prefix.group(1)}-{role}-credentials' for role in ('api', 'workflow-worker', 'ingestion-worker')]
-forbidden = [
-    'AGENTFLOW_KAFKA_BOOTSTRAP', 'AGENTFLOW_KAFKA_SECURITY_PROTOCOL',
-    'AGENTFLOW_KAFKA_SASL_MECHANISM', 'AGENTFLOW_KAFKA_SSL_TRUSTSTORE_LOCATION',
-    'AGENTFLOW_KAFKA_CLIENT_ID', 'kafka-ca', 'agentflow-kafka-truststore',
-] + cred_names
-for pattern in forbidden:
-    if pattern in text:
-        print(f'FAIL: the local overlay render carries {pattern!r} — the local kind cluster has no Kafka', file=sys.stderr)
+
+# --- The ConfigMap carries the four non-secret keys with the cluster's values
+# (D2=1: the clean-room profile deploys the Strimzi stack — the clients wire to
+# the internal TLS listener Service, never a hardcoded broker address).
+expected = {
+    'AGENTFLOW_KAFKA_BOOTSTRAP': bootstrap_dns,
+    'AGENTFLOW_KAFKA_SECURITY_PROTOCOL': 'SASL_SSL',
+    'AGENTFLOW_KAFKA_SASL_MECHANISM': 'SCRAM-SHA-512',
+    'AGENTFLOW_KAFKA_SSL_TRUSTSTORE_LOCATION': '/etc/agentflow/kafka-ca/ca.p12',
+}
+for key, want in expected.items():
+    m = re.search(r'^\s*' + key + r':\s*"([^"]*)"', text, flags=re.MULTILINE)
+    if not m:
+        print(f'FAIL: the local overlay render carries no {key} — D2=1 wires the Kafka clients', file=sys.stderr)
         sys.exit(1)
-# The publisher-OFF contract: values-local.yaml disables the outbound producer
-# (the kubernetes profile enables it; a bootstrap-less producer fails the boot).
+    if m.group(1) != want:
+        print(f'FAIL: {key} rendered {m.group(1)!r} — expected {want!r}', file=sys.stderr)
+        sys.exit(1)
+print('==> ConfigMap: the four non-secret keys render with the cluster values (D2=1)')
+
+# --- The publisher-OFF contract survives (demo posture — the smoke gate drives
+# runs by DB polling; a demo render never claims a live message flow).
 if 'AGENTFLOW_KAFKA_PRODUCER_ENABLED: "false"' not in text:
-    print('FAIL: the local overlay render does not carry AGENTFLOW_KAFKA_PRODUCER_ENABLED "false" (publisher-OFF contract)', file=sys.stderr)
+    print('FAIL: the local overlay render does not carry AGENTFLOW_KAFKA_PRODUCER_ENABLED "false" (publisher-OFF contract, D2=1)', file=sys.stderr)
     sys.exit(1)
-print('==> local overlay OK: no Kafka wiring + publisher OFF (local kind cluster has no Kafka)')
+print('==> publisher OFF preserved (AGENTFLOW_KAFKA_PRODUCER_ENABLED "false")')
+
+# --- Every role Deployment carries its role-scoped client id (the name-only
+# envFrom refs and the ca.p12 projection are Gate 5's generic shape; here the
+# local render must wire all three roles distinctly).
+client_ids = re.findall(r'- name: AGENTFLOW_KAFKA_CLIENT_ID\s*\n\s*value: "([^"]+)"', text)
+if len(client_ids) != 3 or set(client_ids) != {'agentflow-api', 'agentflow-workflow-worker', 'agentflow-ingestion-worker'}:
+    print(f'FAIL: the local overlay render carries client ids {client_ids} — expected the three role-scoped ids', file=sys.stderr)
+    sys.exit(1)
+print('==> per-role client ids: agentflow-<role> x3 (distinct, role-scoped)')
+
+# --- No credential material in the render (values ride in the mirror Secrets).
+for pattern in ('org.apache.kafka', 'sasl.jaas.config', 'PLAINTEXT'):
+    if pattern.lower() in text.lower():
+        print(f'FAIL: the local overlay render carries credential/protocol material {pattern!r}', file=sys.stderr)
+        sys.exit(1)
+print('==> no JAAS/credential/plaintext material in the local render')
 PYEOF
 
 log "-- Gate 5/8: kafka-enabled render — the four non-secret keys, per-role wiring, no credential material"
@@ -500,11 +527,33 @@ case "$SELF_EXIT" in
   *) fail "self-test: unexpected exit $SELF_EXIT — the tampering step is broken" ;;
 esac
 
+# 8d. Tamper: flip the local overlay's publisher flag to "true" — the D2=1 demo
+# posture must not silently become a live message flow claim.
+python3 - "$(native "$LOCAL_RENDER")" <<'PYEOF'
+import sys
+
+render = open(sys.argv[1], encoding='utf-8').read()
+tampered = render.replace('AGENTFLOW_KAFKA_PRODUCER_ENABLED: "false"',
+                          'AGENTFLOW_KAFKA_PRODUCER_ENABLED: "true"', 1)
+assert 'AGENTFLOW_KAFKA_PRODUCER_ENABLED: "true"' in tampered, 'tamper did not plant producer-on'
+if 'AGENTFLOW_KAFKA_PRODUCER_ENABLED: "false"' not in tampered:
+    print('REJECTED the planted publisher-on flag (D2=1 demo posture: producer OFF)')
+    raise SystemExit(1)
+print('CHECKER_ACCEPTED')
+raise SystemExit(0)
+PYEOF
+SELF_EXIT=$?
+case "$SELF_EXIT" in
+  1) log "self-test OK: the checker rejects a planted publisher-on flag (D2=1 demo posture)" ;;
+  0) fail "self-test: the checker ACCEPTED a planted publisher-on flag — the gate is not fail-capable" ;;
+  *) fail "self-test: unexpected exit $SELF_EXIT — the tampering step is broken" ;;
+esac
+
 echo
 echo "==> HELM KAFKA GATE: PASS"
 log "the kafka block validates; bad values (no bootstrap, PLAINTEXT, foreign mechanism, credential keys) are refused"
-log "default + local renders carry zero Kafka wiring; the local overlay keeps the publisher OFF"
+log "default render carries zero Kafka wiring; the local overlay wires the clients (D2=1) with the publisher OFF"
 log "the kafka-enabled render carries the four non-secret keys, per-role name-only secretRefs, distinct client ids and the read-only ca.p12 projection"
 log "every rendered/mirrored key is bound in the kubernetes profile; no hardcoded broker address"
 log "the provisioning script matches the chart names, mirrors only runtime roles and never decodes a value"
-log "self-tests reject a planted PLAINTEXT protocol, a planted JAAS value and a shared client id"
+log "self-tests reject a planted PLAINTEXT protocol, a planted JAAS value, a shared client id and a planted publisher-on flag"

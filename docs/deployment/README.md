@@ -335,6 +335,14 @@ required), then the full deploy is the [runbook](../runbooks/deployment.md) path
 Secret out of band → `helm upgrade` (the pre-upgrade hook runs the migration Job) → readiness →
 smoke.
 
+## Fresh-cluster deployment (clean room)
+
+The first deploy from an EMPTY host — wipe → cluster → data platform → Kafka → infra charts →
+image → app release → smoke → diagnostics — is the S16-08 gate: the procedure is the
+[Kubernetes clean-room runbook](../runbooks/kubernetes-clean-room.md), the runner is
+`scripts/clean-room-k8s.sh` (a strict clean-room run requires `--wipe`), and the live-run
+record is `docs/testing/kubernetes-clean-room-report.md`. The Compose-side counterpart is the S16-07 gate above.
+
 ## References
 
 - [`../runbooks/deployment.md`](../runbooks/deployment.md) — the deployment/upgrade runbook (S15-18): image update, migration ordering, rollback limitations, forward fixes, never-do list

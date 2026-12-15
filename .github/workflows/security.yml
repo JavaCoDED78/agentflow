@@ -585,9 +585,10 @@ jobs:
         # The Kafka client wiring surface (S15-44, ADR-030 §7): the chart
         # kafka block validates and the schema refuses a plaintext protocol,
         # a foreign mechanism, a missing bootstrap Service DNS and any
-        # credential-shaped key; the default and local renders carry zero
-        # Kafka wiring (the local overlay keeps the publisher OFF — no Kafka
-        # in the local kind cluster); the kafka-enabled render carries exactly
+        # credential-shaped key; the default render carries zero Kafka wiring;
+        # the local overlay carries the D2=1 clean-room wiring (the kind cluster
+        # deploys the Strimzi stack) with the publisher OFF; the kafka-enabled
+        # render carries exactly
         # the four non-secret keys, the per-role name-only envFrom secretRefs,
         # the distinct agentflow-<role> client ids and the read-only ca.p12
         # projection; every rendered/mirrored env key is bound in the

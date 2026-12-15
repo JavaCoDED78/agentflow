@@ -1019,8 +1019,12 @@ Eight checks: (1) `helm lint` — default values + the local overlay validate th
 PLAINTEXT protocol, a foreign SASL mechanism, a credential-shaped key and an
 unknown key inside `kafka` must all FAIL lint (a gate that cannot fail is not
 a gate); (3) the default render carries zero Kafka wiring in any non-comment
-line; (4) the local overlay render carries zero wiring AND the publisher-OFF
-contract (`AGENTFLOW_KAFKA_PRODUCER_ENABLED "false"`); (5) the kafka-enabled
+line; (4) the local overlay render (D2=1) carries the clean-room wiring
+contract — the four non-secret ConfigMap keys with cluster values (bootstrap =
+internal TLS listener Service DNS, SASL_SSL, SCRAM-SHA-512, truststore path),
+the three role-scoped client ids, no credential/protocol material — AND keeps
+the publisher-OFF contract (`AGENTFLOW_KAFKA_PRODUCER_ENABLED "false"`, demo
+posture); (5) the kafka-enabled
 render carries exactly the four non-secret ConfigMap keys, the two name-only
 `envFrom` secretRefs per role, the three distinct role-scoped client ids
 (`agentflow-<role>`), the read-only `kafka-ca` mount + `ca.p12` projection —
@@ -1032,7 +1036,8 @@ with an EMPTY default, no broker port literal, no localhost outside comments;
 `kafka` values and the cluster's CA Secret name, the role set is exactly the
 three runtime roles, and it never decodes a credential value (no
 `base64 -d`); (8) self-tests — the gate FAILS on a planted PLAINTEXT protocol,
-a planted JAAS credential value and a shared (non-role-scoped) client id.
+a planted JAAS credential value, a shared (non-role-scoped) client id and a
+planted publisher-on flag.
 
 It is the local S15-44 acceptance check; the same gate runs in the CI
 `helm-kafka-gate` job (`.github/workflows/security.yml`).
@@ -2035,3 +2040,33 @@ Flags: `--wipe` · `--skip-smoke` · `--skip-happy` · `--app-base-url URL` (def
 Known caveats (full list in the report): the ~274 MB Ollama pull is internet-bound after EVERY wipe; Windows reserved-port ranges are cross-checked before the wipe (this host overrides `KAFKA_PORT=10091`); the two-env-files split (`AGENTFLOW_SERVICE_CLIENT_SECRET` must be set in both files); the smoke `--keep` sequencing; run artifacts are left behind by design (no delete endpoints); the image-pull reproducibility is only re-exercised when images are not cached.
 
 Live record: three rounds on 2026-12-15 — the wipe run (phases 0–7 green from wiped volumes; phase 8 orchestration-miss timeout), the port-attribution defect round (fixed forward) and the green full chain (happy path `E2E_EXIT=0`). The acceptance proof is the conjunction of the wipe-to-green run and the full-chain re-run against that same from-zero stack. Details: [`docs/testing/compose-clean-room-report.md`](../docs/testing/compose-clean-room-report.md).
+
+## `clean-room-k8s.sh` (S16-08)
+
+The clean-room Kubernetes gate (S16-08, P0): prove the Kubernetes target deploys from an EMPTY host — no kind cluster, no pre-existing Secrets, no cached deploy state — using only the repository's manifests, charts, scripts and the documented local inputs. The acceptance: "manifests and README are sufficient for a new deployment". The procedure doc is the single source of truth: [the Kubernetes clean-room runbook](../docs/runbooks/kubernetes-clean-room.md) — this script encodes it. Phases 0–10 in the only safe order:
+
+| Phase | What it runs |
+|---|---|
+| 0 preflight | docker daemon; tools (docker/kind/kubectl/helm + versions); `infra/kind/kind-config.yaml` present; the root `.env` required keys (presence per key — grep/cut, never source, never echo), incl. `AGENTFLOW_SERVICE_CLIENT_SECRET` (the smoke `--acquire-token` identity path); cluster-absent or `--reuse-cluster` — BEFORE the wipe |
+| 1 wipe | ONLY with `--wipe`: `kind delete cluster --name agentflow-local` — the cluster IS the state; no docker volume is touched; any broader removal is refused |
+| 2 cluster | `bash scripts/kind-cluster.sh up` (single control-plane, digest-pinned node image; node Ready gate) |
+| 3 out-of-band Secrets | the consolidated creation commands (`agentflow-local-secrets` redis password, `agentflow-redis-secret` redis conf, `agentflow-garage-secret` bootstrap, `agentflow-keycloak-secret` chart) — create-if-missing, values generated locally or read per-command from the root `.env`, never printed; presence checks only |
+| 4 infra charts | redis → keycloak → garage (`helm upgrade --install` per chart, each with its pinned values) → `bash scripts/garage-provision-k8s.sh` (bucket + runtime key + the runtime Secret) — BEFORE the data platform: the backup provisioning in phase 5 shells into the running Garage StatefulSet |
+| 5 data platform | CNPG operator (helm, pinned chart 0.29.2, `cnpg-system`) → Ready → cert-manager (v1.21.3) + the Barman plugin (chart 0.9.0, `cnpg-system`) → `infra/postgresql/cluster/namespace.yaml` → the backup credential chain (`garage-provision-k8s.sh` backup call + ObjectStore + ScheduledBackup) → `cluster-local.yaml` → `kubectl wait` the cluster → `bash scripts/bootstrap-roles.sh --release-namespace agentflow-local` (it creates the role Secrets + the CA mirror itself) |
+| 6 kafka | the step-0 namespace → Strimzi operator (helm, pinned 1.3.1, `strimzi-system`) → `kubectl kustomize infra/kafka \| kubectl apply -f -` → `kubectl -n agentflow-kafka wait --for=condition=Ready kafka/agentflow-kafka` → `bash scripts/k8s/kafka-smoke.sh` → `bash scripts/kafka-provision-k8s.sh` (mirrors — idempotent parity; the app producer stays OFF, demo posture) |
+| 7 image | `docker build -f infra/docker/Dockerfile . -t agentflow:<tag>` → `kind load docker-image agentflow:<tag> --name agentflow-local` (a host-side retag alone never reaches the node) |
+| 8 app release | the live Argo CD path (default): the pin bumps are already committed+pushed (orchestrator-owned prerequisite) → install Argo CD v3.6.4 (the documented command) → apply `agentflow-project.yaml` (+ the kafka projects/apps per D2/D3) → `kubectl -n argocd get applications -w` to Healthy/Synced. The kubectl/helm drill fallback: `helm upgrade --install agentflow infra/helm/agentflow -n agentflow-local -f infra/helm/agentflow/values-local.yaml` (the pre-install hooks run the SA + the migrations Job; the release fails loudly if a Secret is missing). The script NEVER fights `selfHeal` — the Secrets and the image exist BEFORE the sync (the ordering is a contract) |
+| 9 rollout | `kubectl rollout status` on all three role Deployments (label-discovered) + the migrations Job completion wait (`kubectl wait --for=condition=complete`) — the discriminator |
+| 10 smoke + diagnostics | `bash scripts/smoke-k8s.sh --acquire-token` (+ `--workflow <id>` — the runner seeds the tenant row and creates + activates the smoke workflow through the API first); on success capture the positive diagnostics too (`kubectl get pods -A`, `helm list -A`, the CNPG surface, the Kafka surface, the migrations Job tail, `kubectl get events`); on failure the smoke script's own log/event collection runs; everything lands in the evidence log under the native temp dir |
+
+After phase 10 the runner prints the PASS/FAIL summary (not a numbered phase): per-phase results with timings, the non-zero exit at the failing phase, the evidence-log location (native path).
+
+`--wipe` contract: without it, phase 1 REFUSES (the destructive phase is skipped and the existing cluster kept — the run then prints "not a strict clean-room run" in its summary); with it, exactly `kind delete cluster --name agentflow-local` runs — the cluster name is pinned, the cluster IS the state, and no docker volume is touched; any broader docker removal is refused.
+
+Prerequisites: Docker Desktop with cgroup v2 (the `scripts/kind-cluster.sh` contract); kind/kubectl/helm/docker on PATH; the git-ignored root `.env` carrying `AGENTFLOW_SERVICE_CLIENT_SECRET` (presence check only — see [`.env.example`](../.env.example)); internet pulls (chart repos, images, the Argo CD install manifest + the Application sources at the pushed pins). The live Argo CD path carries a commit+push prerequisite (the Applications pull from GitHub) — an explicit user command at that phase; the kubectl/helm drill path does not.
+
+Flags: `--wipe` (required for the clean-room mode; kind delete refuses without it) · `--reuse-cluster` · `--skip-kafka` (only if D2 allows a reduced run) · `--skip-smoke-token` · `--app-tag` (default `local`) · `--wait-*-secs` budgets · `--help`.
+
+Known caveats (full list in the runbook + the report): a single-host kind gate, never a production claim; kindnet does not enforce NetworkPolicy (the rendered policies are gate-validated, never asserted live); the producer-OFF posture (the Kafka transport is proven by `scripts/k8s/kafka-smoke.sh`, the app never publishes — runs are DB-polling driven); cached images are not a reproducibility proof (the report records re-pulled vs cached); the happy-path RAG/indexing is a registered follow-up (no in-cluster embedding provider exists; the fake provider is forbidden in kubernetes profiles); single-node kind resource pressure — budgets are envelopes, never silently raised; Windows host quirks (port-forward/exec, cgroup v2, native temp paths).
+
+Live record: the round-6 (2026-12-15) green run — [`docs/testing/kubernetes-clean-room-report.md`](../docs/testing/kubernetes-clean-room-report.md): CLEAN-ROOM KUBERNETES: PASS (run suffix 1797337483), 12 passed / 0 skipped / 0 failed, run d8917917-e1ed-4431-9824-eb334910c851 reached SUCCEEDED. Every number there traced to the evidence logs.

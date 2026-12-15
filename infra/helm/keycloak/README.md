@@ -51,7 +51,7 @@ is a clean re-import of the realm from the in-chart Git file — never a stale o
 The Secret is referenced **by name only** (never a value). Create it out of band:
 
 ```bash
-kubectl --namespace agentflow-local create secret generic agentflow-keycloak-secrets \
+kubectl --namespace agentflow-local create secret generic agentflow-keycloak-secret \
   --from-literal=AGENTFLOW_SERVICE_CLIENT_SECRET=<local-m2m-secret> \
   --from-literal=KEYCLOAK_ADMIN_USER=<admin-user> \
   --from-literal=KEYCLOAK_ADMIN_PASSWORD=<admin-password>
@@ -86,7 +86,7 @@ bash scripts/smoke-k8s.sh --acquire-token
 | `realm.import` / `realm.name` | true / `agentflow` | The realm is imported at boot from the in-chart Git file. |
 | `args` | `["start-dev", "--import-realm"]` | kc.sh arguments, not the entrypoint. |
 | `mount.data.mountPath` / `mount.data.sizeLimit` | `/opt/keycloak/data` / `512Mi` | Bounded emptyDir; the only writable mount. |
-| `secretRef.name` | `agentflow-keycloak-secrets` | Name-only — the Secret is created out of band. |
+| `secretRef.name` | `agentflow-keycloak-secret` | Name-only — the Secret is created out of band. |
 | `serviceAccount.create` / `serviceAccount.automountServiceAccountToken` | true / false | One SA, token never auto-mounted. |
 | `networkPolicy.enabled` | true | Ingress from role=api only, deny-all egress. |
 | `ingress.enabled` | false | Prod-like escape hatch only; renders only OIDC token/discovery/JWKS paths, never the admin console. |

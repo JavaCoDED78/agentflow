@@ -30,13 +30,32 @@ configMap:
     # wired through the `keycloak` block below (AGENTFLOW_KEYCLOAK_ISSUER_URI is rendered
     # from it — the kubernetes profile has NO default issuer, missing key fails boot loudly,
     # S01-17).
-    # The local kind cluster carries NO Kafka (the chart renders infrastructure services
-    # never — S15-05+). The kubernetes profile enables the Kafka outbound producer, and a
-    # producer that cannot resolve a bootstrap server fails the context at boot
-    # (S06-09: the producer bean is created eagerly). The producer is therefore OFF here —
-    # a demo render proves the probes, the pod contract and the rollout/rollback procedure,
-    # never a live message flow. A profile that provisions a broker must set this to "true".
+    # The clean-room profile DEPLOYS Kafka (D2=1, S16-08): the Strimzi stack runs in-cluster,
+    # so the client wiring below is ON — the ingestion-worker constructs its consumer eagerly
+    # (S06-09/S15-44) and a missing bootstrap fails the context at boot. The producer stays
+    # OFF (demo posture): the smoke gate drives runs by DB polling (S16-26), and a demo render
+    # proves the probes, the pod contract and the rollout/rollback procedure, never a live
+    # message flow. A profile that exercises the outbound path sets this to "true".
     AGENTFLOW_KAFKA_PRODUCER_ENABLED: "false"
+    # The workflow-worker poll loop's tenant set (WorkerProps#tenants — an operator-set
+    # start-up set, a local-skeleton placeholder; the production driver discovers tenants
+    # from the trusted identity layer, invariant 1 — never a trust anchor). The demo
+    # posture above drives runs by DB polling with the producer OFF (S16-26): an EMPTY
+    # list serves nothing and every run stays QUEUED forever. The clean-room stack runs
+    # exactly one demo tenant (tenant-a — the id the runner seeds into the tenants table
+    # and the m2m token's tenant claim carries). The compose sibling boots the same value
+    # (clean-room-compose.sh --agentflow.worker.tenants=...).
+    AGENTFLOW_WORKER_TENANTS: "11111111-1111-4111-8111-111111111111"
+
+# The Kafka client wiring (S15-44, D2=1): the clean-room profile deploys the Strimzi stack,
+# so the clients point at the cluster's internal TLS listener — the bootstrap Service DNS,
+# never a hardcoded broker address (S15-44 acceptance). The security contract (SASL_SSL +
+# SCRAM-SHA-512) and the per-role credential/truststore mirror refs ride the chart defaults
+# (values.yaml); the mirrors themselves are created by scripts/kafka-provision-k8s.sh BEFORE
+# the release deploy (the refs are REQUIRED — fail-loud, never a silent fallback).
+kafka:
+  enabled: true
+  bootstrapServers: "agentflow-kafka-kafka-bootstrap.agentflow-kafka.svc:9093"
 
 # Per-role secretRefs (S15-09) — the local fixture renders the shared redis ref into every
 # role plus the S15-23 runtime storage ref into the storage roles (api / workflow-worker /
@@ -157,10 +176,11 @@ ingress:
 # The local demo is reached through kubectl/port-forward (no ingress), so no ingress rule
 # is declared — the api policy carries none, exactly like the default render.
 #
-# The CNPG cluster lives in the separate `agentflow-data` namespace (ADR-028), so the
-# postgres destination carries a per-destination namespace override — the only egress rule
-# that crosses into another namespace. The other destinations stay in the release namespace;
-# the destination list is re-declared whole because overlay arrays replace the default list.
+# The CNPG cluster lives in the separate `agentflow-data` namespace (ADR-028) and the
+# Strimzi cluster in `agentflow-kafka`, so those two destinations carry per-destination
+# namespace overrides — the only egress rules that cross into another namespace. The
+# remaining destinations stay in the release namespace; the list is re-declared whole
+# because overlay arrays replace the default list.
 networkPolicy:
   enabled: true
   dns: true
@@ -174,8 +194,11 @@ networkPolicy:
         ports: [6379]
         roles: [api, workflow-worker, ingestion-worker]
       - name: kafka
-        # The cluster's internal TLS listener port (infra/kafka/cluster/kafka.yaml —
-        # the `tls` listener on 9093; ADR-030 §7 — no plaintext listener exists).
+        # The Strimzi cluster lives in its own namespace (infra/kafka/), so this
+        # destination carries a namespace override like postgres does. Port: the
+        # cluster's internal TLS listener (infra/kafka/cluster/kafka.yaml — the
+        # `tls` listener on 9093; ADR-030 §7 — no plaintext listener exists).
+        namespace: agentflow-kafka
         ports: [9093]
         roles: [api, workflow-worker, ingestion-worker]
       - name: keycloak

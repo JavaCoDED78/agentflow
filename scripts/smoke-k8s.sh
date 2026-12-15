@@ -120,6 +120,20 @@ require_tools() {
   fi
 }
 
+# native_path: convert an MSYS-style path to a native Windows path for NATIVE
+# binaries (curl/kubectl). Without it, a bare /tmp/... argument resolves
+# against the CURRENT drive (D:\tmp\...), so curl -o writes where bash never
+# reads. Same convention as clean-room-k8s.sh's ensure_secret and the
+# bootstrap-roles.sh / check-*.sh TMP_DIR cygpath -w pattern. On non-MSYS hosts
+# cygpath is absent and the path is already native — returned unchanged.
+native_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -w "$1" 2>/dev/null || printf '%s' "$1"
+  else
+    printf '%s' "$1"
+  fi
+}
+
 # The HTTP status of the API endpoint, read from the body-free curl -w flag.
 # NOTE: never consult the exit code — this host's curl exits 23 on healthy 200s.
 api_status() {
@@ -359,15 +373,24 @@ main() {
 
 run_deterministic_workflow() {
   local key
-  key="smoke-$(date +%s)-$RANDOM"
+  # The API contract (WorkflowRunController + CreateRunRequest): the
+  # Idempotency-Key header must be a UUID (resolveKey does UUID.fromString) and
+  # the body's idempotencyKey field is a UUID — a free-form string in either
+  # place fails the whole body parse with a 400 "not valid JSON". The proven
+  # client shape (scripts/e2e-approval.sh): UUID header + a body carrying only
+  # the workflowId (the header takes precedence over any body key).
+  key="$(python3 -c 'import uuid; print(uuid.uuid4())')"
   local body
   body=$(cat <<JSON
-{"workflowId": "$WORKFLOW_ID", "idempotencyKey": "$key"}
+{"workflowId": "$WORKFLOW_ID"}
 JSON
 )
   local tmpbody code run_id
   tmpbody=$(mktemp)
-  code=$(curl -s -o "$tmpbody" -w '%{http_code}' --max-time 30 \
+  # curl is a NATIVE Windows binary — the MSYS-style mktemp path (/tmp/...)
+  # would resolve against the current drive. Convert for curl's -o only; the
+  # bash-side reads (head/rm/python3 stdin) keep the MSYS path.
+  code=$(curl -s -o "$(native_path "$tmpbody")" -w '%{http_code}' --max-time 30 \
     -H "Authorization: Bearer $TOKEN" \
     -H "Idempotency-Key: $key" \
     -H "Content-Type: application/json" \
