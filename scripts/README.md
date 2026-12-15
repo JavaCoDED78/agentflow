@@ -2007,3 +2007,31 @@ result cap, so it loses leg traces in the lease-recovery scheduler's noise;
 finding F1: one root trace per 5 s tick, ~72% of all traces). Every worker-leg
 assertion keys on span name + the `correlation_id` attribute INSIDE the
 run-create trace, never on `rootTraceName`.
+
+## `clean-room-compose.sh` (S16-07)
+
+The clean-room Compose gate (S16-07, P0): prove the local stack comes up from EMPTY Docker volumes using only Git plus explicitly documented local inputs — the acceptance "the launch does not depend on hidden local state". Phases 0–10 in the only safe order:
+
+| Phase | What it runs |
+|---|---|
+| 0 preflight | docker daemon; `docker compose --file infra/compose/docker-compose.yml --profile core --profile messaging --profile identity --profile ai-local config` valid; env-file presence (values NEVER printed); S3 key coupling (MATCH/MISMATCH only); `KAFKA_CLUSTER_ID` presence; host ports incl. the Windows reserved-range cross-check (`netsh interface ipv4 show excludedportrange protocol=tcp`) — BEFORE the wipe |
+| 1 wipe | ONLY with `--wipe`: prints the exact `agentflow-*` volume list from `docker-compose.yml` (11 volumes), then `docker compose down` + an explicit `docker volume rm` per volume; refuses to touch anything outside the printed list |
+| 2 bring-up | `docker compose up -d` (the same four profiles); waits until all 8 containers report healthy |
+| 3 smoke | `bash scripts/smoke-local.sh --profile core --keep` — `--keep` is mandatory: the default smoke teardown would remove the stack the later phases need |
+| 4 migrations | `./gradlew flywayMigrate` (Flyway is an explicit step, never on startup) |
+| 5 seeding | `python3 scripts/create-test-users.py` with `KEYCLOAK_TEST_PASSWORD` parsed per-command from the root `.env` — never sourced, never printed |
+| 6 model | `nomic-embed-text` presence (`docker exec agentflow-ollama ollama list`), bounded-retry pull (~274 MB, internet-bound), then the embedding probe asserting the 768-dimension width |
+| 7 storage | `bash scripts/garage-provision-bucket.sh` (idempotent) |
+| 8 app | prints the exact `.env` export recipe + the bootRun command, then polls `http://localhost:8080/actuator/health` until UP — the script NEVER starts or kills the JVM (the operator owns it) |
+| 9 happy path | `APP_BASE_URL=http://localhost:8080 bash scripts/e2e-happy-path.sh` (`--skip-happy` to omit) |
+| 10 summary | the PASS/FAIL table with phase timings; non-zero exit at the failing phase; the evidence-log location printed |
+
+`--wipe` contract: without it, phase 1 REFUSES (the destructive phase is skipped and the existing state kept — the run then prints "not a strict clean-room run" in its summary); with it, exactly the 11 named volumes are removed after their list is printed. The app is not part of compose: phase 8 only waits for the operator-started JVM.
+
+Prerequisites: the git-ignored root `.env` (app keys; see [`.env.example`](../.env.example)) and `infra/compose/.env` (`KAFKA_CLUSTER_ID` + port overrides — [`infra/compose/README.md`](../infra/compose/README.md)); Docker Desktop.
+
+Flags: `--wipe` · `--skip-smoke` · `--skip-happy` · `--app-base-url URL` (default `http://localhost:8080`) · `--wait-app-secs N` (phase-8 health budget, default 120) · `-h/--help`.
+
+Known caveats (full list in the report): the ~274 MB Ollama pull is internet-bound after EVERY wipe; Windows reserved-port ranges are cross-checked before the wipe (this host overrides `KAFKA_PORT=10091`); the two-env-files split (`AGENTFLOW_SERVICE_CLIENT_SECRET` must be set in both files); the smoke `--keep` sequencing; run artifacts are left behind by design (no delete endpoints); the image-pull reproducibility is only re-exercised when images are not cached.
+
+Live record: three rounds on 2026-12-15 — the wipe run (phases 0–7 green from wiped volumes; phase 8 orchestration-miss timeout), the port-attribution defect round (fixed forward) and the green full chain (happy path `E2E_EXIT=0`). The acceptance proof is the conjunction of the wipe-to-green run and the full-chain re-run against that same from-zero stack. Details: [`docs/testing/compose-clean-room-report.md`](../docs/testing/compose-clean-room-report.md).

@@ -21,13 +21,40 @@ of the box. The service auto-bootstraps a single-node cluster on first start
 bucket and key persist in the metadata/data volumes across restarts. See
 `docs/adr/ADR-013-s3-object-storage-garage.md`. The S3 API is on `:3900` (configurable
 via `GARAGE_S3_API_PORT` in a local `.env`). The RPC secret is injected via
-`GARAGE_RPC_SECRET` (never committed); the app's S3 client
-(`minio.access-key` / `minio.secret-key`) must match the Garage root key set
-here and in the root `.env`. The smoke gate (`scripts/smoke-local.sh`) probes the
+`GARAGE_RPC_SECRET` (never committed); the app's S3 credentials
+(`AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `AGENTFLOW_OBJECT_STORAGE_SECRET_KEY`
+in the root `.env`) must match the Garage bootstrap key pair here
+(`GARAGE_DEFAULT_ACCESS_KEY` / `GARAGE_DEFAULT_SECRET_KEY`, interpolated from
+`infra/compose/.env` or the compose defaults — the coupling trap is documented
+in `.env.example`). The smoke gate (`scripts/smoke-local.sh`) probes the
 S3 endpoint from the Compose network — a probe container on the `agentflow`
 network asks `garage:3900` and passes only when the API answers — so a green
 smoke run proves the endpoint is reachable from a Compose-network client, not
 just the in-container cluster.
+
+## Local env files
+
+Two git-ignored `.env` files feed two different readers — keep them apart:
+
+- **Repo-root `.env`** (copy of [`.env.example`](../../.env.example)) feeds the
+  **app**: the `AGENTFLOW_*` / `KEYCLOAK_*` keys that `application-local.yml`
+  binds onto the typed `agentflow.*` configuration, plus the test-user password
+  the scripts read. It is mixed-format — env-style lines alongside
+  properties-style lines (`spring.application.name=...`) — and on Windows it
+  often carries CRLF endings, so the scripts parse it key by key and never
+  `source` it: dotted keys are not shell identifiers, and a stray `\r` inside a
+  value (the S3 endpoint URL is the first to hit it) fails URI parsing at boot.
+  See the header of `scripts/e2e-happy-path.sh` for the parsing recipe.
+- **`infra/compose/.env`** feeds **Compose interpolation** — the `${VAR:-default}`
+  variables declared in `docker-compose.yml`: the required `KAFKA_CLUSTER_ID`
+  for `messaging`/`full`, `KAFKA_PORT`, `PROMETHEUS_PORT`, and the `POSTGRES_*` /
+  `GARAGE_*` / `KEYCLOAK_ADMIN*` overrides. The Compose project directory is the
+  directory of the compose file, so the repo-root `.env` is invisible to Compose
+  — keys set only there never reach the stack. `scripts/smoke-local.sh` sources
+  `infra/compose/.env` automatically, so the smoke gate needs no extra export.
+
+There is no committed template for `infra/compose/.env`; every key it can carry
+is a `${VAR:-default}` interpolation declared in `docker-compose.yml`.
 
 ## Running the core profile
 
@@ -88,13 +115,14 @@ docker compose --file infra/compose/docker-compose.yml --profile messaging up -d
 
 KRaft needs a cluster id to format its Raft log on the first start. It is
 generated once and referenced through `KAFKA_CLUSTER_ID`; the compose file fails
-fast until it is set. Generate it once and export it into a local `.env` (never
-committed):
+fast until it is set. Generate it once and append it to `infra/compose/.env`
+(git-ignored — Compose reads its `.env` from the compose file's directory, so
+the repo-root `.env` never feeds interpolation; see "Local env files" above):
 
 ```bash
 KAFKA_CLUSTER_ID=$(docker run --rm apache/kafka:4.3.1 \
   /opt/kafka/bin/kafka-storage.sh random-uuid)
-echo "KAFKA_CLUSTER_ID=$KAFKA_CLUSTER_ID" >> .env
+echo "KAFKA_CLUSTER_ID=$KAFKA_CLUSTER_ID" >> infra/compose/.env
 ```
 
 ### Listeners and readiness
@@ -155,3 +183,34 @@ Authorization Code + PKCE), a confidential machine-to-machine client
 (`agentflow-service`, Client Credentials, secret injected from the environment and
 never in Git) and a resource-server audience (`agentflow-api`) — is documented in
 [`keycloak/README.md`](keycloak/README.md).
+
+## Ollama model (ai-local profile)
+
+The `ai-local` profile starts Ollama (`ollama/ollama:0.40.6`, container
+`agentflow-ollama`), but Compose has no model-pull step: the models live on the
+`agentflow-ollama` named volume (`/models`), so after a volume wipe the
+embedding model must be pulled again — internet-bound, one-time per wipe
+(~274 MB for `nomic-embed-text`):
+
+```bash
+docker exec agentflow-ollama ollama list                    # presence check
+docker exec agentflow-ollama ollama pull nomic-embed-text  # ~274 MB, once per wipe
+```
+
+These are the same commands the E2E scripts run in their preflight (e.g.
+`scripts/e2e-approval.sh`, `scripts/e2e-tenant-isolation.sh`). The model is
+pinned by the schema: `document_chunks.embedding` is `vector(768)` (migration
+`V3_3_20__enable_pgvector.sql`), which rejects a mismatched width at the
+database layer — see [`docs/ai/provider-configuration.md`](../../docs/ai/provider-configuration.md)
+for the Ollama base URL (`http://localhost:11434/v1`) and the width guard.
+Without the model, ingestion fails at the embedding step and the document never
+reaches `INDEXED`. The S16-07 clean-room runner (`scripts/clean-room-compose.sh`)
+repeats the presence check and probes the embedding width before the happy path.
+
+## Clean-room test (S16-07)
+
+The from-wipe reproducible chain — test containers and volumes removed, stack
+brought up from zero, migrations, smoke and the happy path — is the clean-room
+runner `scripts/clean-room-compose.sh` and its report
+`docs/testing/compose-clean-room-report.md` (S16-07); it exists to prove the
+launch does not depend on hidden local state.
