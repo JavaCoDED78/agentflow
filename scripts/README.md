@@ -2070,3 +2070,68 @@ Flags: `--wipe` (required for the clean-room mode; kind delete refuses without i
 Known caveats (full list in the runbook + the report): a single-host kind gate, never a production claim; kindnet does not enforce NetworkPolicy (the rendered policies are gate-validated, never asserted live); the producer-OFF posture (the Kafka transport is proven by `scripts/k8s/kafka-smoke.sh`, the app never publishes — runs are DB-polling driven); cached images are not a reproducibility proof (the report records re-pulled vs cached); the happy-path RAG/indexing is a registered follow-up (no in-cluster embedding provider exists; the fake provider is forbidden in kubernetes profiles); single-node kind resource pressure — budgets are envelopes, never silently raised; Windows host quirks (port-forward/exec, cgroup v2, native temp paths).
 
 Live record: the round-6 (2026-12-15) green run — [`docs/testing/kubernetes-clean-room-report.md`](../docs/testing/kubernetes-clean-room-report.md): CLEAN-ROOM KUBERNETES: PASS (run suffix 1797337483), 12 passed / 0 skipped / 0 failed, run d8917917-e1ed-4431-9824-eb334910c851 reached SUCCEEDED. Every number there traced to the evidence logs.
+
+## `check-dev-bypasses.sh` (S16-09)
+
+The development-bypass audit gate — the CI pin of the S16-09 audit outcome
+(zero unplanned review markers, zero development bypasses in prod-like
+profiles). It is a deterministic grep gate over the tracked tree: no live
+stack, no Gradle, no network. It is read-only over the repository except for
+its own scratch dir under the native temp dir (deleted on exit).
+
+```bash
+bash scripts/check-dev-bypasses.sh              # normal mode: assert all four rules GREEN on the real tree
+bash scripts/check-dev-bypasses.sh --self-test  # plant one synthetic violation per rule, prove the gate fails on it, re-assert the real tree GREEN
+bash scripts/check-dev-bypasses.sh --help
+```
+
+Four rules, fail-closed:
+
+1. **Review markers** — the four review-marker tokens — todo / fixme / hack
+   / xxx (the gate matches their UPPERCASE tokens, case-sensitively and
+   word-bounded) — over every tracked file under `apps/`, `infra/` and
+   `scripts/` (`git grep` semantics — tracked files only, `.gitignore`
+   honored). Word boundaries are required: a non-boundary xxx matches
+   mktemp `XXXXXX` templates; case-insensitivity matches `withAcks` in test
+   code. The inline allowlist (file + rationale comment) is expected EMPTY —
+   every future exemption is a deliberate, commented decision. (This
+   section spells the tokens lowercase on purpose — the gate scans
+   `scripts/` itself, and this file lives there.)
+2. **Bypass shapes in production code** — over the `src/main` trees of both
+   Gradle subprojects (`apps/agentflow-app`, `apps/agentflow-mcp-lab`):
+   custom trust managers (`X509TrustManager`), `HostnameVerifier`,
+   `@CrossOrigin`, `allowedOrigin(Patterns)`, `sslmode=disable`,
+   `verify=false` / `verify_false`, `skip-tls` / `skip_tls` and
+   mock/test/fake-principal shapes. The patterns target structural positions
+   so javadoc prose cannot trip them; the allowlist is expected EMPTY.
+3. **Compose credential defaults are local-only** — every credential-shaped
+   `${VAR:-default}` in `infra/compose/docker-compose.yml` (`PASSWORD` |
+   `SECRET` | `TOKEN` | `ACCESS_KEY` | `PRIVATE_KEY` in the var name) must
+   carry a `local` marking comment (case-insensitive) within the 14 lines
+   above — the per-entry blocks the file already carries; the file header
+   states the file-level rule. Usernames, database names and ports are not
+   credential material and are out of scope; `${VAR:?required}` shapes (no
+   default — e.g. `KAFKA_CLUSTER_ID`) never match.
+4. **Helm values carry name-only references** — over `infra/helm/**/values*.yaml`:
+   credential-shaped keys (password / passwd / secret / token / apikey /
+   api_key / access_key) never carry a non-empty literal value — only
+   name-only references (`secretRef(s)`, `caSecretRef`,
+   `credentialsSecretPrefix`, `migrations.secretRef`, …), empty values or
+   placeholder shapes (`CHANGEME` / `<...>` / `${...}`); the known
+   local-default literals (`agentflow-dev`, `local-dev-m2m-secret-rotate-me`,
+   standalone `admin`) never appear as values. This is a fast values-file
+   shape check — it COMPLEMENTS the full-render credential scan of
+   `check-helm-secrets.sh` (S15-09, the `helm-secret-gate` job) and never
+   duplicates it.
+
+The `--self-test` mode plants one synthetic violation per rule under a
+scratch dir (NEVER in the real tree; removed on exit), proves each rule
+detects its planting, then re-asserts the real tree is GREEN — a gate that
+cannot fail is not a gate. In normal mode the same plantings run after the
+real-tree rules (detect-only), so a green run proves both directions.
+
+Exit codes: 0 — all four rules green (normal mode) / every planting detected
+and the real tree green (`--self-test`); 1 — a violation (normal mode prints
+file:line + the rule + a one-line remediation hint; self-test mode prints the
+failed expectation); 2 — usage error. The same gate runs in the CI
+`dev-bypass-gate` job (`.github/workflows/security.yml`).

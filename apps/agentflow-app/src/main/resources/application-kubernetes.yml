@@ -14,8 +14,10 @@ spring:
   redis:
     password: ${AGENTFLOW_REDIS_PASSWORD}
   # PostgreSQL password (S03-18). Read by DatabaseConfiguration; set from the AGENTFLOW_DB_PASSWORD
-  # Secret (Kubernetes). No default on purpose: an enabled database without a password fails boot
-  # loudly instead of silently connecting without auth (invariant 8: no secrets, fail loud).
+  # Secret (Kubernetes). The placeholder default below is intentionally empty: when
+  # agentflow.database.enabled=true, DatabaseConfiguration rejects a blank password at startup
+  # with a message naming the variable — a clearer fail-loud error than a placeholder-resolution
+  # failure, and never a silent connect without auth (invariant 8: no secrets, fail loud).
   datasource:
     password: ${AGENTFLOW_DB_PASSWORD:}
 
