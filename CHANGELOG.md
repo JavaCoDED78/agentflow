@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **S16-09 — Development-bypass audit: zero unplanned bypasses on the prod-like path; the markings, the report and the CI gate that pins the acceptance** — [detailed](docs/devlog/sprint-16-e2e-documentation-release-candidate.md#s16-09--development-bypass-audit-zero-unplanned-bypasses-on-the-prod-like-path--the-markings-the-report-and-the-ci-gate-that-pins-the-acceptance-p0)
 - **S16-08 — Clean-room Kubernetes test** — [detailed](docs/devlog/sprint-16-e2e-documentation-release-candidate.md#s16-08--clean-room-kubernetes-test-the-empty-host-chain-to-the-green-smoke-gate--the-four-phase10-fix-forwards-and-the-round-6-green-run-p0)
 - **S16-07 — Clean-room Compose test** — [detailed](docs/devlog/sprint-16-e2e-documentation-release-candidate.md#s16-07--clean-room-compose-test-the-stack-from-empty-volumes-to-the-green-happy-path--the-wipe-run-the-port-attribution-defect-round-and-the-full-chain-p0)
 - **S16-22 — Persistence-span decision: the absence of JDBC spans is documented as a deliberate decision — no instrumentation is adopted and the revisit path stays on record** — [detailed](docs/devlog/sprint-16-e2e-documentation-release-candidate.md#s16-22--persistence-span-decision-the-absence-of-jdbc-spans-is-documented-as-a-deliberate-decision--no-instrumentation-is-adopted-and-the-revisit-path-stays-on-record-p2)

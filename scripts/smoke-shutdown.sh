@@ -198,6 +198,9 @@ main() {
   echo "  booting the worker-role container (local profile, loop-enabled)"
   local worker_container="agentflow-lifecycle-worker-$$"
   CONTAINERS+=("$worker_container")
+  # Local-only smoke stack: the container env below uses the marked compose
+  # local-dev default credentials (infra/compose/docker-compose.yml) together
+  # with SPRING_PROFILES_ACTIVE=local — never reuse them outside local dev.
   docker run -d --name "$worker_container" \
       --network "$NETWORK" \
       --read-only --tmpfs '/app/tmp:rw,nosuid,nodev,size=64m,mode=0755,uid=10001,gid=10001' \

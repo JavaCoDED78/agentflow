@@ -597,6 +597,9 @@ services:
       DATA_SOURCE_USER: ${POSTGRES_USER:-agentflow}
       DATA_SOURCE_PASS: ${POSTGRES_PASSWORD:-agentflow-dev}
     command:
+      # Local-only: the exporter reaches the local PostgreSQL over the internal
+      # compose network with TLS off; the Kubernetes deployment never consumes
+      # this compose file. Never mirror this URI shape outside local development.
       - --datasource.uri=postgres:5432/postgres?sslmode=disable
       - --collector.postmaster
       - --collector.stat_checkpointer
@@ -665,11 +668,12 @@ services:
     volumes:
       # Read-only: the container must never rewrite its own configuration.
       - ../observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      # Bearer token for the agentflow-api scrape. The committed placeholder is
-      # NOT a valid token (the target is DOWN/401 until a real one is minted);
-      # never overwrite this file with a real token and commit it — the mint
-      # script refreshes the local file in place and Prometheus picks the new
-      # token up on the next scrape.
+      # Bearer token for the agentflow-api scrape. The file is GIT-IGNORED and
+      # minted locally (scripts/mint-scrape-token.sh; removed from the tree in
+      # S13-14) — a fresh checkout does not contain it, and the target is
+      # DOWN/401 until a real one is minted. Never overwrite this file with a
+      # real token and commit it — the mint script refreshes the local file in
+      # place and Prometheus picks the new token up on the next scrape.
       - ../observability/prometheus/scrape/token:/etc/prometheus/scrape/token:ro
       - agentflow-prometheus:/prometheus
     healthcheck:

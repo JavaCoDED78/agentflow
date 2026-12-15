@@ -741,6 +741,34 @@ jobs:
         # local S15-52 acceptance check; see scripts/check-kafka-gitops.sh.
         run: bash scripts/check-kafka-gitops.sh
 
+  dev-bypass-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. The gate is read-only over the checkout (bash +
+    # git + grep; no helm, no python, no network).
+    name: dev bypass audit gate (S16-09)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Dev bypass audit gate
+        # The S16-09 audit outcome — zero unplanned review markers and zero
+        # development bypasses — pinned as a deterministic grep gate over the
+        # tracked tree: (1) word-boundary, case-sensitive TODO/FIXME/HACK/XXX
+        # markers over the tracked files under apps/, infra/ and scripts/ (the
+        # inline allowlist carries the rationale per exemption — expected
+        # empty); (2) TLS-verification bypasses, permissive CORS shapes,
+        # disabled sslmode and mock-principal shapes in the src/main trees of
+        # both Gradle subprojects; (3) every credential-shaped ${VAR:-default}
+        # in the Compose file carrying a local-only marking comment within the
+        # 14 lines above; (4) the Helm values files carrying name-only Secret
+        # references and never a plaintext credential value — a fast
+        # values-file shape check that COMPLEMENTS the full-render
+        # helm-secret-gate job (S15-09) and never duplicates it. The gate's
+        # --self-test mode plants one synthetic violation per rule in a
+        # scratch dir and proves the gate fails on it — a gate that cannot
+        # fail is not a gate. The gate is the local S16-09 acceptance check;
+        # see scripts/check-dev-bypasses.sh.
+        run: bash scripts/check-dev-bypasses.sh
+
   dependency-scan:
     name: dependency vuln scan (trivy fs)
     runs-on: ubuntu-latest

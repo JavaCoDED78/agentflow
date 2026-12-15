@@ -79,6 +79,8 @@ exporters:
   otlp_http/loki:
     endpoint: http://loki:3100/otlp
     tls:
+      # Local-only plaintext: the endpoint is a loopback service on the local
+      # compose network; the Kubernetes path never mounts this collector file.
       insecure: true
   # Dedicated Tempo (S13-08): traces over OTLP/gRPC. Tempo owns the trace
   # store contract (7-day block retention in ../tempo/tempo.yaml); the exporter
@@ -87,6 +89,8 @@ exporters:
   otlp_grpc/tempo:
     endpoint: tempo:4317
     tls:
+      # Local-only plaintext: the endpoint is a loopback service on the local
+      # compose network; the Kubernetes path never mounts this collector file.
       insecure: true
   # Local backend via the lgtm all-in-one (see the header): metrics only — the
   # dedicated Prometheus scrapes the app's /actuator/prometheus endpoint
@@ -95,6 +99,8 @@ exporters:
   otlp_grpc/lgtm:
     endpoint: observability:4317
     tls:
+      # Local-only plaintext: the endpoint is a loopback service on the local
+      # compose network; the Kubernetes path never mounts this collector file.
       insecure: true
 
 service:

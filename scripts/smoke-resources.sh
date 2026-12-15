@@ -365,6 +365,9 @@ main() {
   echo "  booting the worker-role container under the declared limit (--cpus ${worker_cpus} --memory $(memory_to_bytes "$worker_limit_mem") bytes)"
   local worker_container="agentflow-resources-worker-$$"
   CONTAINERS+=("$worker_container")
+  # Local-only smoke stack: the container env below uses the marked compose
+  # local-dev default credentials (infra/compose/docker-compose.yml) together
+  # with SPRING_PROFILES_ACTIVE=local — never reuse them outside local dev.
   docker run -d --name "$worker_container" \
       --cpus "$worker_cpus" --memory "$(memory_to_bytes "$worker_limit_mem")" \
       --network "$NETWORK" \

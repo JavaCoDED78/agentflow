@@ -73,8 +73,9 @@ dependencies {
     // OAuth 2.0 Resource Server (S04-03): validates the JWT access token (signature, issuer,
     // audience, expiry) and backs the bearer/JWT security scheme. Managed by the Spring Boot BOM,
     // so no version is pinned here. It is transitive on the Nimbus JOSE library
-    // (com.nimbusds:nimbus-jose-jwt, which backs NimbusJwtDecoder); the jose4j library
-    // (org.jose4j, used by the test JWT decoder) is added explicitly under testImplementation.
+    // (com.nimbusds:nimbus-jose-jwt, which backs NimbusJwtDecoder); the security
+    // tests sign their JWTs with the same transitive library — see the
+    // testImplementation comment below. No extra JOSE dependency is declared.
     implementation("org.springframework.boot:spring-boot-starter-oauth2-resource-server")
     // Schema migrations (S03-01): Flyway. flyway-core is on the application
     // classpath so the migration entry point (FlywayMigrate) compiles and Spring
