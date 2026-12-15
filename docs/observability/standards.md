@@ -117,6 +117,15 @@ Trace attributes follow the same bounded discipline as labels, plus the trace-sp
   `EXTERNAL_SIDE_EFFECT`), `agentflow.tool.outcome` (`succeeded` / `throttled` / `timed_out` /
   `faulted` — the same closed vocabulary as the tool-duration meter's `outcome` label). Never the
   argument payload, the result body, or the raw error text in an attribute.
+- **Persistence (JDBC) spans — decision (S16-22, 2026-12-15):** ABSENT by decision, not by
+  oversight. Spring Boot 4.1.x ships no built-in JDBC spans — adoption would mean a third-party
+  starter outside the BOM (`datasource-micrometer`) or an OTel javaagent at image level; SQL
+  statements and parameters (tenant filters, RAG query text) conflict with the closed-attribute
+  discipline above; DB polling would add root/orphan db spans per tick on top of the scheduler
+  noise (follow-up S16-23). DB-level timing stays observable through the step spans
+  (`WorkflowWorker#executeStep`), the `workflow_events` trail and the domain meters. Revisit via
+  an ADR when a measured per-query latency need outlives the current signals and S16-23 is
+  resolved — the span-inventory record: [`tracing-walkthrough.md`](tracing-walkthrough.md) §4.
 
 ## Redaction
 
