@@ -126,9 +126,10 @@ services:
     command: ["/garage", "server", "--single-node", "--default-bucket"]
     environment:
       # Local-development defaults; a real `.env` overrides these. The root S3
-      # key is long-lived by design for an object store. The app's S3 client
-      # (minio.access-key / minio.secret-key in the root .env) MUST use the
-      # same values so it authenticates against this key.
+      # key is long-lived by design for an object store. The app's S3 credentials
+      # (AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY / AGENTFLOW_OBJECT_STORAGE_SECRET_KEY
+      # in the root .env) MUST use the same values so they authenticate against
+      # this key.
       GARAGE_DEFAULT_BUCKET: ${GARAGE_DEFAULT_BUCKET:-agentflow}
       GARAGE_DEFAULT_ACCESS_KEY: ${GARAGE_DEFAULT_ACCESS_KEY:-agentflowdevaccess0123456789}
       GARAGE_DEFAULT_SECRET_KEY: ${GARAGE_DEFAULT_SECRET_KEY:-abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789}

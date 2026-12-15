@@ -327,6 +327,8 @@ docker compose --file infra/compose/docker-compose.yml --profile core config --q
 bash scripts/smoke-k8s.sh
 ```
 
+The Compose-side clean-room counterpart — the from-wipe chain (wipe → bring-up → smoke → migrations → seeding → model → app → happy path) — is the S16-07 gate recorded in [`docs/testing/compose-clean-room-report.md`](../testing/compose-clean-room-report.md).
+
 The local kind cluster (`agentflow-local`) is the one live environment: create it with
 `bash scripts/kind-cluster.sh up` (S15-04 — single control-plane node, digest-pinned, cgroup v2
 required), then the full deploy is the [runbook](../runbooks/deployment.md) path: install the
