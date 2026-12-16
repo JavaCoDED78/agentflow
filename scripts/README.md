@@ -2008,8 +2008,11 @@ assertion path), the attribute-indexed tag search
 (`/api/search?tags=correlation_id=<id>` — the ingestion-leg discovery path,
 pinned live by the gate; the spike §2 claim that attribute search was unavailable
 was wrong) and the plain window search (inventory only — newest-first with a
-result cap, so it loses leg traces in the lease-recovery scheduler's noise;
-finding F1: one root trace per 5 s tick, ~72% of all traces). Every worker-leg
+result cap; it historically lost leg traces to the lease-recovery scheduler's
+noise — finding F1: one root trace per 5 s tick, ~72% of all traces in the
+spike window — but S16-23 suppresses that observation by default since
+2026-12-16, so the flood is gone; the cap and the inventory-only role remain).
+Every worker-leg
 assertion keys on span name + the `correlation_id` attribute INSIDE the
 run-create trace, never on `rootTraceName`.
 

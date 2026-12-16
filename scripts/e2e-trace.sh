@@ -31,9 +31,10 @@
 #                           ToolCallStepHandler passes the run id as the tool-call correlation).
 #                           Worker pickup is a ~3-4 s DB-poll cycle plus OTLP export lag, so the
 #                           wait is bounded (WORKER_SCAN_BUDGET) but patient. The window scan is
-#                           NOT used for this leg anymore (it stays the ingestion leg's path -
-#                           finding F1: the lease-recovery scheduler emits one root trace per 5 s
-#                           tick, so window searches lose leg traces in a busy window).
+#                           NOT used for this leg anymore - the S16-21 single-trace model is the
+#                           design and stays regardless (finding F1's scheduler-tick noise is
+#                           suppressed by default since S16-23, so window searches are no longer
+#                           flooded - but in-trace discovery is the pinned path, not the window).
 #   6. ingestion-leg      - SECONDARY, skip-able: `DocumentIndexingWorker#handle` +
 #                           `ResilientEmbeddingModel#embed` link under the UPLOAD request's own
 #                           trace (the ingestion producers pass traceparent = null, so the write-
@@ -374,9 +375,10 @@ PY
 # Discovers a leg's traces with a Tempo TAG search on the correlation_id attribute:
 # /api/search?tags=correlation_id=<id> is attribute-indexed and returns exactly the traces
 # carrying that value. The plain window search (start/end/limit) must NOT be used for leg
-# discovery: it returns newest-first with a result cap, and the lease-recovery scheduler emits
-# one root trace per 5 s tick (finding F1) - in a busy window the leg traces fall past the cap
-# and never appear (S16-06 live gate, run3 diagnosis: 55 candidates, 0 leg traces found).
+# discovery: it returns newest-first with a result cap, so in a busy window the leg traces
+# can fall past the cap and never appear (S16-06 live gate, run3 diagnosis: 55 candidates,
+# 0 leg traces found). Finding F1's scheduler-tick flood is suppressed by default since
+# S16-23, but the in-trace/tag-search design stays regardless.
 # Fetches each matching trace's JSON into OUTDIR (<traceID>.json; existing files are skipped,
 # so retries only add new data). The caller scans OUTDIR with tracecheck.py. Since S16-21 the
 # only tag-search consumer is the ingestion leg (phase 6): the worker leg is asserted in-trace
@@ -995,8 +997,9 @@ info "ResilientChatModel#chat: not asserted present - the demo graph has no chat
 # ingestion chain (DocumentIndexingWorker#handle + ResilientEmbeddingModel#embed under the
 # upload request's own trace) is discovered by a Tempo tag search on correlation_id == the
 # document id (DocumentService passes correlationId = documentId; the window search must NOT be
-# used here either - newest-first + result cap, and the lease-recovery scheduler's root traces
-# push the leg traces past the cap in a busy window, finding F1). A miss is SKIP, never FAIL.
+# used here either - newest-first + result cap, so in a busy window the leg traces can fall
+# past it. Finding F1's scheduler-tick flood is suppressed by default since S16-23, but the
+# design stays regardless). A miss is SKIP, never FAIL.
 phase_begin "phase6-ingestion-leg"
 
 INGESTION_DIR="$TMPD/ingestion-traces"
