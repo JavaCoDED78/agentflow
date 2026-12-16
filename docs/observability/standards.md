@@ -30,6 +30,18 @@ Tempo's `compactor` retention (7 days, matching the dedicated Prometheus and Lok
 storage-side bound, not a sampling decision. The kubernetes profile (S15) is the only place the
 rate is lowered.
 
+Scheduled-task observations are **suppressed by default** (S16-23, 2026-12-16): the base
+`application.yml` sets `management.observations.enable.tasks.scheduled.execution: false`
+(config-as-code, all profiles). The framework's `@Scheduled` observation
+(`tasks.scheduled.execution`) would otherwise emit one ROOT span named `task <bean>.<method>`
+per tick from each of the four schedulers — in the S16-06 spike window those ticks were 72.3%
+of all traces (297 of 411), flooding Tempo window searches. With the suppression, window
+searches are no longer flooded by scheduler ticks and real journey traces are visible
+unfiltered. The tick body still runs either way — only the span (and the same-named timer
+meter) is suppressed. Diagnostics can re-enable the observation with `=true` (a command-line
+override binds live). No collector change was made — the "no collector-side sampling
+processor" description above stays true.
+
 **Where to add what**
 
 - A **new metric** → a meter owned by the module that owns the *behaviour* (e.g. `workflowexecution`
@@ -122,10 +134,12 @@ Trace attributes follow the same bounded discipline as labels, plus the trace-sp
   starter outside the BOM (`datasource-micrometer`) or an OTel javaagent at image level; SQL
   statements and parameters (tenant filters, RAG query text) conflict with the closed-attribute
   discipline above; DB polling would add root/orphan db spans per tick on top of the scheduler
-  noise (follow-up S16-23). DB-level timing stays observable through the step spans
-  (`WorkflowWorker#executeStep`), the `workflow_events` trail and the domain meters. Revisit via
-  an ADR when a measured per-query latency need outlives the current signals and S16-23 is
-  resolved — the span-inventory record: [`tracing-walkthrough.md`](tracing-walkthrough.md) §4.
+  noise (follow-up S16-23 — landed 2026-12-16: scheduled-task observations are suppressed by
+  default, so this amplification path is closed). DB-level timing stays observable through the
+  step spans (`WorkflowWorker#executeStep`), the `workflow_events` trail and the domain meters.
+  Revisit via an ADR when a measured per-query latency need outlives the current signals (the
+  S16-23 scheduler-noise precondition is resolved) — the span-inventory record:
+  [`tracing-walkthrough.md`](tracing-walkthrough.md) §4.
 
 ## Redaction
 
