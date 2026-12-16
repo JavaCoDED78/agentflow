@@ -118,8 +118,8 @@ public class WorkflowRunController {
    *
    * <ul>
    *   <li>{@code 400 bad_request} when the body is not the {@code workflowId}-carrying JSON the
-   *       {@link CreateRunRequest} contract expects (the tenant id comes from configuration, never
-   *       here);
+   *       {@link CreateRunRequest} contract expects or when the {@code Idempotency-Key} header is
+   *       present but not a UUID (the tenant id comes from configuration, never here);
    *   <li>{@code 404 not_found} when the workflow has no active version owned by the tenant;
    *   <li>{@code 409 conflict} when a reused {@code Idempotency-Key} carries a different request
    *       payload;
@@ -148,7 +148,9 @@ public class WorkflowRunController {
           "the run started, or the original run replayed when the key matches the payload")
   @ApiResponse(
       responseCode = "400",
-      description = "the body is not the workflowId-carrying JSON the contract expects")
+      description =
+          "the body is not the workflowId-carrying JSON the contract expects, or the "
+              + "Idempotency-Key header is not a UUID")
   @ApiResponse(
       responseCode = "409",
       description = "a reused Idempotency-Key carries a different request payload")
@@ -163,7 +165,8 @@ public class WorkflowRunController {
               description =
                   "A client-chosen idempotency key. A repeat with the same payload under this "
                       + "key returns the original run (S06-06); a different payload under the "
-                      + "same key is a 409 conflict. Omit for an unkeyed create.")
+                      + "same key is a 409 conflict. Omit for an unkeyed create. It must be a "
+                      + "UUID; a non-UUID value is a 400 bad_request.")
           @RequestHeader(value = "Idempotency-Key", required = false)
           String idempotencyKey,
       @Parameter(
@@ -437,7 +440,8 @@ public class WorkflowRunController {
   /**
    * The key to deduplicate under: the {@code Idempotency-Key} header when present (the HTTP
    * idempotency-key convention), otherwise the body's {@code idempotencyKey}. A blank header is
-   * treated as absent.
+   * treated as absent. A malformed (non-UUID) key is a 400 — the client should retry with a valid
+   * key rather than be silently treated as unkeyed.
    *
    * @param idempotencyKeyHeader the {@code Idempotency-Key} request header, or {@code null} when
    *     the client sent none
@@ -447,7 +451,11 @@ public class WorkflowRunController {
    */
   private static UUID resolveKey(String idempotencyKeyHeader, CreateRunRequest parsed) {
     if (idempotencyKeyHeader != null && !idempotencyKeyHeader.isBlank()) {
-      return UUID.fromString(idempotencyKeyHeader.trim());
+      try {
+        return UUID.fromString(idempotencyKeyHeader.trim());
+      } catch (IllegalArgumentException e) {
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Idempotency-Key must be a UUID");
+      }
     }
     return parsed.idempotencyKey();
   }

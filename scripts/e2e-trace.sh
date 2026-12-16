@@ -102,8 +102,9 @@
 # Re-runnable: every run uses a unique name suffix (date +%s); knowledge base and workflow names
 # are unique per tenant, so repeated runs never collide. The demo PDF is uploaded as a
 # content-unique per-run copy (a trailing marker after %%EOF), because the upload idempotency key
-# is (tenant_id, sha256). Run-create Idempotency-Keys are fresh UUIDs (finding F3: a non-UUID key
-# currently renders as 500). Created knowledge bases, documents, workflow definitions, versions
+# is (tenant_id, sha256). Run-create Idempotency-Keys are fresh UUIDs (finding F3 was fixed by
+# S16-24: a non-UUID key now renders as 400 Problem Details). Created knowledge bases, documents,
+# workflow definitions, versions
 # and runs stay in the local database (there are no delete endpoints); the stack itself is never
 # touched - this script only reads it (Tempo queries) and drives the demo business endpoints.
 #
@@ -886,7 +887,7 @@ phase_begin "phase3-happy-run"
 TRACE_ID="$(gen_trace_id)"
 SPAN_ID="$(gen_span_id)"
 TRACEPARENT="00-${TRACE_ID}-${SPAN_ID}-01"
-IDEMPOTENCY_KEY="$(new_uuid)"   # finding F3: a non-UUID Idempotency-Key currently renders as 500
+IDEMPOTENCY_KEY="$(new_uuid)"   # finding F3 (fixed by S16-24): a non-UUID Idempotency-Key renders as 400
 info "traceparent=$TRACEPARENT (trace=$TRACE_ID span=$SPAN_ID) idempotency-key=$IDEMPOTENCY_KEY"
 
 RUN_CREATED_EPOCH=$(date +%s)

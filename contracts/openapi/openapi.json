@@ -190,7 +190,7 @@
         "parameters" : [ {
           "name" : "Idempotency-Key",
           "in" : "header",
-          "description" : "A client-chosen idempotency key. A repeat with the same payload under this key returns the original run (S06-06); a different payload under the same key is a 409 conflict. Omit for an unkeyed create.",
+          "description" : "A client-chosen idempotency key. A repeat with the same payload under this key returns the original run (S06-06); a different payload under the same key is a 409 conflict. Omit for an unkeyed create. It must be a UUID; a non-UUID value is a 400 bad_request.",
           "required" : false,
           "schema" : {
             "type" : "string"
@@ -226,7 +226,7 @@
             }
           },
           "400" : {
-            "description" : "the body is not the workflowId-carrying JSON the contract expects",
+            "description" : "the body is not the workflowId-carrying JSON the contract expects, or the Idempotency-Key header is not a UUID",
             "content" : {
               "*/*" : {
                 "schema" : {

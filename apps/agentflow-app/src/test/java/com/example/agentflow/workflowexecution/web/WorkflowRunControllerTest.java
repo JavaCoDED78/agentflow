@@ -189,6 +189,48 @@ class WorkflowRunControllerTest {
   }
 
   @Test
+  void a_malformed_idempotency_key_header_is_a_bad_request() throws Exception {
+    // A non-UUID header key is a client validation error rendered as Problem Details — never a
+    // silent unkeyed create and never a 500 from the raw UUID parse (the approval sibling's
+    // precedent, applied to the create-run endpoint).
+    mockMvc
+        .perform(
+            post("/api/v1/runs")
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", "not-a-uuid")
+                .content(body()))
+        .andExpect(status().isBadRequest())
+        .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_PROBLEM_JSON))
+        .andExpect(jsonPath("$.error_class").value("validation"))
+        .andExpect(jsonPath("$.retryable").value(false));
+
+    // The malformed key is rejected before any service interaction.
+    verify(runService, never()).createRun(any(), any(), any(), any(), any());
+  }
+
+  @Test
+  void a_blank_idempotency_key_header_is_treated_as_absent() throws Exception {
+    // A whitespace-only header must NOT reach the UUID parse and must NOT 400: it is treated as
+    // absent, exactly like a create with no key at all.
+    RunDto run = queuedRun();
+    when(runService.createRun(any(), any(), any(), isNull(), isNull())).thenReturn(run);
+
+    mockMvc
+        .perform(
+            post("/api/v1/runs")
+                .contentType(MediaType.APPLICATION_JSON)
+                .header("Idempotency-Key", "   ")
+                .content(body()))
+        .andExpect(status().isAccepted());
+
+    // Unkeyed create: no idempotency key and no fingerprint reach the service.
+    verify(runService)
+        .createRun(eq(TENANT), eq("test-actor"), requestCaptor.capture(), isNull(), isNull());
+    assertThat(requestCaptor.getValue().idempotencyKey()).isNull();
+    assertThat(requestCaptor.getValue().workflowId()).isEqualTo(WORKFLOW);
+  }
+
+  @Test
   void cancel_run_returns_202_accepted_with_the_cancelled_snapshot() throws Exception {
     UUID runId = UUID.randomUUID();
     RunDto cancelled =
