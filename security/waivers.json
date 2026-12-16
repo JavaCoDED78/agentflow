@@ -1,5 +1,41 @@
 {
   "version": 1,
   "comment": "AgentFlow vulnerability-finding waivers. Waivers cover vulnerability (severity CRITICAL/HIGH) findings only — never secret findings — and require a justified reason, an approver and an ISO-date expiry. An expired waiver fails the gate. See docs/security/scan-policy.md.",
-  "waivers": []
+  "waivers": [
+    {
+      "id": "CVE-2026-97044",
+      "reason": "Go standard-library CVE (stdlib v1.27.3, fixed in Go 1.26.12 / 1.27.5) found by the CI image scan in usr/bin/pebble — a Go binary bundled inside the digest-pinned eclipse-temurin:25-jre base layer and not owned by any apt package, so a build-time apt layer cannot fix it. Unrelated to the S16-24 diff (no image, Dockerfile or lockfile change); the last main run was green on the same digest shortly before these CVEs entered the Trivy database. Exposure is bounded by the runtime posture: the binary is not in the application runtime path (the entrypoint is the JVM jar) and the container runs as a non-root user (uid 10001, nologin) with a read-only-rootfs design and no shell. Follow-up forced by the expiry: bump the base digest when an upstream Temurin or Ubuntu rebuild carries a pebble built with a fixed Go toolchain, then remove this waiver in the same PR.",
+      "approver": "JavaCoDED78",
+      "expires_at": "2026-12-30",
+      "note": "One of five findings sharing one package, target and fix; waivers match on the CVE id only. Approved 2026-12-16 during the S16-24 PR cycle (PR #356)."
+    },
+    {
+      "id": "CVE-2026-97047",
+      "reason": "Go standard-library CVE (stdlib v1.27.3, fixed in Go 1.26.12 / 1.27.5) found by the CI image scan in usr/bin/pebble — a Go binary bundled inside the digest-pinned eclipse-temurin:25-jre base layer and not owned by any apt package, so a build-time apt layer cannot fix it. Unrelated to the S16-24 diff (no image, Dockerfile or lockfile change); the last main run was green on the same digest shortly before these CVEs entered the Trivy database. Exposure is bounded by the runtime posture: the binary is not in the application runtime path (the entrypoint is the JVM jar) and the container runs as a non-root user (uid 10001, nologin) with a read-only-rootfs design and no shell. Follow-up forced by the expiry: bump the base digest when an upstream Temurin or Ubuntu rebuild carries a pebble built with a fixed Go toolchain, then remove this waiver in the same PR.",
+      "approver": "JavaCoDED78",
+      "expires_at": "2026-12-30",
+      "note": "One of five findings sharing one package, target and fix; waivers match on the CVE id only. Approved 2026-12-16 during the S16-24 PR cycle (PR #356)."
+    },
+    {
+      "id": "CVE-2026-97048",
+      "reason": "Go standard-library CVE (stdlib v1.27.3, fixed in Go 1.26.12 / 1.27.5) found by the CI image scan in usr/bin/pebble — a Go binary bundled inside the digest-pinned eclipse-temurin:25-jre base layer and not owned by any apt package, so a build-time apt layer cannot fix it. Unrelated to the S16-24 diff (no image, Dockerfile or lockfile change); the last main run was green on the same digest shortly before these CVEs entered the Trivy database. Exposure is bounded by the runtime posture: the binary is not in the application runtime path (the entrypoint is the JVM jar) and the container runs as a non-root user (uid 10001, nologin) with a read-only-rootfs design and no shell. Follow-up forced by the expiry: bump the base digest when an upstream Temurin or Ubuntu rebuild carries a pebble built with a fixed Go toolchain, then remove this waiver in the same PR.",
+      "approver": "JavaCoDED78",
+      "expires_at": "2026-12-30",
+      "note": "One of five findings sharing one package, target and fix; waivers match on the CVE id only. Approved 2026-12-16 during the S16-24 PR cycle (PR #356)."
+    },
+    {
+      "id": "CVE-2026-97049",
+      "reason": "Go standard-library CVE (stdlib v1.27.3, fixed in Go 1.26.12 / 1.27.5) found by the CI image scan in usr/bin/pebble — a Go binary bundled inside the digest-pinned eclipse-temurin:25-jre base layer and not owned by any apt package, so a build-time apt layer cannot fix it. Unrelated to the S16-24 diff (no image, Dockerfile or lockfile change); the last main run was green on the same digest shortly before these CVEs entered the Trivy database. Exposure is bounded by the runtime posture: the binary is not in the application runtime path (the entrypoint is the JVM jar) and the container runs as a non-root user (uid 10001, nologin) with a read-only-rootfs design and no shell. Follow-up forced by the expiry: bump the base digest when an upstream Temurin or Ubuntu rebuild carries a pebble built with a fixed Go toolchain, then remove this waiver in the same PR.",
+      "approver": "JavaCoDED78",
+      "expires_at": "2026-12-30",
+      "note": "One of five findings sharing one package, target and fix; waivers match on the CVE id only. Approved 2026-12-16 during the S16-24 PR cycle (PR #356)."
+    },
+    {
+      "id": "CVE-2026-97053",
+      "reason": "Go standard-library CVE (stdlib v1.27.3, fixed in Go 1.26.12 / 1.27.5) found by the CI image scan in usr/bin/pebble — a Go binary bundled inside the digest-pinned eclipse-temurin:25-jre base layer and not owned by any apt package, so a build-time apt layer cannot fix it. Unrelated to the S16-24 diff (no image, Dockerfile or lockfile change); the last main run was green on the same digest shortly before these CVEs entered the Trivy database. Exposure is bounded by the runtime posture: the binary is not in the application runtime path (the entrypoint is the JVM jar) and the container runs as a non-root user (uid 10001, nologin) with a read-only-rootfs design and no shell. Follow-up forced by the expiry: bump the base digest when an upstream Temurin or Ubuntu rebuild carries a pebble built with a fixed Go toolchain, then remove this waiver in the same PR.",
+      "approver": "JavaCoDED78",
+      "expires_at": "2026-12-30",
+      "note": "One of five findings sharing one package, target and fix; waivers match on the CVE id only. Approved 2026-12-16 during the S16-24 PR cycle (PR #356)."
+    }
+  ]
 }
