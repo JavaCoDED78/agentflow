@@ -14,6 +14,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.example.agentflow.config.AgentFlowProperties;
 import com.example.agentflow.config.props.WorkerProps;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionService;
@@ -45,9 +49,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -78,6 +85,29 @@ class WorkflowWorkerTest {
   private final RunStateMachineService transitionService = mock(RunStateMachineService.class);
   private final CheckpointAdapter checkpointAdapter = mock(CheckpointAdapter.class);
   private final ApprovalRepository approvalRepository = mock(ApprovalRepository.class);
+
+  // S16-25: the failure-path log lines are captured per test (attached here, detached in
+  // teardown — never leaked across tests) so the run/step identifier contract can be asserted.
+  private Logger workerLogger;
+  private ListAppender<ILoggingEvent> logEvents;
+  private Level originalWorkerLogLevel;
+
+  @BeforeEach
+  void setUp() {
+    workerLogger = (Logger) LoggerFactory.getLogger(WorkflowWorker.class);
+    originalWorkerLogLevel = workerLogger.getLevel();
+    workerLogger.setLevel(Level.INFO);
+    logEvents = new ListAppender<>();
+    logEvents.start();
+    workerLogger.addAppender(logEvents);
+  }
+
+  @AfterEach
+  void tearDown() {
+    workerLogger.detachAppender(logEvents);
+    logEvents.stop();
+    workerLogger.setLevel(originalWorkerLogLevel);
+  }
 
   @Test
   void run_a_two_step_chain_to_success_and_reaches_every_node() {
@@ -516,6 +546,270 @@ class WorkflowWorkerTest {
             any(),
             anyInt());
     assertThat(errorClass.getValue()).isEqualTo("internal");
+  }
+
+  // ---------------------------------------------------------------------------
+  // S16-25: the failure-path log lines carry the run/step identifiers in the message body (the
+  // worker's convention; the MDC whitelist stays exactly five keys). The tenant id never rides
+  // on them.
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void a_permanent_fault_logs_a_warn_line_carrying_the_ids_and_a_redacted_reason() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+    String stepKey = "a";
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put(stepKey, WorkflowStepState.PENDING);
+    WorkflowGraph graph = new WorkflowGraph(List.of(node(stepKey, "THROW")), List.of());
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.QUEUED, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    when(transitionService.transitionStep(
+            any(), any(), anyString(), any(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    // the fault carries a secret-shaped token: the logged safeReason is redacted before it is
+    // logged (invariant 8), so the line shows [REDACTED] and never the raw secret
+    StepHandler throwing =
+        new StepHandler() {
+          @Override
+          public boolean supports(String nodeType) {
+            return "THROW".equals(nodeType);
+          }
+
+          @Override
+          public StepResult handle(StepExecutionContext context) {
+            throw new RuntimeException("provider call failed: \"api_key\": \"***\"");
+          }
+        };
+    WorkflowWorker worker = buildWorker(List.of(throwing));
+
+    int processed = worker.pollOnce(tenant);
+
+    assertThat(processed).isEqualTo(1);
+    assertThat(stepState.get(stepKey)).isEqualTo(WorkflowStepState.FAILED);
+    // L1: one WARN line carries the run/step ids, the errorClass token and the redacted reason
+    assertThat(messagesAt(Level.WARN))
+        .anyMatch(
+            message ->
+                message.contains(runId.toString())
+                    && message.contains("step " + stepKey)
+                    && message.contains("internal")
+                    && message.contains(CheckpointRedactor.REDACTED));
+    // the raw secret never reaches the line (the safeReason is redacted before it is logged)
+    assertThat(capturedMessages()).noneMatch(message -> message.contains("***"));
+    // convention pin: the tenant id never rides on a failure-path line
+    assertThat(capturedMessages()).noneMatch(message -> message.contains(tenant.toString()));
+  }
+
+  @Test
+  void a_transient_fault_logs_an_info_line_carrying_the_run_and_step_ids() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+    String stepKey = "a";
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put(stepKey, WorkflowStepState.PENDING);
+    WorkflowGraph graph = new WorkflowGraph(List.of(node(stepKey, "THROW")), List.of());
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.QUEUED, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    when(transitionService.transitionStep(
+            any(), any(), anyString(), any(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    // a transient infra fault: the step parks for a retry and the run stays RUNNING
+    StepHandler throwing =
+        new StepHandler() {
+          @Override
+          public boolean supports(String nodeType) {
+            return "THROW".equals(nodeType);
+          }
+
+          @Override
+          public StepResult handle(StepExecutionContext context) {
+            throw new RuntimeException("connection refused");
+          }
+        };
+    WorkflowWorker worker = buildWorker(List.of(throwing));
+
+    int processed = worker.pollOnce(tenant);
+
+    assertThat(processed).isEqualTo(1);
+    assertThat(stepState.get(stepKey)).isEqualTo(WorkflowStepState.RETRY_WAIT);
+    // L2: one INFO line carries the run/step ids and the errorClass token
+    assertThat(messagesAt(Level.INFO))
+        .anyMatch(
+            message ->
+                message.contains(runId.toString())
+                    && message.contains("step " + stepKey)
+                    && message.contains("transient_infra"));
+    // convention pin: the tenant id never rides on a failure-path line
+    assertThat(capturedMessages()).noneMatch(message -> message.contains(tenant.toString()));
+  }
+
+  @Test
+  void a_decided_domain_failure_logs_a_warn_line_carrying_the_run_and_step_ids() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+    String stepKey = "a";
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put(stepKey, WorkflowStepState.PENDING);
+    WorkflowGraph graph = new WorkflowGraph(List.of(node(stepKey, "FAIL")), List.of());
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.QUEUED, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    // the clean (non-fault) step transition mutates the observed state (the cascade template)
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    // a handler that returns FAILED is a decided domain outcome: no fault to classify
+    StepHandler failing =
+        new StepHandler() {
+          @Override
+          public boolean supports(String nodeType) {
+            return "FAIL".equals(nodeType);
+          }
+
+          @Override
+          public StepResult handle(StepExecutionContext context) {
+            return StepResult.failed();
+          }
+        };
+    WorkflowWorker worker = buildWorker(List.of(failing));
+
+    int processed = worker.pollOnce(tenant);
+
+    assertThat(processed).isEqualTo(1);
+    assertThat(stepState.get(stepKey)).isEqualTo(WorkflowStepState.FAILED);
+    // L3: the decided-outcome WARN line carries the run/step ids (no errorClass: a StepResult
+    // carries only outcome+output — there is no fault to classify)
+    assertThat(messagesAt(Level.WARN))
+        .anyMatch(
+            message ->
+                message.contains(runId.toString())
+                    && message.contains("step " + stepKey)
+                    && message.contains("decided domain outcome"));
+    // convention pin: the tenant id never rides on a failure-path line
+    assertThat(capturedMessages()).noneMatch(message -> message.contains(tenant.toString()));
+  }
+
+  @Test
+  void a_run_reaching_terminal_failed_logs_a_warn_line_carrying_the_run_id() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("a", WorkflowStepState.PENDING);
+    stepState.put("b", WorkflowStepState.PENDING);
+    WorkflowGraph graph =
+        new WorkflowGraph(List.of(node("a", "FAIL"), node("b", "NOOP")), List.of(edge("a", "b")));
+
+    when(leaseService.claim(any(), any())).thenReturn(LEASE_EPOCH);
+    when(runRepository.findClaimableRuns(tenant)).thenReturn(List.of(runId));
+    when(runRepository.findRun(tenant, runId))
+        .thenReturn(
+            Optional.of(
+                new RunView(runId, versionId, WorkflowRunState.QUEUED, 1, OffsetDateTime.now())));
+    when(versionService.loadGraph(tenant, versionId)).thenReturn(graph);
+    when(stepRepository.findStepStatuses(tenant, runId))
+        .thenAnswer(
+            inv ->
+                stepState.entrySet().stream()
+                    .map(e -> new StepStatusRow(e.getKey(), e.getValue(), LEASE_EPOCH))
+                    .collect(Collectors.toList()));
+    when(stepRepository.findStepOutputs(any(), any())).thenReturn(Collections.emptyMap());
+    doNothing().when(stepRepository).createStep(any(), any(), anyString(), anyInt(), any());
+    when(transitionService.transitionStep(any(), any(), anyString(), any(), any(), any(), anyInt()))
+        .thenAnswer(
+            inv -> {
+              stepState.put(inv.getArgument(2), inv.getArgument(3));
+              return inv.getArgument(3);
+            });
+    // the FAIL node fails; the dependent NOOP node is cascade-skipped; the run reaches FAILED
+    StepHandler fail =
+        new StepHandler() {
+          @Override
+          public boolean supports(String nodeType) {
+            return "FAIL".equals(nodeType);
+          }
+
+          @Override
+          public StepResult handle(StepExecutionContext context) {
+            return StepResult.failed();
+          }
+        };
+    StepHandler noop = new DeterministicStepHandler();
+    WorkflowWorker worker = buildWorker(List.of(fail, noop));
+
+    int processed = worker.pollOnce(tenant);
+
+    assertThat(processed).isEqualTo(1);
+    assertThat(stepState.get("a")).isEqualTo(WorkflowStepState.FAILED);
+    assertThat(stepState.get("b")).isEqualTo(WorkflowStepState.SKIPPED);
+    // L5: the run-level failure line carries the runId, logged once the run transition applied
+    assertThat(messagesAt(Level.WARN))
+        .anyMatch(
+            message ->
+                message.contains(runId.toString())
+                    && message.contains("at least one step did not succeed"));
+    // convention pin: the tenant id never rides on a failure-path line
+    assertThat(capturedMessages()).noneMatch(message -> message.contains(tenant.toString()));
   }
 
   @Test
@@ -1922,6 +2216,17 @@ class WorkflowWorkerTest {
     inOrder
         .verify(transitionService)
         .reDriveRetryWaitStep(eq(tenant), eq(runId), eq("c"), anyString(), anyInt());
+  }
+
+  private List<String> messagesAt(Level level) {
+    return logEvents.list.stream()
+        .filter(event -> event.getLevel() == level)
+        .map(ILoggingEvent::getFormattedMessage)
+        .toList();
+  }
+
+  private List<String> capturedMessages() {
+    return logEvents.list.stream().map(ILoggingEvent::getFormattedMessage).toList();
   }
 
   private static WorkflowNode node(String id, String type) {

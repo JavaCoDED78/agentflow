@@ -1018,6 +1018,14 @@ public class WorkflowWorker implements DisposableBean {
         transitionStep(
             tenantId, runId, stepKey, WorkflowStepState.FAILED, "step.failed", leaseEpoch);
         stepStatus = WorkflowStepState.FAILED.name().toLowerCase(Locale.ROOT);
+        // S16-25 (L3): the decided-failure WARN line carries the run/step ids in the message
+        // body (the worker's convention; the MDC whitelist stays exactly five keys). No
+        // errorClass/safeReason: a StepResult carries only outcome+output — there is no fault
+        // to classify. Logged AFTER the transition committed, mirroring the L1/L2 rule.
+        log.warn(
+            "run {} step {} failed permanently: decided domain outcome (no fault to classify)",
+            runId,
+            stepKey);
       }
     } catch (RunExecutionLimitExceeded limitEx) {
       // A per-run limit was exceeded: close the run and the current step to a documented,
@@ -1063,6 +1071,26 @@ public class WorkflowWorker implements DisposableBean {
           failureInfo.safeReason(),
           "step." + next.name().toLowerCase(Locale.ROOT),
           leaseEpoch);
+      // S16-25 (L1/L2): the failure line carries the run/step identifiers in the message body (the
+      // worker's convention; the MDC whitelist stays exactly five keys). Logged AFTER the
+      // transition committed: if the transition throws (lost lease / 404 / 409) the exception
+      // propagates and this line is not logged. The errorClass token and safeReason are the
+      // classifier's redacted, bounded values (invariant 8) — never raw exception text.
+      if (next == WorkflowStepState.RETRY_WAIT) {
+        log.info(
+            "run {} step {} parked for retry ({}): {}",
+            runId,
+            stepKey,
+            failureInfo.errorClass().errorClass(),
+            failureInfo.safeReason());
+      } else {
+        log.warn(
+            "run {} step {} failed permanently ({}): {}",
+            runId,
+            stepKey,
+            failureInfo.errorClass().errorClass(),
+            failureInfo.safeReason());
+      }
       stepStatus = next.name().toLowerCase(Locale.ROOT);
       stepFault = failureInfo.errorClass().errorClass() + ": " + failureInfo.safeReason();
     } finally {
@@ -1214,6 +1242,16 @@ public class WorkflowWorker implements DisposableBean {
         leaseEpoch);
     transitionRunError(
         tenantId, runId, WorkflowRunState.FAILED, "run.limit-exceeded", limitEx, leaseEpoch);
+    // S16-25 (L4): one WARN site covers every limit breach (the poll loop's INFO at the breach
+    // catch stays as-is). The run/step ids + the breach's errorClass token and safeReason (both
+    // redacted, invariant 8). A step-transition rejection propagates before this line, matching
+    // the L1/L2 placement rule.
+    log.warn(
+        "run {} step {} failed at the execution limit ({}): {}",
+        runId,
+        stepKey,
+        limitEx.errorClass(),
+        limitEx.safeReason());
   }
 
   /**
@@ -1374,7 +1412,13 @@ public class WorkflowWorker implements DisposableBean {
     if (allSucceeded) {
       transitionRun(tenantId, runId, WorkflowRunState.SUCCEEDED, "run.finished", leaseEpoch);
     } else {
-      transitionRun(tenantId, runId, WorkflowRunState.FAILED, "run.failed", leaseEpoch);
+      // S16-25 (L5): the run-level failure line carries the runId in the message body. Logged
+      // ONLY when the transition applied — transitionRun returns false on a contained denial
+      // (cross-tenant / missing run 404, lost lease 409), mirroring its contained-denial
+      // semantics: a run this worker does not own produces no line.
+      if (transitionRun(tenantId, runId, WorkflowRunState.FAILED, "run.failed", leaseEpoch)) {
+        log.warn("run {} failed: at least one step did not succeed", runId);
+      }
     }
     return true;
   }

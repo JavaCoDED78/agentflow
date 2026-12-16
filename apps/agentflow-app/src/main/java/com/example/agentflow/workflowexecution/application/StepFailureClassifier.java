@@ -3,8 +3,6 @@ package com.example.agentflow.workflowexecution.application;
 import com.example.agentflow.common.ErrorClass;
 import com.example.agentflow.workflowexecution.domain.ConflictException;
 import java.util.Locale;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Classifies a step failure into a canonical {@link ErrorClass} and a short, safe (redacted) reason
@@ -37,12 +35,11 @@ import org.slf4j.LoggerFactory;
  * to the operator, never an unbounded retry.
  *
  * <p>The {@link StepFailure#safeReason()} is the fault description redacted through {@link
- * CheckpointRedactor} and length-bounded, so the class never lands a secret, a full prompt or a
- * document in {@code workflow_step_runs.error_summary} or a log (invariant 8).
+ * CheckpointRedactor} and length-bounded, so it never lands a secret, a full prompt or a document
+ * in {@code workflow_step_runs.error_summary} or in a log (invariant 8) — the worker logs the same
+ * redacted reason on its failure-path lines, carrying the run/step identifiers (S16-25).
  */
 public class StepFailureClassifier {
-
-  private static final Logger log = LoggerFactory.getLogger(StepFailureClassifier.class);
 
   /** Upper bound for a persisted / logged failure reason (the column is bounded, invariant 8). */
   private static final int MAX_REASON_LENGTH = 300;
@@ -68,13 +65,6 @@ public class StepFailureClassifier {
   public StepFailure classify(Throwable failure) {
     ErrorClass errorClass = (failure == null) ? ErrorClass.INTERNAL : classifyClass(failure);
     String safeReason = safeReason(failure, errorClass);
-    if (failure != null) {
-      log.debug(
-          "step failure classified as {} (retryable={}): {}",
-          errorClass.errorClass(),
-          errorClass.isRetryable(),
-          safeReason);
-    }
     return new StepFailure(errorClass, safeReason);
   }
 

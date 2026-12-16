@@ -255,7 +255,12 @@ traces and the step/tool DTOs — no temporary instrumentation.
    classified as tool_policy_denial (retryable=false)" — but it carries **no run/step identifier**
    (finding F4); the only log line containing the run ID is the outbox-delivery DEBUG line. A
    permanent failure produces no WARN/ERROR line with identifiers. Registered as follow-up
-   `S16-25`.
+   `S16-25`. **Since S16-25** the failure journey carries the identifiers in the message body
+   (the worker's "run {} step {} …" convention; the classifier line is gone — the classifier is
+   log-free): a permanent fault, a decided domain failure and a limit breach each log WARN with
+   the run/step ids and the redacted reason, a transient park logs INFO, and the run-level
+   `run.failed` closure logs WARN with the runId — every line of one failed run is findable by
+   its identifier.
 4. **Traces.** `GET /api/traces/f31a6d151de42e3a197a226501c0b285` → 7 spans — request leg only
    (the http post root + the security chain + the delivery span parented to the external client
    span). The worker leg produced **no spans at all in the spike's evidence** (G1/G2 — the spans
@@ -275,10 +280,10 @@ traces and the step/tool DTOs — no temporary instrumentation.
 weaknesses **at the time of the verdict**: the worker leg was attribute-linked, not single-trace
 (D5 — since resolved for new runs by `S16-21` /
 [`ADR-033`](../adr/ADR-033-single-trace-continuity.md); legacy runs without a stored traceparent
-keep the root-span fallback), and the failure-path log lines lack identifiers (F4 — follow-up
-`S16-25`, still open). The task text also asked
-for "screenshot/query links"; decision D4 replaced screenshots with query links + recorded trace
-IDs (reproducible, lives in git).
+keep the root-span fallback), and the failure-path log lines lack identifiers (F4 — resolved by
+`S16-25` on 2026-12-16: the failure-path lines carry the run/step ids in the message body). The
+task text also asked for "screenshot/query links"; decision D4 replaced screenshots with query
+links + recorded trace IDs (reproducible, lives in git).
 
 ## 6. Trace-context propagation mechanism
 
@@ -347,7 +352,7 @@ Registered in [`AGENTFLOW_ARCHITECTURE_AND_PLAN.md`](../../AGENTFLOW_ARCHITECTUR
 | `S16-22` | P2 | **DECIDED (S16-22, 2026-12-15):** document the absence — no JDBC instrumentation is adopted; the decision record lives in [standards.md §Trace attributes](standards.md#trace-attributes); the adopt-JDBC-spans branch stays on record as the revisit path | spike G5 / plan §11 |
 | `S16-23` | P1 | **LANDED (S16-23, 2026-12-16):** scheduled-task observations suppressed by default — `management.observations.enable.tasks.scheduled.execution: false` in the base `application.yml` (all profiles, config-as-code); one observation name covers all four `@Scheduled` schedulers; window searches no longer flooded by scheduler ticks (P3: task-root share 54.0% → 0%); diagnostics re-enable with `=true` | spike F1 / §6 |
 | `S16-24` | P1 | **LANDED (S16-24, 2026-12-16):** a malformed (non-UUID) `Idempotency-Key` header on create-run renders 400 Problem Details (`error_class: validation`, `retryable: false`) instead of an unclassified 500 — guarded parse in `WorkflowRunController.resolveKey`; a blank header stays absent (body-key fallback); the valid UUID path is unchanged (live probes: 400 / 202 / 202) | spike F3 / §4 |
-| `S16-25` | P1 | run/step identifiers in failure-path log lines (+ WARN severity for permanent failure) | spike F4 / §4 |
+| `S16-25` | P1 | **LANDED (S16-25, 2026-12-16):** failure-path log lines carry the run/step identifiers in the message body (the worker's "run {} step {} …" convention; the pinned five-key MDC whitelist untouched) — WARN for permanent faults (throwing, decided domain outcomes, execution-limit breaches) and the run-level `run.failed` closure, INFO for transient RETRY_WAIT parks; the log-free `StepFailureClassifier`'s DEBUG line is replaced by the caller-side superset lines; never raw exception text, never `tenantId` | spike F4 / §4 |
 | `S16-26` | P2 | `kafka-topics.md` consumer-group table correction (line 212 vs DB-polling code) | plan §4.2 / spike §9.2 |
 
 Findings F2 (unnamed error-path spans), F5 (the graph validator does not check tool-registry

@@ -81,7 +81,9 @@ HTTP path with ids embedded.
 tracing is wired — `traceId` / `spanId`, all inline with no nesting. The encoder whitelists exactly these MDC
 keys, so a stray high-cardinality id (tenant/run/user/document) that some caller puts into the MDC never reaches
 the line. `@version` and `exception` stay as the default encoder emits them. The `message` is a short, redacted,
-human-readable description — never a payload dump.
+human-readable description — never a payload dump. Failure-path log lines carry the run/step
+identifiers in this `message` body (S16-25) — message-body ids are the log home for identifiers
+(invariant 9) and do not touch the MDC contract; the whitelist stays exactly the five keys.
 
 ## Bounded labels (metrics)
 

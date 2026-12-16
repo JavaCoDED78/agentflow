@@ -11,6 +11,10 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.example.agentflow.config.AgentFlowProperties;
 import com.example.agentflow.config.props.ExecutionProps;
 import com.example.agentflow.config.props.WorkerProps;
@@ -43,6 +47,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.slf4j.LoggerFactory;
 
 /**
  * DB-free tests for the per-run hard execution limits (S11-13): the worker stops a run in a
@@ -108,6 +113,60 @@ class WorkflowWorkerLimitsTest {
             any(),
             anyInt());
     verifyRunFailed("run.limit-exceeded");
+  }
+
+  // ---------------------------------------------------------------------------
+  // S16-25 (L4): the limit-breach WARN line carries the run/step identifiers and the breach.
+  // ---------------------------------------------------------------------------
+
+  @Test
+  void a_limit_breach_logs_a_warn_line_carrying_the_ids_and_the_breach() {
+    UUID tenant = UUID.randomUUID();
+    UUID runId = UUID.randomUUID();
+    UUID versionId = UUID.randomUUID();
+
+    Map<String, WorkflowStepState> stepState = new LinkedHashMap<>();
+    stepState.put("a", WorkflowStepState.PENDING);
+    stepState.put("b", WorkflowStepState.PENDING);
+    WorkflowGraph graph =
+        new WorkflowGraph(List.of(node("a", "NOOP"), node("b", "NOOP")), List.of(edge("a", "b")));
+
+    Harness h = new Harness(stepState, tenant, runId, versionId);
+    h.configure(graph);
+    h.execution = h.execution.withMaxSteps(1); // the first step is the only one allowed
+
+    WorkflowWorker worker = h.build(List.of(new DeterministicStepHandler()));
+
+    // attach the capture appender for this test only, detached in finally (never leaked)
+    Logger workerLogger = (Logger) LoggerFactory.getLogger(WorkflowWorker.class);
+    ListAppender<ILoggingEvent> events = new ListAppender<>();
+    events.start();
+    workerLogger.addAppender(events);
+    try {
+      int processed = worker.pollOnce(tenant);
+
+      assertThat(processed).isOne();
+      assertThat(stepState.get("b")).isEqualTo(WorkflowStepState.FAILED);
+      // L4: one WARN line carries the run/step ids, the breach's errorClass token and its
+      // safeReason (the plain used > limit comparison)
+      assertThat(
+              events.list.stream()
+                  .filter(event -> event.getLevel() == Level.WARN)
+                  .map(ILoggingEvent::getFormattedMessage)
+                  .toList())
+          .anyMatch(
+              message ->
+                  message.contains(runId.toString())
+                      && message.contains("step b")
+                      && message.contains("limit_exceeded")
+                      && message.contains("steps limit exceeded: 2 > 1"));
+      // convention pin: the tenant id never rides on a failure-path line
+      assertThat(events.list)
+          .allMatch(event -> !event.getFormattedMessage().contains(tenant.toString()));
+    } finally {
+      workerLogger.detachAppender(events);
+      events.stop();
+    }
   }
 
   // ---------------------------------------------------------------------------
