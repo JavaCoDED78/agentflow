@@ -1,6 +1,6 @@
 # Plan — S16-22: persistence-span decision (Option B CONFIRMED at the 2026-12-15 gate: document the absence; the adopt-JDBC-spans branch stays on record as the revisit path)
 
-Date: 2026-12-15. Status: **DONE — all phases complete: gate D1 CONFIRMED (Option B — document the absence); implementation + records + fresh-eyes review (PASS, one minor finding fixed in-tree) landed in the working tree. The tree is dirty (4 modified docs + 1 untracked plan) — nothing committed, pushed or merged without an explicit user command.**
+Date: 2026-12-15. Status: **DONE — all phases complete: gate D1 CONFIRMED (Option B — document the absence); implementation + records + fresh-eyes review (PASS, one minor finding fixed in-tree); landed via commit `c11f932`, merged via PR #351 (`4e25e97`) — reachable from main (merge-base re-verified 2026-12-16). Closure-gap fix 2026-12-16: this status line refreshed (the stale "tree is dirty / nothing committed" claim) and the devlog S16-06 Honest-limits G5 mention swept to the decided state.**
 Task source: `AGENTFLOW_ARCHITECTURE_AND_PLAN.md` §Sprint 16, task `S16-22` (P2, `:2677`).
 Predecessors: `docs/superpowers/plans/2026-12-14-s16-06-spike-report.md` (G5 verdict `:148`, follow-up §10 `:197`), `docs/observability/tracing-walkthrough.md` §4/§8 (the registered gap), `docs/superpowers/plans/2026-12-14-s16-21-single-trace-continuity.md` (plan shape + the LANDED-row precedent), ADR-033 (the sibling observability decision).
 
