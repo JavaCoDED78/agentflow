@@ -36,6 +36,20 @@
       "approver": "JavaCoDED78",
       "expires_at": "2026-12-30",
       "note": "One of five findings sharing one package, target and fix; waivers match on the CVE id only. Approved 2026-12-16 during the S16-24 PR cycle (PR #356)."
+    },
+    {
+      "id": "CVE-2026-97050",
+      "reason": "Go standard-library CVE (stdlib v1.27.3, fixed in Go 1.26.12 / 1.27.5) found by the CI image scan in usr/bin/pebble — a Go binary bundled inside the digest-pinned eclipse-temurin:25-jre base layer and not owned by any apt package, so a build-time apt layer cannot fix it. Unrelated to the S16-26 diff (docs-only; no image, Dockerfile or lockfile change); the last main run was green on the same digest (#358, 2026-12-16) shortly before this CVE entered the Trivy database. This is the sixth finding sharing one package, target and fix with the five waived during the S16-24 cycle (PR #356). Exposure is bounded by the runtime posture: the binary is not in the application runtime path (the entrypoint is the JVM jar) and the container runs as a non-root user (uid 10001, nologin) with a read-only-rootfs design and no shell. Follow-up forced by the expiry: bump the base digest when an upstream Temurin or Ubuntu rebuild carries a pebble built with a fixed Go toolchain, then remove this waiver in the same PR.",
+      "approver": "JavaCoDED78",
+      "expires_at": "2026-12-30",
+      "note": "One of six findings sharing one package, target and fix; waivers match on the CVE id only. Approved 2026-12-17 during the S16-26 PR cycle (PR #359), following the S16-24 precedent (PR #356)."
+    },
+    {
+      "id": "CVE-2026-150246",
+      "reason": "HIGH CVE in the base-image apt packages login.defs and passwd (shadow-utils, version 1:4.17.4-2ubuntu3, Ubuntu 26.04) found by the CI image scan; no fixed version is available upstream, so neither a dependency bump nor a build-time apt upgrade can resolve it until Ubuntu publishes a fix. Unrelated to the S16-26 diff (docs-only; no image, Dockerfile or lockfile change); the last main run was green on the same digest (#358, 2026-12-16) before this CVE entered the Trivy database. Exposure is bounded by the runtime posture: login.defs and passwd are user-management files that the application runtime path never exercises (the entrypoint is the JVM jar), and the container runs as a non-root user (uid 10001, nologin) with a read-only-rootfs design and no shell, so the packages' attack surface is inert at runtime. Follow-up forced by the expiry: bump the base digest when an Ubuntu rebuild carries a fixed shadow-utils, then remove this waiver in the same PR.",
+      "approver": "JavaCoDED78",
+      "expires_at": "2026-12-31",
+      "note": "Covers both the login.defs and passwd findings under one CVE id; waivers match on the CVE id only. New family (base-image apt packages), distinct from the pebble-stdlib batch waived in S16-24. Approved 2026-12-17 during the S16-26 PR cycle (PR #359)."
     }
   ]
 }
