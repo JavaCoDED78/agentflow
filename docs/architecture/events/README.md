@@ -101,20 +101,23 @@ Every record on every topic carries the **same** envelope
 
 ## The topics, producers and consumers
 
-Six topics, all owned by the `messaging` module (envelope + topic namespace). The *producer* column
+Eight topics, all owned by the `messaging` module (envelope + topic namespace). The *producer* column
 names the module that publishes it through the outbox; the *consumer* column names the module whose
 worker applies it — with one honest caveat (`S16-26`): for the four `agentflow.workflow.*` topics no
 in-app Kafka consumer exists today; the run journey is DB-polling driven and the topic surface is
 declared/provisioned (see the consumer-group note in [`kafka-topics.md`](../kafka-topics.md)). The
-canonical catalogue is [`kafka-topics.md`](../kafka-topics.md); the table here summarizes it for the
-catalog.
+producer column carries the mirror caveat (`S16-27`): for `step-ready` / `run-cancelled` /
+`run-finished` no in-app producer exists today — the outbox carries only `run-requested` /
+`run-resumed` / `run-rejected` plus the ingestion leg — and those three are a declared surface (see
+the correction record in [`kafka-topics.md`](../kafka-topics.md)). The canonical catalogue is
+[`kafka-topics.md`](../kafka-topics.md); the table here summarizes it for the catalog.
 
 | Topic | Aggregate · key | Producer → Consumer | Purpose |
 |---|---|---|---|
 | `agentflow.workflow.run-requested.v1` | `workflow_run` (`runId`) · `tenantId:runId` | API/outbox → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface | A run was created and committed; it is ready to be scheduled (`S06-05`). |
-| `agentflow.workflow.step-ready.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow engine → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface | The next step of a run is ready to execute. |
-| `agentflow.workflow.run-cancelled.v1` | `workflow_run` (`runId`) · `tenantId:runId` | API/outbox → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface | A cancellation was requested and committed; the run must stop on a safe boundary. |
-| `agentflow.workflow.run-finished.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow execution worker → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface | A run reached a terminal state (`SUCCEEDED` / `FAILED`), including an ambiguous external-call outcome. |
+| `agentflow.workflow.step-ready.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow engine → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface; **no in-app producer** — declared surface (`S16-27`; see the correction record in [`kafka-topics.md`](../kafka-topics.md)) | The next step of a run is ready to execute. |
+| `agentflow.workflow.run-cancelled.v1` | `workflow_run` (`runId`) · `tenantId:runId` | API/outbox → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface; **no in-app producer** — declared surface (`S16-27`; see the correction record in [`kafka-topics.md`](../kafka-topics.md)) | A cancellation was requested and committed; the run must stop on a safe boundary. |
+| `agentflow.workflow.run-finished.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow execution worker → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface; **no in-app producer** — declared surface (`S16-27`; see the correction record in [`kafka-topics.md`](../kafka-topics.md)) | A run reached a terminal state (`SUCCEEDED` / `FAILED`), including an ambiguous external-call outcome. |
 | `agentflow.workflow.run-resumed.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow execution worker (approval decision) → downstream | A human approved a `HUMAN_APPROVAL` gate; the run left `WAITING_FOR_APPROVAL` and continues (`S11-05`). |
 | `agentflow.workflow.run-rejected.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow execution worker (approval decision / expiry sweep) → downstream | A human rejected or an approval expired at a `HUMAN_APPROVAL` gate; the run and the gated step failed without the side effect ever executing (`S11-05`). The payload `cause` is `REJECTED` or `EXPIRED`. |
 | `agentflow.document.ingestion-requested.v1` | `document` (`documentId`) · `tenantId:documentId` | API/outbox → **ingestion** worker | A document is committed and ready to be extracted → chunked → embedded → indexed (`S06-05`). |

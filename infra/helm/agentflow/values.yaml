@@ -37,6 +37,12 @@ image:
 # chart owns. The API role carries NO worker flags: the render gate proves the API Deployment
 # renders with zero consumer-enabling env.
 #
+# `args` carries per-role Spring command-line arguments (S16-27) — they outrank the
+# env/yml property sources, so a role can override a profile default without an
+# AGENTFLOW_KAFKA_* env key (every such key must be bound in the kubernetes profile —
+# scripts/check-helm-kafka.sh Gate 6). The chart's use is the single-publisher wiring:
+# the worker roles pin the outbox publisher off, the api role stays the only publisher.
+#
 # `resources` (requests/limits) — S15-07 fills them in (the schema declares the shape).
 # The api and workflow-worker roles run the same binary and the same measured envelope
 # (S14-14: heap ≤ 80 MB used, ~200 MB committed, process CPU ≤ 8 %, threads peak 936 —
@@ -61,6 +67,9 @@ roles:
   api:
     enabled: true
     replicaCount: 1
+    # The single outbox publisher (S16-27): no producer arg — the kubernetes
+    # profile default (agentflow.kafka.producer.enabled=true) stands for this
+    # role only; the worker roles pin the publisher off below.
     env: {}
     secretRefs: []
     resources:
@@ -74,6 +83,13 @@ roles:
     env:
       AGENTFLOW_WORKER_LOOP_ENABLED: "true"
       AGENTFLOW_WORKER_RECOVERY_ENABLED: "true"
+    # Single-publisher wiring (S16-27): the api role is the ONLY outbox publisher
+    # in a kafka-wired deploy — command-line args outrank the env/yml property
+    # sources, so this arg pins the publisher off for the worker roles while the
+    # api role keeps the profile default. Rendered only when kafka.enabled — the
+    # default render carries no Kafka wiring at all.
+    args:
+      - "--agentflow.kafka.producer.enabled=false"
     secretRefs: []
     resources:
       requests: { cpu: "250m", memory: "512Mi" }
@@ -85,6 +101,12 @@ roles:
     # ingestion-worker role.
     env:
       AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED: "true"
+    # Single-publisher wiring (S16-27): the role still consumes and still enqueues
+    # the indexed event through the outbox — delivery runs through the api role's
+    # publisher, so this role's publisher is pinned off (command-line args outrank
+    # the profile default). Rendered only when kafka.enabled.
+    args:
+      - "--agentflow.kafka.producer.enabled=false"
     secretRefs: []
     resources:
       requests: { cpu: "250m", memory: "768Mi" }

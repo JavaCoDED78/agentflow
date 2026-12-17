@@ -11,9 +11,9 @@ manifests depend on.
 
 | CR (`infra/kafka/users/`) | Identity | Serves | Scope (one line) |
 |---|---|---|---|
-| `agentflow-api.yaml` | `agentflow-api` | API / outbox publisher | WRITE on its three command topics only |
-| `agentflow-workflow-worker.yaml` | `agentflow-workflow-worker` | workflow execution worker | Write on its four topics — the unused Read/group rules were trimmed by S16-28 (no in-app consumer; the run journey is DB-polling driven) |
-| `agentflow-ingestion-worker.yaml` | `agentflow-ingestion-worker` | ingestion worker | Read `ingestion-requested`, Write `indexed` + its own group |
+| `agentflow-api.yaml` | `agentflow-api` | API / outbox publisher | The single publisher (S16-27) — WRITE on every produced topic |
+| `agentflow-workflow-worker.yaml` | `agentflow-workflow-worker` | workflow execution worker | Zero ACL rules — the single-publisher wiring (S16-27) pins this role's publisher off; the CR stays for SCRAM client attribution (the S16-28 Read/group trim stands) |
+| `agentflow-ingestion-worker.yaml` | `agentflow-ingestion-worker` | ingestion worker | Read `ingestion-requested` + its own group — the `indexed` Write moved to the api identity (S16-27) |
 | `agentflow-smoke.yaml` | `agentflow-smoke` | smoke role (the S15-48 smoke Job) | The smoke correlation topic + its own group only |
 | `agentflow-operations.yaml` | `agentflow-operations` | operators (not a runtime role) | Read+Describe+DescribeConfigs on the `agentflow.` topic prefix; Read on groups |
 

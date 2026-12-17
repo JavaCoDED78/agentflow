@@ -4,9 +4,12 @@
 # docs/architecture/kafka-kubernetes.md §5). Derived from the catalogue
 # (kafka-topics.md is the source of truth) and the code: the worker consumes
 # `agentflow.document.ingestion-requested.v1` under group
-# `agentflow.ingestion-worker` (DocumentIndexingWorker.CONSUMER_NAME / TOPIC)
-# and publishes `agentflow.document.indexed.v1` (the catalogue's "ingestion
-# worker -> document indexed event" row).
+# `agentflow.ingestion-worker` (DocumentIndexingWorker.CONSUMER_NAME / TOPIC).
+# The indexed event is enqueued through the outbox (IngestionService), but
+# delivery runs through the api role's publisher — the single-publisher wiring
+# (S16-27) pins this role's publisher off — so the Write rule on
+# `agentflow.document.indexed.v1` lives on the api identity, not here (S16-27
+# trimmed it; least privilege).
 #
 # Failure events: the catalogue has no failure topic. A failed ingestion
 # record goes to `dlq_messages` (the DB-backed dead letter path, S06-11 /
@@ -40,13 +43,6 @@ spec:
           patternType: literal
         operations:
           - Read
-      # Catalogue producer "ingestion worker" (S06-10).
-      - resource:
-          type: topic
-          name: agentflow.document.indexed.v1
-          patternType: literal
-        operations:
-          - Write
       # This role's own consumer group only.
       - resource:
           type: group

@@ -68,6 +68,10 @@ metadata:
     strimzi.io/cluster: agentflow-kafka
 spec:
   # Key: tenantId:runId. Workflow engine -> workflow execution worker.
+  # Declared surface (S16-27): no in-app producer in code today; the outbox
+  # carries only run-requested/run-resumed/run-rejected plus the ingestion leg.
+  # No in-app consumer either (S16-26). Decision: ADR-033 / S16-21 revisit
+  # (event-driven-worker territory); see docs/architecture/kafka-topics.md.
   partitions: 3
   topicName: agentflow.workflow.step-ready.v1
   config:
@@ -88,6 +92,10 @@ metadata:
     strimzi.io/cluster: agentflow-kafka
 spec:
   # Key: tenantId:runId. API/outbox -> workflow execution worker.
+  # Declared surface (S16-27): no in-app producer in code today; the outbox
+  # carries only run-requested/run-resumed/run-rejected plus the ingestion leg.
+  # No in-app consumer either (S16-26). Decision: ADR-033 / S16-21 revisit
+  # (event-driven-worker territory); see docs/architecture/kafka-topics.md.
   partitions: 3
   topicName: agentflow.workflow.run-cancelled.v1
   config:
@@ -108,6 +116,10 @@ metadata:
     strimzi.io/cluster: agentflow-kafka
 spec:
   # Key: tenantId:runId. Workflow execution worker -> downstream.
+  # Declared surface (S16-27): no in-app producer in code today; the outbox
+  # carries only run-requested/run-resumed/run-rejected plus the ingestion leg.
+  # No in-app consumer either (S16-26). Decision: ADR-033 / S16-21 revisit
+  # (event-driven-worker territory); see docs/architecture/kafka-topics.md.
   partitions: 3
   topicName: agentflow.workflow.run-finished.v1
   config:

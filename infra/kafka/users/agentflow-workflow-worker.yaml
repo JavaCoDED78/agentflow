@@ -4,9 +4,18 @@
 # docs/architecture/kafka-kubernetes.md §5). The ACL set is derived from the
 # catalogue, never invented here (kafka-topics.md is the source of truth):
 #
-# - WRITE = the topics the catalogue attributes production to the workflow
-#           engine / execution worker: step-ready, run-finished, run-resumed,
-#           run-rejected.
+# - ZERO ACL rules (S16-27, the producer-side alignment): the single-publisher
+#           wiring makes the api role the only outbox publisher in a kafka-wired
+#           deploy — the chart pins this role's publisher off — so this identity
+#           holds no Write rules. step-ready / run-finished are declared
+#           surfaces with no in-app producer (see the declared-surface
+#           annotation in docs/architecture/kafka-topics.md); run-resumed /
+#           run-rejected are delivered by the api identity (the single
+#           publisher) — their Write rules moved there (S16-27).
+# - The CR stays (do not delete it): the role still authenticates via SCRAM
+#           under this identity — broker-side client attribution (the per-role
+#           client id, chart deployment.yaml) and the audit trail depend on it.
+#           A zero-ACL KafkaUser is valid.
 # - No Read rules, no group rule: no in-app Kafka consumer exists — the run
 #           journey is DB-polling driven (WorkflowWorker.pollOnce →
 #           findClaimableRuns), and ADR-033 rejected the Kafka-consumer
@@ -36,32 +45,9 @@ spec:
     type: scram-sha-512
   authorization:
     type: simple
-    acls:
-      # Produced by the workflow engine / execution worker (catalogue
-      # producers); the unused Read/group rules were trimmed by S16-28
-      # (no in-app consumer — the run journey is DB-polling driven).
-      - resource:
-          type: topic
-          name: agentflow.workflow.step-ready.v1
-          patternType: literal
-        operations:
-          - Write
-      - resource:
-          type: topic
-          name: agentflow.workflow.run-finished.v1
-          patternType: literal
-        operations:
-          - Write
-      # Produced by the workflow engine (S06-06 / S06-07).
-      - resource:
-          type: topic
-          name: agentflow.workflow.run-resumed.v1
-          patternType: literal
-        operations:
-          - Write
-      - resource:
-          type: topic
-          name: agentflow.workflow.run-rejected.v1
-          patternType: literal
-        operations:
-          - Write
+    # Zero ACL rules (S16-27 — the single-publisher wiring): the api role is the
+    # only outbox publisher in a kafka-wired deploy, so this identity holds no
+    # Write rules. The CR stays: the role still authenticates via SCRAM under
+    # this identity (broker-side client attribution + the audit trail) — a
+    # zero-ACL KafkaUser is valid. The gate pins the empty set.
+    acls: []
