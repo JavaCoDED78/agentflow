@@ -57,6 +57,12 @@ flowchart LR
     KAFKA -->|6. permanent / malformed| DLQ
 ```
 
+> **Diagram caveat (`S16-26`):** the workflow-topic edges (`run-requested` / `step-ready` /
+> `run-cancelled` / `run-finished` → workflowexecution worker) depict the **declared contract
+> surface**. In current code no in-app Kafka consumer applies them — the run journey is
+> DB-polling driven (`WorkflowWorker.pollOnce` → `findClaimableRuns`); see the consumer-group
+> note in [`kafka-topics.md`](../kafka-topics.md).
+
 > A producer writes state **and** its outbox row in one transaction, so a run is never accepted
 > without its event and an event is never published without durable state (`S06-05`, invariant 3).
 > A consumer applies its inbox dedup **and** its business change in one transaction, then commits
@@ -97,15 +103,18 @@ Every record on every topic carries the **same** envelope
 
 Six topics, all owned by the `messaging` module (envelope + topic namespace). The *producer* column
 names the module that publishes it through the outbox; the *consumer* column names the module whose
-worker applies it. The canonical catalogue is [`kafka-topics.md`](../kafka-topics.md); the table here
-summarizes it for the catalog.
+worker applies it — with one honest caveat (`S16-26`): for the four `agentflow.workflow.*` topics no
+in-app Kafka consumer exists today; the run journey is DB-polling driven and the topic surface is
+declared/provisioned (see the consumer-group note in [`kafka-topics.md`](../kafka-topics.md)). The
+canonical catalogue is [`kafka-topics.md`](../kafka-topics.md); the table here summarizes it for the
+catalog.
 
 | Topic | Aggregate · key | Producer → Consumer | Purpose |
 |---|---|---|---|
-| `agentflow.workflow.run-requested.v1` | `workflow_run` (`runId`) · `tenantId:runId` | API/outbox → **workflow execution** worker | A run was created and committed; it is ready to be scheduled (`S06-05`). |
-| `agentflow.workflow.step-ready.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow engine → **workflow execution** worker | The next step of a run is ready to execute. |
-| `agentflow.workflow.run-cancelled.v1` | `workflow_run` (`runId`) · `tenantId:runId` | API/outbox → **workflow execution** worker | A cancellation was requested and committed; the run must stop on a safe boundary. |
-| `agentflow.workflow.run-finished.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow execution worker → downstream | A run reached a terminal state (`SUCCEEDED` / `FAILED`), including an ambiguous external-call outcome. |
+| `agentflow.workflow.run-requested.v1` | `workflow_run` (`runId`) · `tenantId:runId` | API/outbox → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface | A run was created and committed; it is ready to be scheduled (`S06-05`). |
+| `agentflow.workflow.step-ready.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow engine → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface | The next step of a run is ready to execute. |
+| `agentflow.workflow.run-cancelled.v1` | `workflow_run` (`runId`) · `tenantId:runId` | API/outbox → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface | A cancellation was requested and committed; the run must stop on a safe boundary. |
+| `agentflow.workflow.run-finished.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow execution worker → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface | A run reached a terminal state (`SUCCEEDED` / `FAILED`), including an ambiguous external-call outcome. |
 | `agentflow.workflow.run-resumed.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow execution worker (approval decision) → downstream | A human approved a `HUMAN_APPROVAL` gate; the run left `WAITING_FOR_APPROVAL` and continues (`S11-05`). |
 | `agentflow.workflow.run-rejected.v1` | `workflow_run` (`runId`) · `tenantId:runId` | workflow execution worker (approval decision / expiry sweep) → downstream | A human rejected or an approval expired at a `HUMAN_APPROVAL` gate; the run and the gated step failed without the side effect ever executing (`S11-05`). The payload `cause` is `REJECTED` or `EXPIRED`. |
 | `agentflow.document.ingestion-requested.v1` | `document` (`documentId`) · `tenantId:documentId` | API/outbox → **ingestion** worker | A document is committed and ready to be extracted → chunked → embedded → indexed (`S06-05`). |
@@ -115,18 +124,22 @@ summarizes it for the catalog.
 
 | Consumer group | Consumes | Owning module | Re-checks ownership against PostgreSQL |
 |---|---|---|---|
-| `agentflow.workflow-worker` | `run-requested`, `step-ready`, `run-cancelled`, `run-finished` | `workflowexecution` (the worker role) | yes |
+| `agentflow.workflow-worker` | declared/provisioned surface — **no in-app consumer**: `run-requested`, `step-ready`, `run-cancelled`, `run-finished` (run journey DB-polling driven) | `workflowexecution` (the worker role) | n/a — no runtime consumer |
 | `agentflow.ingestion-worker` | `ingestion-requested` | `ingestion` (the worker role) | yes |
 | `agentflow.run-await` / API poller | `indexed` (downstream) | `workflowexecution` / API | yes |
 | `agentflow.dlq` (S06-11) | per-topic dead letters | `messaging` (`DlqService`) | n/a — investigation only |
 
 Notes:
 
-- The `workflowexecution` worker advances the run/step state machine through the single transition
-  service (`S05-11`), publishing the next event back through the outbox.
+- No in-app Kafka consumer advances the run/step state machine: it advances on the worker's DB poll
+  (`WorkflowWorker.pollOnce` → `findClaimableRuns`) through the single transition service
+  (`S05-11`); the domain events are recorded in `workflow_events`, and the outbox carries
+  `run-requested`/`run-resumed`/`run-rejected` plus the ingestion leg. The full divergence record
+  and decision links live in [`kafka-topics.md`](../kafka-topics.md).
 - `run-finished` and `indexed` are **downstream** triggers — a step awaiting a document, or a client
   polling document status, reacts to them. They carry no side effect of their own; the consumer
-  performs its own tenant-scoped work.
+  performs its own tenant-scoped work. Caveat (`S16-26`): `run-finished` has no in-app consumer —
+  a declared/provisioned surface (the run journey is DB-polling driven).
 - **Workers are a separate runtime role from the API.** The API pods never consume worker topics
   (`infra` / deployment rule); the worker Deployment is scaled independently.
 - The `messaging` module owns every `agentflow.*` topic's contract — no other module publishes or
