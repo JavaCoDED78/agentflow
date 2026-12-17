@@ -12,7 +12,7 @@ manifests depend on.
 | CR (`infra/kafka/users/`) | Identity | Serves | Scope (one line) |
 |---|---|---|---|
 | `agentflow-api.yaml` | `agentflow-api` | API / outbox publisher | WRITE on its three command topics only |
-| `agentflow-workflow-worker.yaml` | `agentflow-workflow-worker` | workflow execution worker | Read/Write its own topics + its own group |
+| `agentflow-workflow-worker.yaml` | `agentflow-workflow-worker` | workflow execution worker | Write on its four topics — the unused Read/group rules were trimmed by S16-28 (no in-app consumer; the run journey is DB-polling driven) |
 | `agentflow-ingestion-worker.yaml` | `agentflow-ingestion-worker` | ingestion worker | Read `ingestion-requested`, Write `indexed` + its own group |
 | `agentflow-smoke.yaml` | `agentflow-smoke` | smoke role (the S15-48 smoke Job) | The smoke correlation topic + its own group only |
 | `agentflow-operations.yaml` | `agentflow-operations` | operators (not a runtime role) | Read+Describe+DescribeConfigs on the `agentflow.` topic prefix; Read on groups |

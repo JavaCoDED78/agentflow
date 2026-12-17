@@ -156,17 +156,15 @@ EXPECTED_ACLS = {
         rule(TOPIC, 'agentflow.workflow.run-cancelled.v1', ['Write']),
         rule(TOPIC, 'agentflow.document.ingestion-requested.v1', ['Write']),
     },
-    # Workflow execution worker: READ = the catalogue's consumer-group table
-    # for agentflow.workflow-worker; WRITE = the topics the catalogue
-    # attributes to the workflow engine/execution worker.
+    # Workflow execution worker: WRITE-only surface (S16-28 trimmed the
+    # unused Read rules + the group Read rule — no in-app Kafka consumer;
+    # the run journey is DB-polling driven). Write = the topics the
+    # catalogue attributes to the workflow engine/execution worker.
     'agentflow-workflow-worker': {
-        rule(TOPIC, 'agentflow.workflow.run-requested.v1', ['Read']),
-        rule(TOPIC, 'agentflow.workflow.step-ready.v1', ['Read', 'Write']),
-        rule(TOPIC, 'agentflow.workflow.run-cancelled.v1', ['Read']),
-        rule(TOPIC, 'agentflow.workflow.run-finished.v1', ['Read', 'Write']),
+        rule(TOPIC, 'agentflow.workflow.step-ready.v1', ['Write']),
+        rule(TOPIC, 'agentflow.workflow.run-finished.v1', ['Write']),
         rule(TOPIC, 'agentflow.workflow.run-resumed.v1', ['Write']),
         rule(TOPIC, 'agentflow.workflow.run-rejected.v1', ['Write']),
-        rule(GROUP, 'agentflow.workflow-worker', ['Read']),
     },
     # Ingestion worker: Read ingestion-requested, Write indexed, own group.
     # Failure events go to the dlq_messages DB path — no failure topic exists,
