@@ -17,7 +17,10 @@
 #      fails the gate;
 #   3. the ACL matrix is PINNED per identity (resource type/name/pattern,
 #      operation set, allow/deny) — a missing rule, an extra rule or a
-#      widened operation set fails;
+#      widened operation set fails. S16-27: the workflow-worker identity
+#      pins an EMPTY rule set (the single-publisher wiring — the CR stays
+#      for SCRAM client attribution); an empty acls list passes only for
+#      an identity whose pinned set is empty;
 #   4. the S15-42 boundaries: no `*` wildcard ACL; runtime/smoke identities
 #      literal-only (a prefix pattern fails); operations pinned to the
 #      `agentflow.` prefix; no DLQ access for runtime identities; no
@@ -32,8 +35,9 @@
 # The self-tests plant each violation and assert that the gate REJECTS it —
 # including a wildcard ACL, a flipped authentication type, a planted password,
 # a DLQ write, a group ACL on the API identity, a prefix pattern on a runtime
-# identity, a deleted identity, a wildcard prefix on operations and a planted
-# Create operation. A gate that cannot fail is not a gate.
+# identity, a deleted identity, a wildcard prefix on operations, a planted
+# Create operation and a Write rule on the zero-ACL workflow-worker identity.
+# A gate that cannot fail is not a gate.
 #
 # Usage:
 #   bash scripts/check-kafka-users.sh
@@ -149,29 +153,36 @@ def rule(rtype, name, ops, pattern='literal', acls_type='allow'):
 TOPIC = 'topic'
 GROUP = 'group'
 EXPECTED_ACLS = {
-    # API / outbox publisher: WRITE on its three command topics only — the
-    # API role never consumes, never creates topics, never touches the DLQ.
+    # API / outbox publisher — the SINGLE publisher (S16-27): the api role is
+    # the only role whose outbox publisher loop runs in a kafka-wired deploy
+    # (the chart pins the publisher off for the worker roles), and the outbox
+    # claim is topic-agnostic — so this identity holds the Write rule of every
+    # produced topic, whichever role enqueued it. run-cancelled is a declared
+    # surface with no in-app producer (kafka-topics.md) — no rule. The API role
+    # never consumes, never creates topics, never touches the DLQ.
     'agentflow-api': {
         rule(TOPIC, 'agentflow.workflow.run-requested.v1', ['Write']),
-        rule(TOPIC, 'agentflow.workflow.run-cancelled.v1', ['Write']),
-        rule(TOPIC, 'agentflow.document.ingestion-requested.v1', ['Write']),
-    },
-    # Workflow execution worker: WRITE-only surface (S16-28 trimmed the
-    # unused Read rules + the group Read rule — no in-app Kafka consumer;
-    # the run journey is DB-polling driven). Write = the topics the
-    # catalogue attributes to the workflow engine/execution worker.
-    'agentflow-workflow-worker': {
-        rule(TOPIC, 'agentflow.workflow.step-ready.v1', ['Write']),
-        rule(TOPIC, 'agentflow.workflow.run-finished.v1', ['Write']),
         rule(TOPIC, 'agentflow.workflow.run-resumed.v1', ['Write']),
         rule(TOPIC, 'agentflow.workflow.run-rejected.v1', ['Write']),
+        rule(TOPIC, 'agentflow.document.ingestion-requested.v1', ['Write']),
+        rule(TOPIC, 'agentflow.document.indexed.v1', ['Write']),
     },
-    # Ingestion worker: Read ingestion-requested, Write indexed, own group.
-    # Failure events go to the dlq_messages DB path — no failure topic exists,
-    # so no DLQ access for this identity.
+    # Workflow execution worker: ZERO ACL rules (S16-27, the single-publisher
+    # wiring) — the chart pins this role's outbox publisher off, so no Write
+    # rules: step-ready / run-finished are declared surfaces with no in-app
+    # producer (kafka-topics.md), run-resumed / run-rejected are delivered by
+    # the api identity. The CR stays: the role still authenticates via SCRAM
+    # under this identity (broker-side client attribution + audit trail).
+    # (S16-28 trimmed the unused Read rules + the group Read rule — no in-app
+    # Kafka consumer; the run journey is DB-polling driven.)
+    'agentflow-workflow-worker': set(),
+    # Ingestion worker: Read ingestion-requested + its own group. The indexed
+    # Write rule moved to the api identity (S16-27 — the single publisher
+    # delivers the event this role enqueues through the outbox). Failure
+    # events go to the dlq_messages DB path — no failure topic exists, so no
+    # DLQ access for this identity.
     'agentflow-ingestion-worker': {
         rule(TOPIC, 'agentflow.document.ingestion-requested.v1', ['Read']),
-        rule(TOPIC, 'agentflow.document.indexed.v1', ['Write']),
         rule(GROUP, 'agentflow.ingestion-worker', ['Read']),
     },
     # Smoke identity (consumed by the S15-48 smoke Job): the correlation topic
@@ -294,8 +305,15 @@ for path, doc in documents:
         fail('%s (%s): authorization.type must be simple, got %r'
              % (path, name, authorization.get('type')))
     acls = authorization.get('acls')
-    if not isinstance(acls, list) or not acls:
-        fail('%s (%s): authorization.acls must be a non-empty list' % (path, name))
+    # S16-27: an EMPTY acls list is legitimate for an identity whose pinned set
+    # is empty (the workflow-worker identity under the single-publisher wiring —
+    # the CR stays for SCRAM client attribution). The pin comparison below is
+    # the enforcement: a non-empty pinned set with an empty list fails as
+    # missing rules; a rule planted on the zero-ACL identity fails as an
+    # unexpected ACL.
+    if not isinstance(acls, list):
+        fail('%s (%s): authorization.acls must be a list (possibly empty — '
+             'only for an identity whose pinned set is empty)' % (path, name))
         continue
 
     actual = set()
@@ -549,6 +567,13 @@ plant_user_edit "$PLANT" agentflow-api.yaml \
   "doc['spec']['authorization']['acls'][0]['operations'].append('Create')"
 plant_and_expect_rejection "$PLANT" "Create operation on a runtime identity"
 
+# 10. A Write rule planted on the zero-ACL workflow-worker identity (S16-27 —
+#     the empty pin must stay fail-capable).
+PLANT="$(plant_base_dir plant-zero-acl-write)"
+plant_user_edit "$PLANT" agentflow-workflow-worker.yaml \
+  "doc['spec']['authorization']['acls'].append({'resource': {'type': 'topic', 'name': 'agentflow.workflow.run-requested.v1', 'patternType': 'literal'}, 'operations': ['Write']})"
+plant_and_expect_rejection "$PLANT" "Write rule on the zero-ACL workflow-worker identity"
+
 # ---------------------------------------------------------------------------
 # The real gate over the working tree.
 # ---------------------------------------------------------------------------
@@ -563,6 +588,6 @@ run_user_checks "$ROOT_NATIVE" || fail "Kafka users check failed"
 echo
 echo "==> KAFKA USERS GATE: PASS"
 log "five KafkaUser identities (api / workflow-worker / ingestion-worker / smoke / operations) — SCRAM-SHA-512 + the simple authorizer, namespace agentflow-kafka, strimzi.io/cluster association; no credential material in Git"
-log "the ACL matrix is pinned per identity; runtime/smoke identities literal-only; operations pinned to the agentflow. prefix; no wildcard ACL, no DLQ access for runtime identities, no topic-creation or mutation operations for runtime identities"
+log "the ACL matrix is pinned per identity — S16-27 single publisher: the api identity holds the Write rule of every produced topic, the workflow-worker identity pins an empty rule set (the CR stays for SCRAM client attribution); runtime/smoke identities literal-only; operations pinned to the agentflow. prefix; no wildcard ACL, no DLQ access for runtime identities, no topic-creation or mutation operations for runtime identities"
 log "every literal topic/group name cross-checked against the catalogue (docs/architecture/kafka-topics.md) — S15-48 declared the smoke topic/group there (the reservation sets are now empty); the Kafka CR enables the User Operator"
-log "self-tests reject all nine plantings (wildcard, auth flip, planted password, DLQ write, group on API, runtime prefix, deleted identity, ops wildcard, Create op)"
+log "self-tests reject all ten plantings (wildcard, auth flip, planted password, DLQ write, group on API, runtime prefix, deleted identity, ops wildcard, Create op, Write on the zero-ACL workflow-worker identity)"

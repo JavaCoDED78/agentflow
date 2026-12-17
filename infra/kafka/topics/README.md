@@ -30,15 +30,20 @@ namespace (`agentflow-kafka`) — where these CRs live.
 Source of truth for names/keys/owners: [`kafka-topics.md`](../../../docs/architecture/kafka-topics.md)
 ("The topics" + "Partition key" + "Consumer groups and owners"). The plan §7
 table lists six topics; the catalogue is the evolved contract (S11-05 added
-`run-resumed`/`run-rejected`), so all eight declared topics are the ones the
-application actually produces/consumes.
+`run-resumed`/`run-rejected`) — eight declared topics. "Declared" is not
+"produced": the application produces five of them today (`run-requested`,
+`run-resumed`, `run-rejected`, `ingestion-requested`, `indexed`), while
+`step-ready` / `run-cancelled` / `run-finished` are a declared surface with
+no in-app producer, and no in-app Kafka consumer exists for the four
+`agentflow.workflow.*` topics — the run journey is DB-polling driven
+(S16-26 / S16-27; catalogue correction record).
 
 | CR (`metadata.name`) | Topic (`spec.topicName`) | Partition key | Producer → consumer | Partitions |
 |---|---|---|---|---|
 | `agentflow-workflow-run-requested-v1` | `agentflow.workflow.run-requested.v1` | `tenantId:runId` | API/outbox → workflow execution worker | 3 |
-| `agentflow-workflow-step-ready-v1` | `agentflow.workflow.step-ready.v1` | `tenantId:runId` | workflow engine → workflow execution worker | 3 |
-| `agentflow-workflow-run-cancelled-v1` | `agentflow.workflow.run-cancelled.v1` | `tenantId:runId` | API/outbox → workflow execution worker | 3 |
-| `agentflow-workflow-run-finished-v1` | `agentflow.workflow.run-finished.v1` | `tenantId:runId` | workflow execution worker → downstream | 3 |
+| `agentflow-workflow-step-ready-v1` | `agentflow.workflow.step-ready.v1` | `tenantId:runId` | workflow engine → workflow execution worker — **declared surface**: no in-app producer or consumer today (`S16-26` / `S16-27`; [catalogue](../../../docs/architecture/kafka-topics.md)) | 3 |
+| `agentflow-workflow-run-cancelled-v1` | `agentflow.workflow.run-cancelled.v1` | `tenantId:runId` | API/outbox → workflow execution worker — **declared surface**: no in-app producer or consumer today (`S16-26` / `S16-27`; [catalogue](../../../docs/architecture/kafka-topics.md)) | 3 |
+| `agentflow-workflow-run-finished-v1` | `agentflow.workflow.run-finished.v1` | `tenantId:runId` | workflow execution worker → downstream — **declared surface**: no in-app producer or consumer today (`S16-26` / `S16-27`; [catalogue](../../../docs/architecture/kafka-topics.md)) | 3 |
 | `agentflow-workflow-run-resumed-v1` | `agentflow.workflow.run-resumed.v1` | `tenantId:runId` | workflow execution worker (approval) → downstream | 3 |
 | `agentflow-workflow-run-rejected-v1` | `agentflow.workflow.run-rejected.v1` | `tenantId:runId` | workflow execution worker (decision/expiry) → downstream | 3 |
 | `agentflow-document-ingestion-requested-v1` | `agentflow.document.ingestion-requested.v1` | `tenantId:documentId` | API/outbox → ingestion worker | 3 |

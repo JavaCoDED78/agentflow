@@ -56,15 +56,19 @@ honest caveat (`S16-26`): for the four `agentflow.workflow.*` topics
 (`run-requested` / `step-ready` / `run-cancelled` / `run-finished`) no in-app Kafka
 consumer exists today; the run journey is driven by DB polling and the topic surface
 is declared/provisioned (see the consumer-groups note below). The producer column
-names the module that publishes it through the outbox (`ADR-004`). Every catalogue
-topic has exactly one `.dlq` counterpart — the DLQ mirror below.
+names the module that publishes it through the outbox (`ADR-004`) — with the mirror
+caveat (`S16-27`): for `step-ready` / `run-cancelled` / `run-finished` no in-app
+producer exists today; the outbox carries only `run-requested` / `run-resumed` /
+`run-rejected` plus the ingestion leg, and those three are a declared surface (see
+the correction record below). Every catalogue topic has exactly one `.dlq`
+counterpart — the DLQ mirror below.
 
 | Topic (name · `vN`) | Aggregate | Partition key | Producer → Consumer | Purpose |
 |---|---|---|---|---|
 | `agentflow.workflow.run-requested.v1` | `workflow_run` (`runId`) | `tenantId:runId` | API/outbox → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface (consumer-groups note) | A new run has been created and committed to PostgreSQL; it is ready to be scheduled (`S06-05`). |
-| `agentflow.workflow.step-ready.v1` | `workflow_run` (`runId`) | `tenantId:runId` | workflow engine → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface (consumer-groups note) | The next step of a run is ready to execute. |
-| `agentflow.workflow.run-cancelled.v1` | `workflow_run` (`runId`) | `tenantId:runId` | API/outbox → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface (consumer-groups note) | A run cancellation was requested and committed; the run must stop on a safe boundary. |
-| `agentflow.workflow.run-finished.v1` | `workflow_run` (`runId`) | `tenantId:runId` | workflow execution worker → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface (consumer-groups note) | A run reached a terminal state (`SUCCEEDED` / `FAILED`), including an ambiguous external-call outcome. |
+| `agentflow.workflow.step-ready.v1` | `workflow_run` (`runId`) | `tenantId:runId` | workflow engine → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface (consumer-groups note); **no in-app producer** — declared surface (`S16-27`; [`ADR-033`](../adr/ADR-033-single-trace-continuity.md), [S16-21 plan](../superpowers/plans/2026-12-14-s16-21-single-trace-continuity.md)) | The next step of a run is ready to execute. |
+| `agentflow.workflow.run-cancelled.v1` | `workflow_run` (`runId`) | `tenantId:runId` | API/outbox → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface (consumer-groups note); **no in-app producer** — declared surface (`S16-27`; [`ADR-033`](../adr/ADR-033-single-trace-continuity.md), [S16-21 plan](../superpowers/plans/2026-12-14-s16-21-single-trace-continuity.md)) | A run cancellation was requested and committed; the run must stop on a safe boundary. |
+| `agentflow.workflow.run-finished.v1` | `workflow_run` (`runId`) | `tenantId:runId` | workflow execution worker → **no in-app consumer** — the run journey is DB-polling driven; declared/provisioned surface (consumer-groups note); **no in-app producer** — declared surface (`S16-27`; [`ADR-033`](../adr/ADR-033-single-trace-continuity.md), [S16-21 plan](../superpowers/plans/2026-12-14-s16-21-single-trace-continuity.md)) | A run reached a terminal state (`SUCCEEDED` / `FAILED`), including an ambiguous external-call outcome. |
 | `agentflow.workflow.run-resumed.v1` | `workflow_run` (`runId`) | `tenantId:runId` | workflow execution worker (approval decision) → downstream | A human approved a `HUMAN_APPROVAL` gate; the run left `WAITING_FOR_APPROVAL` and continues (`S11-05`). |
 | `agentflow.workflow.run-rejected.v1` | `workflow_run` (`runId`) | `tenantId:runId` | workflow execution worker (approval decision / expiry sweep) → downstream | A human rejected or an approval expired at a `HUMAN_APPROVAL` gate; the run and the gated step failed without the side effect ever executing (`S11-05`). The payload `cause` is `REJECTED` or `EXPIRED`. |
 | `agentflow.document.ingestion-requested.v1` | `document` (`documentId`) | `tenantId:documentId` | API/outbox → **ingestion** worker | A document is committed and ready to be extracted → chunked → embedded → indexed (`S06-05`). |
@@ -251,7 +255,18 @@ Notes:
   rejected the Kafka-consumer option, so no sanctioned consumer path existed).
   The topics remain a declared KafkaTopic surface (untouched); re-adding an
   ACL consumer is one reviewed PR landing the rules + the gate pin + the
-  matrix row together.
+  matrix row together. **Update (`S16-27`, 2026-12-17):** the producer side of
+  the same divergence is corrected here — the Producer column named producers
+  that do not exist in code: nothing under `apps/agentflow-app/src` enqueues
+  `step-ready` / `run-cancelled` / `run-finished` (the outbox carries
+  `run-requested` / `run-resumed` / `run-rejected` plus the ingestion leg; the
+  cancel endpoint transitions the DB without enqueueing). Those three rows are
+  now marked a declared surface — no in-app producer today; the DB-polling
+  decision stands and the revisit stays event-driven-worker territory
+  ([`ADR-033`](../adr/ADR-033-single-trace-continuity.md),
+  [S16-21 plan](../superpowers/plans/2026-12-14-s16-21-single-trace-continuity.md)).
+  The mirror surfaces (`events/README.md`, `module-api.md`, `infra/kafka/topics/`)
+  carry the same marking.
 - **Workers are a separate runtime role from the API.** The API pods never consume
   worker topics (`infra` / deployment rule); the worker Deployment is scaled
   independently.

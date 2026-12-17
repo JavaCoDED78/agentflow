@@ -101,6 +101,16 @@ spec:
               value: {{ printf "agentflow-%s" $role | quote }}
             {{- end }}
           {{- end }}
+          {{- if and $.Values.kafka.enabled $cfg.args }}
+          # Single-publisher wiring (S16-27): the api role is the only outbox publisher
+          # in a kafka-wired deploy. Spring command-line args outrank the env/yml
+          # property sources — the worker roles pin the publisher off, the api role
+          # keeps the kubernetes profile default (true). Deliberately not an
+          # AGENTFLOW_KAFKA_* env key: the render gates bind every such key in the
+          # profile (scripts/check-helm-kafka.sh Gate 6).
+          args:
+            {{- toYaml $cfg.args | nindent 12 }}
+          {{- end }}
           startupProbe:
             httpGet:
               path: {{ $.Values.probes.startup.httpGet.path | quote }}

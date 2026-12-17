@@ -554,6 +554,7 @@ When `enabled: true`, for every runtime role the chart renders:
 | Deployment `env` | `AGENTFLOW_KAFKA_CLIENT_ID` = `agentflow-<role>` — the KafkaUser identity name, per role, never shared (broker-side attribution matches the SCRAM identity and the audit trail) |
 | Deployment `envFrom` | two REQUIRED name-only refs per role: `<credentialsSecretPrefix>-<role>-credentials` (the mirrored KafkaUser Secret — key `AGENTFLOW_KAFKA_SASL_JAAS_CONFIG`, the ready-made SCRAM JAAS config) and `truststorePasswordSecretRef` (the truststore integrity password — public CA material, not a Kafka credential) |
 | Deployment `volumes` | `kafka-ca` — the `truststoreSecretRef` Secret projected read-only (`ca.p12` → `/etc/agentflow/kafka-ca/ca.p12`); only the file is projected, the password arrives via `envFrom` |
+| Deployment `args` | The per-role publisher-off Spring arg (`--agentflow.kafka.producer.enabled=false`) for the worker roles — the single-publisher wiring (S16-27): the outbox claim is topic-agnostic, so a kafka-wired deploy runs exactly ONE publisher (the api role, which keeps the kubernetes profile default); command-line args outrank the env/yml property sources, so the profile needs no edit and no `AGENTFLOW_KAFKA_*` key is added (every such key is gate-bound — `check-helm-kafka.sh` Gate 6). Rendered only when `kafka.enabled` — the default render carries no Kafka wiring |
 
 The mirrors are created in the release namespace by
 [`kafka-provision-k8s.sh`](../../scripts/kafka-provision-k8s.sh) (the S15-29 mirror pattern —
@@ -570,9 +571,14 @@ out after a SCRAM rotation — the drift is then completed by a rollout restart)
 
 `enabled: true` means the mirrors exist — the refs are REQUIRED, so a missing mirror leaves the
 pod in `CreateContainerConfigError` (the fail-loud posture for a persistent config error, never
-a silent fallback). The local overlay (`values-local.yaml`) keeps `kafka.enabled: false` — the
-local kind demo render proves the probes and the pod contract, never a live message flow (the
-publisher bean stays off).
+a silent fallback). The local overlay (`values-local.yaml`) deploys the Strimzi stack (`kafka.enabled: true`,
+the S16-08 clean-room contract) but keeps every publisher off — the
+`AGENTFLOW_KAFKA_PRODUCER_ENABLED: "false"` key governs the api role and the chart's per-role
+publisher-off args govern the worker roles — so the local kind demo render proves the probes
+and the pod contract, never a live message flow. Under the single-publisher wiring (S16-27)
+the api role is the only role whose outbox publisher runs in a kafka-wired deploy — the
+[`kafka-kubernetes.md`](../architecture/kafka-kubernetes.md) §5 matrix carries the full
+identity story.
 
 The app-side contract (`application-kubernetes.yml`, bound onto the typed
 `agentflow.kafka.*`):

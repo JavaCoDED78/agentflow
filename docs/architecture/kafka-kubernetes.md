@@ -166,9 +166,9 @@ Strimzi Operator/CRD Ready
 
 | Identity | Role | Reads | Writes | Consumer group (read) |
 |---|---|---|---|---|
-| `agentflow-api` | API / outbox publisher | — | workflow `run-requested`, `run-cancelled`; document `ingestion-requested` | — (the API role never consumes) |
-| `agentflow-workflow-worker` | workflow execution worker | — (no in-app consumer — the run journey is DB-polling driven; S16-28 trimmed the unused Read rules) | workflow `step-ready`, `run-finished`, `run-resumed`, `run-rejected` | — (group Read trimmed by S16-28 — no in-app consumer) |
-| `agentflow-ingestion-worker` | ingestion worker | document `ingestion-requested` | document `indexed` | `agentflow.ingestion-worker` |
+| `agentflow-api` | API / outbox publisher — the single publisher (S16-27) | — | workflow `run-requested`, `run-resumed`, `run-rejected`; document `ingestion-requested`, `indexed` | — (the API role never consumes) |
+| `agentflow-workflow-worker` | workflow execution worker | — (no in-app consumer — the run journey is DB-polling driven; S16-28 trimmed the unused Read rules) | — (zero rules — S16-27: the single-publisher wiring pins this role's outbox publisher off; `step-ready`/`run-finished` are declared surfaces with no in-app producer, `run-resumed`/`run-rejected` are delivered by the api identity) | — (group Read trimmed by S16-28 — no in-app consumer) |
+| `agentflow-ingestion-worker` | ingestion worker | document `ingestion-requested` | — (S16-27: `indexed` is delivered by the api identity — the single publisher) | `agentflow.ingestion-worker` |
 | `agentflow-smoke` | smoke role (S15-48) | the smoke topic `agentflow.smoke.correlation.v1` (+ `Describe`) | the smoke topic `agentflow.smoke.correlation.v1` | `agentflow.smoke` |
 | `agentflow-operations` | operators (not a runtime role) | everything under `agentflow.` (prefix: `Read`, `Describe`, `DescribeConfigs`) | — | everything under `agentflow.` (prefix) |
 
@@ -191,6 +191,15 @@ Strimzi Operator/CRD Ready
   runtime identity holds topic-creation or mutation operations, and broker-side
   `auto.create.topics.enable: false` (S15-41) makes a write to an undeclared topic fail with
   `UNKNOWN_TOPIC_OR_PARTITION` instead of creating one.
+  Single-publisher wiring (S16-27): the outbox claim is topic-agnostic — any role with a
+  publisher loop can claim any enqueued event — so a kafka-wired deploy runs exactly ONE
+  publisher: the api role (the chart pins the publisher off for the worker roles via per-role
+  Spring command-line args, `roles.<role>.args`). The api identity therefore holds the Write
+  rule of every produced topic, whichever role enqueued it — the ingestion-worker role enqueues
+  `indexed` through the outbox (IngestionService); the api identity delivers it — and the
+  workflow-worker identity holds no ACL rules (the CR stays for SCRAM client attribution).
+  `step-ready` / `run-cancelled` / `run-finished` are declared surfaces with no in-app
+  producer (see the declared-surface annotation in [`kafka-topics.md`](./kafka-topics.md)).
 - **NetworkPolicy (S15-45, landed; extended by S15-46)**: the broker ingress contract is the
   Git-owned manifest `infra/kafka/security/network-policy.yaml` (flow schema:
   `infra/kafka/security/README.md`) — deny-by-default, matched to the **observed** Strimzi
@@ -246,6 +255,11 @@ Strimzi Operator/CRD Ready
   mirror leaves the pod in `CreateContainerConfigError` (the fail-loud posture for a persistent
   config error). The local kind overlay keeps the publisher OFF; the clean-room cluster
   deploys the Strimzi stack separately (D2=1) and the chart render never contains a broker.
+  The single-publisher wiring (S16-27) rides the same render: the api role is the only role
+  whose outbox publisher runs in a kafka-wired deploy — the worker roles render the
+  publisher-off Spring arg (`roles.<role>.args` — command-line args outrank the env/yml
+  property sources, so the profile default needs no edit); the per-role client ids stay
+  distinct (broker-side attribution unchanged).
   Gate: `scripts/check-helm-kafka.sh` (CI `helm-kafka-gate`); the app-side contract lives in
   `docs/deployment/configuration.md` ("Kafka client wiring").
 
@@ -575,7 +589,10 @@ bash scripts/kafka-provision-k8s.sh --namespace <release-ns>
 
 `enabled: true` means the mirrors exist — the refs are REQUIRED, so a missing mirror leaves the
 pod in `CreateContainerConfigError` (fail-loud, never a silent fallback). Run the provision
-script **before** the release deploy.
+script **before** the release deploy. Under the S16-27 single-publisher wiring,
+`AGENTFLOW_KAFKA_PRODUCER_ENABLED` governs the api role's publisher only: the worker roles
+render the publisher-off Spring arg (the chart's `roles.<role>.args`, which outranks this key),
+so the outbound path is the api role's publisher regardless of the overlay posture.
 
 ### Never (the clean-deployment surface)
 
