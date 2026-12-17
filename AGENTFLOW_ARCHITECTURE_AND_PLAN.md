@@ -2699,6 +2699,16 @@ agentflow/
 Результат: исправленная (или аннотированная) таблица consumer groups.
 Приёмка: таблица соответствует коду (или divergence явно помечен как known divergence со ссылкой на решение).
 
+### S16-27 — Producer-side alignment: step-ready/run-cancelled/run-finished have no code producer (P2)
+Действия: зарегистрировано по итогам S16-26 (finding N1): Producer-колонка каталога `docs/architecture/kafka-topics.md` для топиков `step-ready`/`run-cancelled`/`run-finished` (+ KafkaTopic CR-ы и ACL Write rules в `infra/kafka/users/agentflow-workflow-worker.yaml`) описывает продюсеров, которых нет в коде — для этих трёх топиков в `apps/agentflow-app/src` нет ни одного producer-пути (outbox энкулит только `run-requested`/`run-resumed`/`run-rejected` + ingestion leg). Требуется решение: явно пометить declared surface в каталоге (со ссылкой на S16-21 revisit / event-driven-worker territory, возможно ADR) или реализовать продюсеров.
+Результат: Producer-колонка каталога соответствует коду либо declared surface явно помечен.
+Приёмка: каждое producer-утверждение в каталоге подтверждено кодом или явно помечено как declared surface со ссылкой на решение.
+
+### S16-28 — ACL least-privilege review: unused Read/group rules on the agentflow.workflow-worker identity (P1)
+Действия: зарегистрировано по итогам S16-26 (finding N4): identity `agentflow.workflow-worker` (`infra/kafka/users/agentflow-workflow-worker.yaml`, матрица `docs/architecture/kafka-kubernetes.md` §5, gate `scripts/check-kafka-users.sh`) держит Read-правила на 4 workflow-топика + group Read `agentflow.workflow-worker`, которые в данный момент не использует ни один код-путь (in-app consumer отсутствует — run journey driven DB polling); ACL-поверхность provisioned ahead of the consumer implementation. Требуется review: либо trim до least-privilege (с обновлением gate/матрицы/README), либо задокументировать provisioning-ahead rationale.
+Результат: ACL-набор agentflow.workflow-worker соответствует least-privilege либо rationale документально зафиксировано.
+Приёмка: review-решение задокументировано (devlog/ADR); при trim — gate `check-kafka-users.sh` и матрица §5 обновлены и зелёные; при keep — rationale виден в `infra/kafka/users/` README.
+
 **Release gate Sprint 16:** другой разработчик запускает проект с чистого состояния, воспроизводит сценарий, проверяет security/recovery и видит end-to-end trace.
 
 ---

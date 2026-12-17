@@ -207,7 +207,7 @@ The honest map. The closed span-name vocabulary is six names
 | Ingestion | fully linked: `http post /api/v1/knowledge-bases/{knowledgeBaseId}/documents` root → `KafkaMessageDeliverer#deliver` + `DocumentIndexingWorker#handle` → `ResilientEmbeddingModel#embed` + a second `deliver` carrying `causation_id` (spike §3 leg 2, trace `f99ef16024bd31f1e49ab632c28f9272`, 10 spans) | the one place cross-component continuity is complete: the ingestion producers pass `traceparent = null` (`IngestionService.java:380-382`, `DocumentService.java:221` and `:317`), the write-time server span is folded in (`OutboxService.java:77`), the consumer restores it (`DocumentIndexingWorker.java:362-363`) |
 | Model | `ResilientEmbeddingModel#embed` fires in the demo journey (RETRIEVE_CONTEXT); `ResilientChatModel#chat` **never fires** — the demo graph has no chat step (finding G6, spike §5) | the embed span is built without an explicit parent (`ResilientEmbeddingModel.java:323`); on the worker leg it lands under the step span via the current context (WS1) |
 | Persistence | **ABSENT BY DECISION (S16-22, 2026-12-15)** — zero db/jdbc spans across all 411 window traces; no JDBC instrumentation in code or config (finding G5, spike §5/§6); the absence is a deliberate decision recorded in [standards.md §Trace attributes](standards.md#trace-attributes): Boot 4.1.x ships no built-in JDBC spans, adoption would mean a third-party starter outside the BOM or an image-level javaagent, and SQL text/parameters conflict with the closed-attribute discipline | n/a |
-| Consumer | the run journey has **no in-app Kafka consumer** — the worker drives runs by DB polling (`WorkflowWorker.pollOnce` → `findClaimableRuns`, `WorkflowWorker.java:465`/`473`); consumer spans exist only on the ingestion leg (finding G3, spike §5). The `kafka-topics.md:212` consumer-group table diverges from the code — registered follow-up `S16-26` (§7) | n/a |
+| Consumer | the run journey has **no in-app Kafka consumer** — the worker drives runs by DB polling (`WorkflowWorker.pollOnce` → `findClaimableRuns`, `WorkflowWorker.java:465`/`473`); consumer spans exist only on the ingestion leg (finding G3, spike §5). The `kafka-topics.md` consumer-group table has been corrected to match this code reality — `S16-26` landed 2026-12-16 (§7, §8) | n/a |
 
 Step-span attributes (WS1): `agentflow.step.type` — the closed `WorkflowNodeTypeRegistry`
 vocabulary (`RETRIEVE_CONTEXT` / `LLM_PLAN` / `TOOL_CALL` / `HUMAN_APPROVAL` / `LLM_EVALUATE` /
@@ -332,14 +332,17 @@ external client parent when the client supplied the traceparent (same trace ID, 
    spans** (D1 = C): `WorkflowWorker#executeStep` and `BoundedToolExecutor#execute`. The
    divergence note stays on record: the plan text assumed instrumentation that no earlier task
    built.
-2. **`docs/architecture/kafka-topics.md:212` consumer-group table vs code — still divergent.**
-   The table documents `agentflow.workflow-worker` consuming `run-requested` / `step-ready` /
+2. **`docs/architecture/kafka-topics.md` consumer-group table vs code — resolved by S16-26.**
+   The table documented `agentflow.workflow-worker` consuming `run-requested` / `step-ready` /
    `run-cancelled` / `run-finished`; in code nothing consumes those topics in-app — the run
    journey is DB-polling driven (the topics are produced by the outbox and exercised only by IT
-   test consumers). Live proof: the spike's failure run reached terminal state while the delivery
-   span proves publish-only Kafka activity, and the pickup timing aligned with the poll cycle,
-   not event arrival (spike §9.2). Fixing the table is out of S16-06 scope (D1 = C) → registered
-   follow-up `S16-26`.
+   test consumers). The divergence was real. Live proof: the spike's failure run reached terminal
+   state while the delivery span proves publish-only Kafka activity, and the pickup timing aligned
+   with the poll cycle, not event arrival (spike §9.2). Fixing the table was out of S16-06 scope
+   (D1 = C) → registered follow-up `S16-26`, which has now landed (2026-12-16): the consumer-group
+   table — and the events catalog mirror plus the main catalogue's Consumer column — now state the
+   code reality. The divergence note stays on record: the catalogue had described a consumer the
+   code never had.
 
 ## 8. Registered follow-ups
 
@@ -353,7 +356,7 @@ Registered in [`AGENTFLOW_ARCHITECTURE_AND_PLAN.md`](../../AGENTFLOW_ARCHITECTUR
 | `S16-23` | P1 | **LANDED (S16-23, 2026-12-16):** scheduled-task observations suppressed by default — `management.observations.enable.tasks.scheduled.execution: false` in the base `application.yml` (all profiles, config-as-code); one observation name covers all four `@Scheduled` schedulers; window searches no longer flooded by scheduler ticks (P3: task-root share 54.0% → 0%); diagnostics re-enable with `=true` | spike F1 / §6 |
 | `S16-24` | P1 | **LANDED (S16-24, 2026-12-16):** a malformed (non-UUID) `Idempotency-Key` header on create-run renders 400 Problem Details (`error_class: validation`, `retryable: false`) instead of an unclassified 500 — guarded parse in `WorkflowRunController.resolveKey`; a blank header stays absent (body-key fallback); the valid UUID path is unchanged (live probes: 400 / 202 / 202) | spike F3 / §4 |
 | `S16-25` | P1 | **LANDED (S16-25, 2026-12-16):** failure-path log lines carry the run/step identifiers in the message body (the worker's "run {} step {} …" convention; the pinned five-key MDC whitelist untouched) — WARN for permanent faults (throwing, decided domain outcomes, execution-limit breaches) and the run-level `run.failed` closure, INFO for transient RETRY_WAIT parks; the log-free `StepFailureClassifier`'s DEBUG line is replaced by the caller-side superset lines; never raw exception text, never `tenantId` | spike F4 / §4 |
-| `S16-26` | P2 | `kafka-topics.md` consumer-group table correction (line 212 vs DB-polling code) | plan §4.2 / spike §9.2 |
+| `S16-26` | P2 | **LANDED (S16-26, 2026-12-16):** the `kafka-topics.md` consumer-group table (and the events catalog mirror + the main catalogue's Consumer column) corrected to the code reality — no in-app consumer for the four `agentflow.workflow.*` topics; the run journey is DB-polling driven, the surface is declared/provisioned, decision links recorded | plan §4.2 / spike §9.2 |
 
 Findings F2 (unnamed error-path spans), F5 (the graph validator does not check tool-registry
 membership at pin/activate time) and F6 (empty `rootTraceName` on run-create traces) are recorded
