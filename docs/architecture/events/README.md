@@ -124,7 +124,7 @@ catalog.
 
 | Consumer group | Consumes | Owning module | Re-checks ownership against PostgreSQL |
 |---|---|---|---|
-| `agentflow.workflow-worker` | declared/provisioned surface — **no in-app consumer**: `run-requested`, `step-ready`, `run-cancelled`, `run-finished` (run journey DB-polling driven) | `workflowexecution` (the worker role) | n/a — no runtime consumer |
+| `agentflow.workflow-worker` (group ACL trimmed by S16-28 — no in-app consumer; the topics remain a declared surface) | declared/provisioned surface — **no in-app consumer**: `run-requested`, `step-ready`, `run-cancelled`, `run-finished` (run journey DB-polling driven) | `workflowexecution` (the worker role) | n/a — no runtime consumer |
 | `agentflow.ingestion-worker` | `ingestion-requested` | `ingestion` (the worker role) | yes |
 | `agentflow.run-await` / API poller | `indexed` (downstream) | `workflowexecution` / API | yes |
 | `agentflow.dlq` (S06-11) | per-topic dead letters | `messaging` (`DlqService`) | n/a — investigation only |

@@ -4,17 +4,18 @@
 # docs/architecture/kafka-kubernetes.md §5). The ACL set is derived from the
 # catalogue, never invented here (kafka-topics.md is the source of truth):
 #
-# - READ  = the catalogue's consumer-group table for `agentflow.workflow-worker`
-#           ("Consumer groups and owners"): run-requested, step-ready,
-#           run-cancelled, run-finished.
 # - WRITE = the topics the catalogue attributes production to the workflow
 #           engine / execution worker: step-ready, run-finished, run-resumed,
 #           run-rejected.
-#   step-ready and run-finished are both consumed and produced by this role,
-#   so those two topics carry one rule with [Read, Write]; the rest are
-#   single-operation rules.
-# - group READ for `agentflow.workflow-worker` — this role's own group only
-#   ("each consumer role is allowed access to its own consumer groups only").
+# - No Read rules, no group rule: no in-app Kafka consumer exists — the run
+#           journey is DB-polling driven (WorkflowWorker.pollOnce →
+#           findClaimableRuns), and ADR-033 rejected the Kafka-consumer
+#           option. S16-28 (2026-12-17) trimmed the unused Read rules and
+#           the group Read rule (least privilege; ADR-030 §7 deny-by-default).
+# - Re-add procedure: when a consumer lands, re-add the rules here + the gate
+#           pin (scripts/check-kafka-users.sh) + the matrix row
+#           (docs/architecture/kafka-kubernetes.md §5) in one reviewed PR.
+#           The sibling producer-side review of the Write rules is S16-27.
 #
 # No DLQ access (bounded investigation scope of the operations identity), no
 # topic-creation surface (auto.create.topics.enable=false + no Create ACL), no
@@ -36,32 +37,20 @@ spec:
   authorization:
     type: simple
     acls:
-      # Consumed (group table) + produced (catalogue producers).
-      - resource:
-          type: topic
-          name: agentflow.workflow.run-requested.v1
-          patternType: literal
-        operations:
-          - Read
+      # Produced by the workflow engine / execution worker (catalogue
+      # producers); the unused Read/group rules were trimmed by S16-28
+      # (no in-app consumer — the run journey is DB-polling driven).
       - resource:
           type: topic
           name: agentflow.workflow.step-ready.v1
           patternType: literal
         operations:
-          - Read
           - Write
-      - resource:
-          type: topic
-          name: agentflow.workflow.run-cancelled.v1
-          patternType: literal
-        operations:
-          - Read
       - resource:
           type: topic
           name: agentflow.workflow.run-finished.v1
           patternType: literal
         operations:
-          - Read
           - Write
       # Produced by the workflow engine (S06-06 / S06-07).
       - resource:
@@ -76,10 +65,3 @@ spec:
           patternType: literal
         operations:
           - Write
-      # This role's own consumer group only.
-      - resource:
-          type: group
-          name: agentflow.workflow-worker
-          patternType: literal
-        operations:
-          - Read

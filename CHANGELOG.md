@@ -288,6 +288,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- **S16-28 — ACL least-privilege trim: the workflow-worker identity keeps no unused Read/group rules — the KafkaUser CR, the gate pin, the matrix row and the catalogue surfaces now describe the Write-only reality, with the re-add procedure on the page** — [detailed](docs/devlog/sprint-16-e2e-documentation-release-candidate.md#s16-28--acl-least-privilege-trim-the-workflow-worker-identity-keeps-no-unused-readgroup-rules--the-kafkauser-cr-the-gate-pin-the-matrix-row-and-the-catalogue-surfaces-now-describe-the-write-only-reality-with-the-re-add-procedure-on-the-page-p1)
 - **Temurin base-image follow-up — CVE-2026-136270: the temporary build-time glibc upgrade replaces the waiver** — [detailed](docs/devlog/sprint-15-containers-helm-kubernetes-gitops.md#temurin-base-image-follow-up--cve-2026-136270-the-temporary-build-time-glibc-upgrade-replaces-the-waiver)
 - **S14-11 — Dependency CVE fixes for the security gate (follow-up)** — [detailed](docs/devlog/sprint-14-resilience.md#s14-11-follow-up--dependency-cve-fixes-the-scan-gate-now-passes)
 - **tenant is resolved from the verified TenantContext at every business endpoint** — [detailed](docs/adr/ADR-026-tenant-context-http-edges.md)

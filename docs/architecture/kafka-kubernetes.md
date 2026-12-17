@@ -167,7 +167,7 @@ Strimzi Operator/CRD Ready
 | Identity | Role | Reads | Writes | Consumer group (read) |
 |---|---|---|---|---|
 | `agentflow-api` | API / outbox publisher | — | workflow `run-requested`, `run-cancelled`; document `ingestion-requested` | — (the API role never consumes) |
-| `agentflow-workflow-worker` | workflow execution worker | workflow `run-requested`, `run-cancelled`, `step-ready`, `run-finished` | workflow `step-ready`, `run-finished`, `run-resumed`, `run-rejected` | `agentflow.workflow-worker` |
+| `agentflow-workflow-worker` | workflow execution worker | — (no in-app consumer — the run journey is DB-polling driven; S16-28 trimmed the unused Read rules) | workflow `step-ready`, `run-finished`, `run-resumed`, `run-rejected` | — (group Read trimmed by S16-28 — no in-app consumer) |
 | `agentflow-ingestion-worker` | ingestion worker | document `ingestion-requested` | document `indexed` | `agentflow.ingestion-worker` |
 | `agentflow-smoke` | smoke role (S15-48) | the smoke topic `agentflow.smoke.correlation.v1` (+ `Describe`) | the smoke topic `agentflow.smoke.correlation.v1` | `agentflow.smoke` |
 | `agentflow-operations` | operators (not a runtime role) | everything under `agentflow.` (prefix: `Read`, `Describe`, `DescribeConfigs`) | — | everything under `agentflow.` (prefix) |
@@ -181,7 +181,8 @@ Strimzi Operator/CRD Ready
   topics are `agentflow.document.<name>.v1`; the gate pins the full names. Boundaries the matrix
   encodes (all gate-enforced): no wildcard `*` ACL for runtime identities — only
   `agentflow-operations` holds a pattern, pinned to the namespace-bounded `agentflow.` prefix; each
-  consumer role is scoped to its own group; failure events go to the `dlq_messages` DB path (no
+  consumer role is scoped to its own group (the workflow-worker role holds no group ACL — no
+  in-app consumer, trimmed by S16-28); failure events go to the `dlq_messages` DB path (no
   failure topic exists, so no runtime identity has DLQ access — the `.dlq` topics are the
   operations identity's bounded investigation scope); the smoke topic is declared by
   S15-48 (`agentflow.smoke.correlation.v1` — single partition, short retention, no DLQ

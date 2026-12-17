@@ -213,7 +213,7 @@ member of a group, and a committed offset is per-group.
 
 | Consumer group | Consumes | Owning module | Re-checks ownership against PostgreSQL |
 |---|---|---|---|
-| `agentflow.workflow-worker` (group identity provisioned on the ACL surface) | declared/provisioned surface — **no in-app consumer**: `run-requested`, `step-ready`, `run-cancelled`, `run-finished`; the run journey is DB-polling driven (`WorkflowWorker.pollOnce` → `findClaimableRuns`, gate `agentflow.worker.loop-enabled`) | `workflowexecution` (the worker role) | n/a — no runtime consumer |
+| `agentflow.workflow-worker` (group ACL trimmed by S16-28 — no in-app consumer; the topics remain a declared surface) | declared/provisioned surface — **no in-app consumer**: `run-requested`, `step-ready`, `run-cancelled`, `run-finished`; the run journey is DB-polling driven (`WorkflowWorker.pollOnce` → `findClaimableRuns`, gate `agentflow.worker.loop-enabled`) | `workflowexecution` (the worker role) | n/a — no runtime consumer |
 | `agentflow.ingestion-worker` | `ingestion-requested` | `ingestion` (the worker role) | yes |
 | `agentflow.run-await` / API poller | `indexed` (downstream) | `workflowexecution` / API | yes |
 | `agentflow.dlq` (S06-11) | per-topic dead letters | `messaging` (`DlqService`) | n/a — investigation only |
@@ -245,7 +245,13 @@ Notes:
   arrival ([spike report §9.2](../superpowers/plans/2026-12-14-s16-06-spike-report.md),
   [S16-06 plan §4.2](../superpowers/plans/2026-12-14-s16-06-tracing-walkthrough.md)). The
   workflow topics are exercised only by IT test consumers, and those exercise
-  `run-requested` only.
+  `run-requested` only. **Update (`S16-28`, 2026-12-17):** the ACL-surface
+  sentence above is historical — S16-28 trimmed the identity's unused Read
+  rules and its group Read rule (least privilege, ADR-030 §7; ADR-033
+  rejected the Kafka-consumer option, so no sanctioned consumer path existed).
+  The topics remain a declared KafkaTopic surface (untouched); re-adding an
+  ACL consumer is one reviewed PR landing the rules + the gate pin + the
+  matrix row together.
 - **Workers are a separate runtime role from the API.** The API pods never consume
   worker topics (`infra` / deployment rule); the worker Deployment is scaled
   independently.
