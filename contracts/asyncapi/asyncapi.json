@@ -1,0 +1,598 @@
+{
+  "asyncapi": "3.1.0",
+  "info": {
+    "title": "AgentFlow asynchronous event contract",
+    "version": "1.0.0",
+    "description": "Machine-readable AsyncAPI description of the AgentFlow asynchronous (Kafka) contract: the eight business topics, the event envelope every record carries, the message keys, the wire headers and a producer/consumer side verified against the code. Reading guide, scope notes (the DLQ mirrors and the smoke topic are deliberately NOT channels) and the code-verified cross-check table: `contracts/asyncapi/README.md`.\n\n- Topic catalogue (source of truth for names, partition keys, owners, retention): `docs/architecture/kafka-topics.md`.\n- Envelope every record carries: `contracts/events/json-schema/envelope-v1.json` (see also `contracts/events/README.md`).\n- Per-event payload schemas: `contracts/events/json-schema/`, linked per message via the `x-payload-schema` extension; the three declared-surface events are pending (S16-30).\n- Decisions: ADR-002 (PostgreSQL is the source of truth), ADR-003 (at-least-once + idempotency), ADR-004 (transactional outbox), ADR-030 (Kafka on Kubernetes), ADR-033 (single-trace continuity / the DB-polling worker decision), ADR-034 (event aggregate-type vocabulary) \u2014 `docs/adr/`.\n\nDelivery is **at-least-once with idempotent consumers; exactly-once is never promised** (invariant 3; ADR-003). `tenantId` in the envelope, the partition keys and the headers is **correlation/routing only \u2014 never an authorization source** (invariant 1). No secret, full prompt or full document in payloads or headers (invariants 7/8)."
+  },
+  "servers": {
+    "agentflow-kafka": {
+      "host": "agentflow-kafka-kafka-bootstrap:9093",
+      "protocol": "kafka",
+      "summary": "The AgentFlow Kafka cluster \u2014 one internal TLS+SASL listener.",
+      "description": "The declared cluster surface. The Strimzi `Kafka` CR (`infra/kafka/cluster/kafka.yaml`, cluster name `agentflow-kafka`, `:126`) exposes exactly ONE client listener \u2014 `tls`: internal type, port 9093, TLS enabled, SCRAM-SHA-512 authentication (`infra/kafka/cluster/kafka.yaml:149-154`). Clients connect through the generated bootstrap Service `agentflow-kafka-kafka-bootstrap` on port 9093 and speak SASL_SSL (TLS encryption + SCRAM-SHA-512 authentication); no plaintext listener exists on the cluster (`infra/kafka/cluster/kafka.yaml:32-33,41-44`). No credential material appears in this document (invariant 8). Local development uses the Compose `messaging` profile instead: a PLAINTEXT single-node KRaft broker advertised as `kafka:9092` (INTERNAL) / `localhost:10092` (EXTERNAL) (`infra/compose/docker-compose.yml:170-183`); the app reads its bootstrap servers from `AGENTFLOW_KAFKA_BOOTSTRAP` (`apps/agentflow-app/src/main/resources/application-local.yml:67`, `application-kubernetes.yml:73`)."
+    }
+  },
+  "channels": {
+    "agentflow.workflow.run-requested.v1": {
+      "summary": "A new run has been created and committed to PostgreSQL; it is ready to be scheduled (S06-05).",
+      "description": "Partition key `tenantId:runId` (stable aggregate key \u2014 docs/architecture/kafka-topics.md:183-209). Producer: `RunService` through the transactional outbox (send operation `sendRunRequested`; ADR-004). Consumer: NO in-app Kafka consumer \u2014 the run journey is DB-polling driven; declared/provisioned surface (docs/architecture/kafka-topics.md:55-58,220; ADR-033). Topic sizing/config pinned by the `KafkaTopic` CR (`infra/kafka/topics/workflow-topics.yaml:42-57`); `replicas` deliberately absent \u2014 profile inheritance (`infra/kafka/topics/README.md:101-114`).",
+      "address": "agentflow.workflow.run-requested.v1",
+      "bindings": {
+        "kafka": {
+          "topic": "agentflow.workflow.run-requested.v1",
+          "partitions": 3,
+          "topicConfiguration": {
+            "cleanup.policy": [
+              "delete"
+            ],
+            "retention.ms": 604800000,
+            "retention.bytes": 536870912,
+            "max.message.bytes": 262144
+          },
+          "bindingVersion": "0.5.0"
+        }
+      },
+      "messages": {
+        "RunRequested": {
+          "name": "RunRequested",
+          "title": "workflow.run.requested.v1",
+          "summary": "A new run has been created and committed to PostgreSQL; it is ready to be scheduled (S06-05).",
+          "description": "eventType `workflow.run.requested.v1` \u2014 producer literal, code-verified (`apps/agentflow-app/src/main/java/com/example/agentflow/workflowexecution/application/RunService.java:580`). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`); the typed payload is described by `../events/json-schema/workflow.run.requested.v1.payload.json` (`x-payload-schema`). Correlation-only headers \u2014 never an authorization input (invariant 1). No secret, full prompt or full document in payload or headers (invariants 7/8).",
+          "contentType": "application/json",
+          "headers": {
+            "type": "object",
+            "description": "Correlation-only wire headers. The producer writes exactly these three keys (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/worker/KafkaMessageDeliverer.java:356-361`); the consumer reads exactly these three (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/worker/DocumentIndexingWorker.java:356-358`); only these keys ever cross the Kafka boundary (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/application/CorrelationHeaders.java:85-86`). Every field is OPTIONAL \u2014 the producer emits only non-blank values (`CorrelationHeaders.java:61-63,73-76`). Correlation data only \u2014 never a secret, full prompt or full document (invariants 7/8) and never an authorization input (invariant 1). The envelope BODY carries its own `correlationId`/`causationId` fields.",
+            "additionalProperties": false,
+            "properties": {
+              "traceparent": {
+                "type": "string",
+                "description": "W3C Trace-Context parent (`00-<traceId>-<spanId>-<flags>`) of the originating request, threaded untouched through the producer (S13-10; docs/architecture/kafka-topics.md:389-395)."
+              },
+              "correlationId": {
+                "type": "string",
+                "description": "Operation-chain id shared by every event of one correlation chain \u2014 correlation/routing only, never authorization (invariant 1)."
+              },
+              "causationId": {
+                "type": "string",
+                "description": "Id of the triggering event; absent for the first event of a chain."
+              }
+            }
+          },
+          "payload": {
+            "$ref": "../events/json-schema/envelope-v1.json"
+          },
+          "x-payload-schema": "../events/json-schema/workflow.run.requested.v1.payload.json",
+          "bindings": {
+            "kafka": {
+              "key": {
+                "type": "string",
+                "description": "`tenantId:runId` \u2014 the stable aggregate key: every event of one run hashes to the same partition, so one consumer in one group sees them in order (docs/architecture/kafka-topics.md:183-209). Built by `OutboxEvent.pending` as `tenantId + \":\" + aggregateId` (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/domain/OutboxEvent.java:166`); the outbox row stores the same value (`outbox_events.event_key`) and the deliverer sends it as the record key (`KafkaMessageDeliverer.java:366`). Routing/correlation ONLY \u2014 never authorization (invariant 1): the consumer re-checks `(tenantId, resourceId)` against PostgreSQL."
+              },
+              "bindingVersion": "0.5.0"
+            }
+          }
+        }
+      }
+    },
+    "agentflow.workflow.step-ready.v1": {
+      "summary": "The next step of a run is ready to execute.",
+      "description": "DECLARED SURFACE \u2014 no in-app producer today (`docs/architecture/kafka-topics.md:59-63,258-267`; S16-27 correction record): nothing in `apps/agentflow-app/src` enqueues this event. No in-app consumer \u2014 the run journey is DB-polling driven (ADR-033). Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). eventType `workflow.step-ready.v1` is convention-derived, documented in the event catalog (`docs/architecture/events/README.md:214-219`); payload schema pending (S16-30). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:62-81`.",
+      "address": "agentflow.workflow.step-ready.v1",
+      "bindings": {
+        "kafka": {
+          "topic": "agentflow.workflow.step-ready.v1",
+          "partitions": 3,
+          "topicConfiguration": {
+            "cleanup.policy": [
+              "delete"
+            ],
+            "retention.ms": 604800000,
+            "retention.bytes": 536870912,
+            "max.message.bytes": 262144
+          },
+          "bindingVersion": "0.5.0"
+        }
+      },
+      "messages": {
+        "StepReady": {
+          "name": "StepReady",
+          "title": "workflow.step-ready.v1",
+          "summary": "The next step of a run is ready to execute.",
+          "description": "eventType `workflow.step-ready.v1` \u2014 convention-derived, documented in the event catalog (`docs/architecture/events/README.md:214-219`); NOT a code literal (declared surface \u2014 no in-app producer, S16-27; docs/architecture/kafka-topics.md:59-63). Payload schema pending (S16-30). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`). No secret, full prompt or full document in payload or headers (invariants 7/8).",
+          "contentType": "application/json",
+          "headers": {
+            "type": "object",
+            "description": "Correlation-only wire headers. The producer writes exactly these three keys (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/worker/KafkaMessageDeliverer.java:356-361`); the consumer reads exactly these three (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/worker/DocumentIndexingWorker.java:356-358`); only these keys ever cross the Kafka boundary (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/application/CorrelationHeaders.java:85-86`). Every field is OPTIONAL \u2014 the producer emits only non-blank values (`CorrelationHeaders.java:61-63,73-76`). Correlation data only \u2014 never a secret, full prompt or full document (invariants 7/8) and never an authorization input (invariant 1). The envelope BODY carries its own `correlationId`/`causationId` fields.",
+            "additionalProperties": false,
+            "properties": {
+              "traceparent": {
+                "type": "string",
+                "description": "W3C Trace-Context parent (`00-<traceId>-<spanId>-<flags>`) of the originating request, threaded untouched through the producer (S13-10; docs/architecture/kafka-topics.md:389-395)."
+              },
+              "correlationId": {
+                "type": "string",
+                "description": "Operation-chain id shared by every event of one correlation chain \u2014 correlation/routing only, never authorization (invariant 1)."
+              },
+              "causationId": {
+                "type": "string",
+                "description": "Id of the triggering event; absent for the first event of a chain."
+              }
+            }
+          },
+          "payload": {
+            "$ref": "../events/json-schema/envelope-v1.json"
+          },
+          "bindings": {
+            "kafka": {
+              "key": {
+                "type": "string",
+                "description": "`tenantId:runId` \u2014 the stable aggregate key: every event of one run hashes to the same partition, so one consumer in one group sees them in order (docs/architecture/kafka-topics.md:183-209). Built by `OutboxEvent.pending` as `tenantId + \":\" + aggregateId` (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/domain/OutboxEvent.java:166`); the outbox row stores the same value (`outbox_events.event_key`) and the deliverer sends it as the record key (`KafkaMessageDeliverer.java:366`). Routing/correlation ONLY \u2014 never authorization (invariant 1): the consumer re-checks `(tenantId, resourceId)` against PostgreSQL."
+              },
+              "bindingVersion": "0.5.0"
+            }
+          }
+        }
+      }
+    },
+    "agentflow.workflow.run-cancelled.v1": {
+      "summary": "A run cancellation was requested and committed; the run must stop on a safe boundary.",
+      "description": "DECLARED SURFACE \u2014 no in-app producer today (`docs/architecture/kafka-topics.md:59-63,258-267`; S16-27: the cancel endpoint transitions the DB without enqueueing). No in-app consumer \u2014 DB-polling run journey (ADR-033). Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). eventType `workflow.run-cancelled.v1` convention-derived (`docs/architecture/events/README.md:234-239`); payload schema pending (S16-30). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:86-105`.",
+      "address": "agentflow.workflow.run-cancelled.v1",
+      "bindings": {
+        "kafka": {
+          "topic": "agentflow.workflow.run-cancelled.v1",
+          "partitions": 3,
+          "topicConfiguration": {
+            "cleanup.policy": [
+              "delete"
+            ],
+            "retention.ms": 604800000,
+            "retention.bytes": 536870912,
+            "max.message.bytes": 262144
+          },
+          "bindingVersion": "0.5.0"
+        }
+      },
+      "messages": {
+        "RunCancelled": {
+          "name": "RunCancelled",
+          "title": "workflow.run-cancelled.v1",
+          "summary": "A run cancellation was requested and committed; the run must stop on a safe boundary.",
+          "description": "eventType `workflow.run-cancelled.v1` \u2014 convention-derived, documented in the event catalog (`docs/architecture/events/README.md:234-239`); NOT a code literal (declared surface \u2014 no in-app producer, S16-27; docs/architecture/kafka-topics.md:59-63). Payload schema pending (S16-30). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`). No secret, full prompt or full document in payload or headers (invariants 7/8).",
+          "contentType": "application/json",
+          "headers": {
+            "type": "object",
+            "description": "Correlation-only wire headers. The producer writes exactly these three keys (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/worker/KafkaMessageDeliverer.java:356-361`); the consumer reads exactly these three (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/worker/DocumentIndexingWorker.java:356-358`); only these keys ever cross the Kafka boundary (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/application/CorrelationHeaders.java:85-86`). Every field is OPTIONAL \u2014 the producer emits only non-blank values (`CorrelationHeaders.java:61-63,73-76`). Correlation data only \u2014 never a secret, full prompt or full document (invariants 7/8) and never an authorization input (invariant 1). The envelope BODY carries its own `correlationId`/`causationId` fields.",
+            "additionalProperties": false,
+            "properties": {
+              "traceparent": {
+                "type": "string",
+                "description": "W3C Trace-Context parent (`00-<traceId>-<spanId>-<flags>`) of the originating request, threaded untouched through the producer (S13-10; docs/architecture/kafka-topics.md:389-395)."
+              },
+              "correlationId": {
+                "type": "string",
+                "description": "Operation-chain id shared by every event of one correlation chain \u2014 correlation/routing only, never authorization (invariant 1)."
+              },
+              "causationId": {
+                "type": "string",
+                "description": "Id of the triggering event; absent for the first event of a chain."
+              }
+            }
+          },
+          "payload": {
+            "$ref": "../events/json-schema/envelope-v1.json"
+          },
+          "bindings": {
+            "kafka": {
+              "key": {
+                "type": "string",
+                "description": "`tenantId:runId` \u2014 the stable aggregate key: every event of one run hashes to the same partition, so one consumer in one group sees them in order (docs/architecture/kafka-topics.md:183-209). Built by `OutboxEvent.pending` as `tenantId + \":\" + aggregateId` (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/domain/OutboxEvent.java:166`); the outbox row stores the same value (`outbox_events.event_key`) and the deliverer sends it as the record key (`KafkaMessageDeliverer.java:366`). Routing/correlation ONLY \u2014 never authorization (invariant 1): the consumer re-checks `(tenantId, resourceId)` against PostgreSQL."
+              },
+              "bindingVersion": "0.5.0"
+            }
+          }
+        }
+      }
+    },
+    "agentflow.workflow.run-finished.v1": {
+      "summary": "A run reached a terminal state (`SUCCEEDED` / `FAILED`), including an ambiguous external-call outcome.",
+      "description": "DECLARED SURFACE \u2014 no in-app producer today (`docs/architecture/kafka-topics.md:59-63,258-267`; S16-27). No in-app consumer \u2014 DB-polling run journey (ADR-033; docs/architecture/kafka-topics.md:233-237). Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). eventType `workflow.run-finished.v1` convention-derived (`docs/architecture/events/README.md:251-256`); payload schema pending (S16-30). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:110-129`.",
+      "address": "agentflow.workflow.run-finished.v1",
+      "bindings": {
+        "kafka": {
+          "topic": "agentflow.workflow.run-finished.v1",
+          "partitions": 3,
+          "topicConfiguration": {
+            "cleanup.policy": [
+              "delete"
+            ],
+            "retention.ms": 604800000,
+            "retention.bytes": 536870912,
+            "max.message.bytes": 262144
+          },
+          "bindingVersion": "0.5.0"
+        }
+      },
+      "messages": {
+        "RunFinished": {
+          "name": "RunFinished",
+          "title": "workflow.run-finished.v1",
+          "summary": "A run reached a terminal state (`SUCCEEDED` / `FAILED`), including an ambiguous external-call outcome.",
+          "description": "eventType `workflow.run-finished.v1` \u2014 convention-derived, documented in the event catalog (`docs/architecture/events/README.md:251-256`); NOT a code literal (declared surface \u2014 no in-app producer, S16-27; docs/architecture/kafka-topics.md:59-63). Payload schema pending (S16-30). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`). No secret, full prompt or full document in payload or headers (invariants 7/8).",
+          "contentType": "application/json",
+          "headers": {
+            "type": "object",
+            "description": "Correlation-only wire headers. The producer writes exactly these three keys (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/worker/KafkaMessageDeliverer.java:356-361`); the consumer reads exactly these three (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/worker/DocumentIndexingWorker.java:356-358`); only these keys ever cross the Kafka boundary (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/application/CorrelationHeaders.java:85-86`). Every field is OPTIONAL \u2014 the producer emits only non-blank values (`CorrelationHeaders.java:61-63,73-76`). Correlation data only \u2014 never a secret, full prompt or full document (invariants 7/8) and never an authorization input (invariant 1). The envelope BODY carries its own `correlationId`/`causationId` fields.",
+            "additionalProperties": false,
+            "properties": {
+              "traceparent": {
+                "type": "string",
+                "description": "W3C Trace-Context parent (`00-<traceId>-<spanId>-<flags>`) of the originating request, threaded untouched through the producer (S13-10; docs/architecture/kafka-topics.md:389-395)."
+              },
+              "correlationId": {
+                "type": "string",
+                "description": "Operation-chain id shared by every event of one correlation chain \u2014 correlation/routing only, never authorization (invariant 1)."
+              },
+              "causationId": {
+                "type": "string",
+                "description": "Id of the triggering event; absent for the first event of a chain."
+              }
+            }
+          },
+          "payload": {
+            "$ref": "../events/json-schema/envelope-v1.json"
+          },
+          "bindings": {
+            "kafka": {
+              "key": {
+                "type": "string",
+                "description": "`tenantId:runId` \u2014 the stable aggregate key: every event of one run hashes to the same partition, so one consumer in one group sees them in order (docs/architecture/kafka-topics.md:183-209). Built by `OutboxEvent.pending` as `tenantId + \":\" + aggregateId` (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/domain/OutboxEvent.java:166`); the outbox row stores the same value (`outbox_events.event_key`) and the deliverer sends it as the record key (`KafkaMessageDeliverer.java:366`). Routing/correlation ONLY \u2014 never authorization (invariant 1): the consumer re-checks `(tenantId, resourceId)` against PostgreSQL."
+              },
+              "bindingVersion": "0.5.0"
+            }
+          }
+        }
+      }
+    },
+    "agentflow.workflow.run-resumed.v1": {
+      "summary": "A human approved a `HUMAN_APPROVAL` gate; the run left `WAITING_FOR_APPROVAL` and continues (S11-05).",
+      "description": "Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). Producer: `ApprovalService.resumeAfterApproval` through the transactional outbox (send operation `sendRunResumed`; ADR-004). Consumer: DOWNSTREAM \u2014 no named in-app Kafka consumer (docs/architecture/kafka-topics.md:72,279-283). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:134-149`.",
+      "address": "agentflow.workflow.run-resumed.v1",
+      "bindings": {
+        "kafka": {
+          "topic": "agentflow.workflow.run-resumed.v1",
+          "partitions": 3,
+          "topicConfiguration": {
+            "cleanup.policy": [
+              "delete"
+            ],
+            "retention.ms": 604800000,
+            "retention.bytes": 536870912,
+            "max.message.bytes": 262144
+          },
+          "bindingVersion": "0.5.0"
+        }
+      },
+      "messages": {
+        "RunResumed": {
+          "name": "RunResumed",
+          "title": "workflow.run.resumed.v1",
+          "summary": "A human approved a `HUMAN_APPROVAL` gate; the run left `WAITING_FOR_APPROVAL` and continues (S11-05).",
+          "description": "eventType `workflow.run.resumed.v1` \u2014 producer literal, code-verified (`apps/agentflow-app/src/main/java/com/example/agentflow/workflowexecution/application/ApprovalService.java:533`). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`); the typed payload is described by `../events/json-schema/workflow.run.resumed.v1.payload.json` (`x-payload-schema`). The payload carries the redacted correlation pair (run + approval) \u2014 never the payload preimage or a secret (invariant 8). Correlation-only headers \u2014 never an authorization input (invariant 1).",
+          "contentType": "application/json",
+          "headers": {
+            "type": "object",
+            "description": "Correlation-only wire headers. The producer writes exactly these three keys (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/worker/KafkaMessageDeliverer.java:356-361`); the consumer reads exactly these three (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/worker/DocumentIndexingWorker.java:356-358`); only these keys ever cross the Kafka boundary (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/application/CorrelationHeaders.java:85-86`). Every field is OPTIONAL \u2014 the producer emits only non-blank values (`CorrelationHeaders.java:61-63,73-76`). Correlation data only \u2014 never a secret, full prompt or full document (invariants 7/8) and never an authorization input (invariant 1). The envelope BODY carries its own `correlationId`/`causationId` fields.",
+            "additionalProperties": false,
+            "properties": {
+              "traceparent": {
+                "type": "string",
+                "description": "W3C Trace-Context parent (`00-<traceId>-<spanId>-<flags>`) of the originating request, threaded untouched through the producer (S13-10; docs/architecture/kafka-topics.md:389-395)."
+              },
+              "correlationId": {
+                "type": "string",
+                "description": "Operation-chain id shared by every event of one correlation chain \u2014 correlation/routing only, never authorization (invariant 1)."
+              },
+              "causationId": {
+                "type": "string",
+                "description": "Id of the triggering event; absent for the first event of a chain."
+              }
+            }
+          },
+          "payload": {
+            "$ref": "../events/json-schema/envelope-v1.json"
+          },
+          "x-payload-schema": "../events/json-schema/workflow.run.resumed.v1.payload.json",
+          "bindings": {
+            "kafka": {
+              "key": {
+                "type": "string",
+                "description": "`tenantId:runId` \u2014 the stable aggregate key: every event of one run hashes to the same partition, so one consumer in one group sees them in order (docs/architecture/kafka-topics.md:183-209). Built by `OutboxEvent.pending` as `tenantId + \":\" + aggregateId` (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/domain/OutboxEvent.java:166`); the outbox row stores the same value (`outbox_events.event_key`) and the deliverer sends it as the record key (`KafkaMessageDeliverer.java:366`). Routing/correlation ONLY \u2014 never authorization (invariant 1): the consumer re-checks `(tenantId, resourceId)` against PostgreSQL."
+              },
+              "bindingVersion": "0.5.0"
+            }
+          }
+        }
+      }
+    },
+    "agentflow.workflow.run-rejected.v1": {
+      "summary": "A human rejected or an approval expired at a `HUMAN_APPROVAL` gate; the run and the gated step failed without the side effect ever executing (S11-05). The payload `cause` is `REJECTED` or `EXPIRED`.",
+      "description": "Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). Producer: `ApprovalService.refuseSideEffect` through the transactional outbox (send operation `sendRunRejected`; ADR-004). Consumer: DOWNSTREAM \u2014 no named in-app Kafka consumer (docs/architecture/kafka-topics.md:73,279-283). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:154-169`.",
+      "address": "agentflow.workflow.run-rejected.v1",
+      "bindings": {
+        "kafka": {
+          "topic": "agentflow.workflow.run-rejected.v1",
+          "partitions": 3,
+          "topicConfiguration": {
+            "cleanup.policy": [
+              "delete"
+            ],
+            "retention.ms": 604800000,
+            "retention.bytes": 536870912,
+            "max.message.bytes": 262144
+          },
+          "bindingVersion": "0.5.0"
+        }
+      },
+      "messages": {
+        "RunRejected": {
+          "name": "RunRejected",
+          "title": "workflow.run.rejected.v1",
+          "summary": "A human rejected or an approval expired at a `HUMAN_APPROVAL` gate; the run and the gated step failed without the side effect ever executing (S11-05). The payload `cause` is `REJECTED` or `EXPIRED`.",
+          "description": "eventType `workflow.run.rejected.v1` \u2014 producer literal, code-verified (`apps/agentflow-app/src/main/java/com/example/agentflow/workflowexecution/application/ApprovalService.java:553`). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`); the typed payload is described by `../events/json-schema/workflow.run.rejected.v1.payload.json` (`x-payload-schema`). `cause` distinguishes the human decision (`REJECTED`) from the deadline (`EXPIRED`) \u2014 one event type, two causes, the vocabulary closed by the two callers (never caller input). Correlation-only headers \u2014 never an authorization input (invariant 1).",
+          "contentType": "application/json",
+          "headers": {
+            "type": "object",
+            "description": "Correlation-only wire headers. The producer writes exactly these three keys (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/worker/KafkaMessageDeliverer.java:356-361`); the consumer reads exactly these three (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/worker/DocumentIndexingWorker.java:356-358`); only these keys ever cross the Kafka boundary (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/application/CorrelationHeaders.java:85-86`). Every field is OPTIONAL \u2014 the producer emits only non-blank values (`CorrelationHeaders.java:61-63,73-76`). Correlation data only \u2014 never a secret, full prompt or full document (invariants 7/8) and never an authorization input (invariant 1). The envelope BODY carries its own `correlationId`/`causationId` fields.",
+            "additionalProperties": false,
+            "properties": {
+              "traceparent": {
+                "type": "string",
+                "description": "W3C Trace-Context parent (`00-<traceId>-<spanId>-<flags>`) of the originating request, threaded untouched through the producer (S13-10; docs/architecture/kafka-topics.md:389-395)."
+              },
+              "correlationId": {
+                "type": "string",
+                "description": "Operation-chain id shared by every event of one correlation chain \u2014 correlation/routing only, never authorization (invariant 1)."
+              },
+              "causationId": {
+                "type": "string",
+                "description": "Id of the triggering event; absent for the first event of a chain."
+              }
+            }
+          },
+          "payload": {
+            "$ref": "../events/json-schema/envelope-v1.json"
+          },
+          "x-payload-schema": "../events/json-schema/workflow.run.rejected.v1.payload.json",
+          "bindings": {
+            "kafka": {
+              "key": {
+                "type": "string",
+                "description": "`tenantId:runId` \u2014 the stable aggregate key: every event of one run hashes to the same partition, so one consumer in one group sees them in order (docs/architecture/kafka-topics.md:183-209). Built by `OutboxEvent.pending` as `tenantId + \":\" + aggregateId` (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/domain/OutboxEvent.java:166`); the outbox row stores the same value (`outbox_events.event_key`) and the deliverer sends it as the record key (`KafkaMessageDeliverer.java:366`). Routing/correlation ONLY \u2014 never authorization (invariant 1): the consumer re-checks `(tenantId, resourceId)` against PostgreSQL."
+              },
+              "bindingVersion": "0.5.0"
+            }
+          }
+        }
+      }
+    },
+    "agentflow.document.ingestion-requested.v1": {
+      "summary": "A document is committed and ready to be extracted \u2192 chunked \u2192 embedded \u2192 indexed (S06-05).",
+      "description": "Partition key `tenantId:documentId` (docs/architecture/kafka-topics.md:188-191). Producer: `DocumentService` through the transactional outbox \u2014 upload finalize (`apps/agentflow-app/src/main/java/com/example/agentflow/knowledgebase/application/DocumentService.java:210-225`) and retry (`:306-318`) (send operation `sendIngestionRequested`; ADR-004). Consumer: `DocumentIndexingWorker` \u2014 the ONLY in-app Kafka consumer (receive operation `receiveIngestionRequested`; docs/architecture/kafka-topics.md:74,221). `KafkaTopic` CR: `infra/kafka/topics/document-topics.yaml:14-29`.",
+      "address": "agentflow.document.ingestion-requested.v1",
+      "bindings": {
+        "kafka": {
+          "topic": "agentflow.document.ingestion-requested.v1",
+          "partitions": 3,
+          "topicConfiguration": {
+            "cleanup.policy": [
+              "delete"
+            ],
+            "retention.ms": 604800000,
+            "retention.bytes": 536870912,
+            "max.message.bytes": 262144
+          },
+          "bindingVersion": "0.5.0"
+        }
+      },
+      "messages": {
+        "IngestionRequested": {
+          "name": "IngestionRequested",
+          "title": "document.ingestion-requested.v1",
+          "summary": "A document is committed and ready to be extracted \u2192 chunked \u2192 embedded \u2192 indexed (S06-05).",
+          "description": "eventType `document.ingestion-requested.v1` \u2014 producer literal, code-verified (`apps/agentflow-app/src/main/java/com/example/agentflow/knowledgebase/application/DocumentService.java:215,311`). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`); the typed payload is described by `../events/json-schema/document.ingestion-requested.v1.payload.json` (`x-payload-schema`). Correlation-only headers \u2014 never an authorization input (invariant 1). No secret, full prompt or full document in payload or headers (invariants 7/8).",
+          "contentType": "application/json",
+          "headers": {
+            "type": "object",
+            "description": "Correlation-only wire headers. The producer writes exactly these three keys (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/worker/KafkaMessageDeliverer.java:356-361`); the consumer reads exactly these three (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/worker/DocumentIndexingWorker.java:356-358`); only these keys ever cross the Kafka boundary (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/application/CorrelationHeaders.java:85-86`). Every field is OPTIONAL \u2014 the producer emits only non-blank values (`CorrelationHeaders.java:61-63,73-76`). Correlation data only \u2014 never a secret, full prompt or full document (invariants 7/8) and never an authorization input (invariant 1). The envelope BODY carries its own `correlationId`/`causationId` fields.",
+            "additionalProperties": false,
+            "properties": {
+              "traceparent": {
+                "type": "string",
+                "description": "W3C Trace-Context parent (`00-<traceId>-<spanId>-<flags>`) of the originating request, threaded untouched through the producer (S13-10; docs/architecture/kafka-topics.md:389-395)."
+              },
+              "correlationId": {
+                "type": "string",
+                "description": "Operation-chain id shared by every event of one correlation chain \u2014 correlation/routing only, never authorization (invariant 1)."
+              },
+              "causationId": {
+                "type": "string",
+                "description": "Id of the triggering event; absent for the first event of a chain."
+              }
+            }
+          },
+          "payload": {
+            "$ref": "../events/json-schema/envelope-v1.json"
+          },
+          "x-payload-schema": "../events/json-schema/document.ingestion-requested.v1.payload.json",
+          "bindings": {
+            "kafka": {
+              "key": {
+                "type": "string",
+                "description": "`tenantId:documentId` \u2014 the stable aggregate key: every event of one document hashes to the same partition (docs/architecture/kafka-topics.md:183-209). Built by `OutboxEvent.pending` as `tenantId + \":\" + aggregateId` (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/domain/OutboxEvent.java:166`); the outbox row stores the same value (`outbox_events.event_key`) and the deliverer sends it as the record key (`KafkaMessageDeliverer.java:366`). Routing/correlation ONLY \u2014 never authorization (invariant 1): the consumer re-checks `(tenantId, resourceId)` against PostgreSQL."
+              },
+              "bindingVersion": "0.5.0"
+            }
+          }
+        }
+      }
+    },
+    "agentflow.document.indexed.v1": {
+      "summary": "A document finished ingestion and is ready for tenant-scoped search.",
+      "description": "Partition key `tenantId:documentId` (docs/architecture/kafka-topics.md:188-191). Producer: `IngestionService.complete` through the transactional outbox (send operation `sendDocumentIndexed`; ADR-004). Consumer: DOWNSTREAM logical surfaces (workflow execution / API poller) \u2014 no in-app Kafka consumer today (docs/architecture/kafka-topics.md:75,222,279-283). `KafkaTopic` CR: `infra/kafka/topics/document-topics.yaml:34-49`.",
+      "address": "agentflow.document.indexed.v1",
+      "bindings": {
+        "kafka": {
+          "topic": "agentflow.document.indexed.v1",
+          "partitions": 3,
+          "topicConfiguration": {
+            "cleanup.policy": [
+              "delete"
+            ],
+            "retention.ms": 604800000,
+            "retention.bytes": 536870912,
+            "max.message.bytes": 262144
+          },
+          "bindingVersion": "0.5.0"
+        }
+      },
+      "messages": {
+        "DocumentIndexed": {
+          "name": "DocumentIndexed",
+          "title": "document.indexed.v1",
+          "summary": "A document finished ingestion and is ready for tenant-scoped search.",
+          "description": "eventType `document.indexed.v1` \u2014 producer literal, code-verified (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/application/IngestionService.java:374`). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`); the typed payload is described by `../events/json-schema/document.indexed.v1.payload.json` (`x-payload-schema`). `causationId` links back to the triggering ingestion event (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/application/IngestionService.java:380-382`). Correlation-only headers \u2014 never an authorization input (invariant 1).",
+          "contentType": "application/json",
+          "headers": {
+            "type": "object",
+            "description": "Correlation-only wire headers. The producer writes exactly these three keys (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/worker/KafkaMessageDeliverer.java:356-361`); the consumer reads exactly these three (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/worker/DocumentIndexingWorker.java:356-358`); only these keys ever cross the Kafka boundary (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/application/CorrelationHeaders.java:85-86`). Every field is OPTIONAL \u2014 the producer emits only non-blank values (`CorrelationHeaders.java:61-63,73-76`). Correlation data only \u2014 never a secret, full prompt or full document (invariants 7/8) and never an authorization input (invariant 1). The envelope BODY carries its own `correlationId`/`causationId` fields.",
+            "additionalProperties": false,
+            "properties": {
+              "traceparent": {
+                "type": "string",
+                "description": "W3C Trace-Context parent (`00-<traceId>-<spanId>-<flags>`) of the originating request, threaded untouched through the producer (S13-10; docs/architecture/kafka-topics.md:389-395)."
+              },
+              "correlationId": {
+                "type": "string",
+                "description": "Operation-chain id shared by every event of one correlation chain \u2014 correlation/routing only, never authorization (invariant 1)."
+              },
+              "causationId": {
+                "type": "string",
+                "description": "Id of the triggering event; absent for the first event of a chain."
+              }
+            }
+          },
+          "payload": {
+            "$ref": "../events/json-schema/envelope-v1.json"
+          },
+          "x-payload-schema": "../events/json-schema/document.indexed.v1.payload.json",
+          "bindings": {
+            "kafka": {
+              "key": {
+                "type": "string",
+                "description": "`tenantId:documentId` \u2014 the stable aggregate key: every event of one document hashes to the same partition (docs/architecture/kafka-topics.md:183-209). Built by `OutboxEvent.pending` as `tenantId + \":\" + aggregateId` (`apps/agentflow-app/src/main/java/com/example/agentflow/messaging/domain/OutboxEvent.java:166`); the outbox row stores the same value (`outbox_events.event_key`) and the deliverer sends it as the record key (`KafkaMessageDeliverer.java:366`). Routing/correlation ONLY \u2014 never authorization (invariant 1): the consumer re-checks `(tenantId, resourceId)` against PostgreSQL."
+              },
+              "bindingVersion": "0.5.0"
+            }
+          }
+        }
+      }
+    }
+  },
+  "operations": {
+    "sendRunRequested": {
+      "title": "Send workflow.run.requested.v1",
+      "summary": "Publish a newly created run through the transactional outbox.",
+      "description": "Producer: `RunService` \u2014 the event is appended to `outbox_events` in the SAME transaction as the run (`apps/agentflow-app/src/main/java/com/example/agentflow/workflowexecution/application/RunService.java:576-587`; ADR-004, invariant 3). The outbox publisher publishes the envelope with `acks=all`, idempotent by `event_id` (docs/architecture/kafka-topics.md:292-322). No in-app consumer \u2014 declared/provisioned surface, DB-polling run journey (ADR-033).",
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/agentflow.workflow.run-requested.v1"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/agentflow.workflow.run-requested.v1/messages/RunRequested"
+        }
+      ]
+    },
+    "sendRunResumed": {
+      "title": "Send workflow.run.resumed.v1",
+      "summary": "Publish the approval continuation event.",
+      "description": "Producer: `ApprovalService.resumeAfterApproval` \u2014 the continuation event is appended through the transactional outbox (`apps/agentflow-app/src/main/java/com/example/agentflow/workflowexecution/application/ApprovalService.java:496-504,529-541`; ADR-004). Downstream: no named in-app consumer (docs/architecture/kafka-topics.md:72,279-283).",
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/agentflow.workflow.run-resumed.v1"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/agentflow.workflow.run-resumed.v1/messages/RunResumed"
+        }
+      ]
+    },
+    "sendRunRejected": {
+      "title": "Send workflow.run.rejected.v1",
+      "summary": "Publish the rejection/expiry event.",
+      "description": "Producer: `ApprovalService.refuseSideEffect` \u2014 the refusal event is appended through the transactional outbox (`apps/agentflow-app/src/main/java/com/example/agentflow/workflowexecution/application/ApprovalService.java:514-520,548-560`; ADR-004). `cause` is `REJECTED` or `EXPIRED` (docs/architecture/kafka-topics.md:73). Downstream: no named in-app consumer (docs/architecture/kafka-topics.md:279-283).",
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/agentflow.workflow.run-rejected.v1"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/agentflow.workflow.run-rejected.v1/messages/RunRejected"
+        }
+      ]
+    },
+    "sendIngestionRequested": {
+      "title": "Send document.ingestion-requested.v1",
+      "summary": "Publish a document ingestion request.",
+      "description": "Producer: `DocumentService` \u2014 two enqueue sites append the event through the transactional outbox: upload finalize, committed together with the document row (`apps/agentflow-app/src/main/java/com/example/agentflow/knowledgebase/application/DocumentService.java:210-225`) and retry (`:306-318`); ADR-004, invariant 3. Consumer: `DocumentIndexingWorker` (operation `receiveIngestionRequested`).",
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/agentflow.document.ingestion-requested.v1"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/agentflow.document.ingestion-requested.v1/messages/IngestionRequested"
+        }
+      ]
+    },
+    "sendDocumentIndexed": {
+      "title": "Send document.indexed.v1",
+      "summary": "Publish the ingestion-completion event.",
+      "description": "Producer: `IngestionService.complete` \u2014 the ingestion worker queues the event through the transactional outbox when a document finishes ingestion (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/application/IngestionService.java:360-382`); `causationId` links back to the triggering ingestion event (`:380-382`). Downstream: logical surfaces (workflow execution / API poller) with no in-app Kafka consumer today (docs/architecture/kafka-topics.md:222,279-283).",
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/agentflow.document.indexed.v1"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/agentflow.document.indexed.v1/messages/DocumentIndexed"
+        }
+      ]
+    },
+    "receiveIngestionRequested": {
+      "title": "Receive document.ingestion-requested.v1",
+      "summary": "The ingestion worker consumes ingestion requests.",
+      "description": "Consumer: `DocumentIndexingWorker` (the `ingestion` module's worker role) \u2014 the ONLY in-app Kafka consumer (`apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/worker/DocumentIndexingWorker.java:50-52,108-116`; docs/architecture/kafka-topics.md:74,221). Bare Kafka client with manual offset commits, group `agentflow.ingestion-worker` (`DocumentIndexingWorker.java:113,465`; ACL surface: `infra/kafka/users/agentflow-ingestion-worker.yaml:49`). Inbox dedup `(consumer_name, event_id)` in the same transaction as the business change; the offset commits only after a durable outcome (invariant 3; ADR-003). The consumer re-checks `(tenantId, resourceId)` against PostgreSQL before applying anything \u2014 the key and the envelope `tenantId` are not authorization (invariant 1).",
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/agentflow.document.ingestion-requested.v1"
+      },
+      "messages": [
+        {
+          "$ref": "#/channels/agentflow.document.ingestion-requested.v1/messages/IngestionRequested"
+        }
+      ],
+      "bindings": {
+        "kafka": {
+          "groupId": {
+            "const": "agentflow.ingestion-worker",
+            "description": "The ingestion worker's consumer group \u2014 `DocumentIndexingWorker.CONSUMER_NAME` (apps/agentflow-app/src/main/java/com/example/agentflow/ingestion/worker/DocumentIndexingWorker.java:113,465); fixed by the topic catalogue's consumer-groups note (docs/architecture/kafka-topics.md:221); ACL surface: infra/kafka/users/agentflow-ingestion-worker.yaml:49."
+          },
+          "bindingVersion": "0.5.0"
+        }
+      }
+    }
+  }
+}

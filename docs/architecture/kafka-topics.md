@@ -454,8 +454,8 @@ What is **never** monitored through these: no `tenantId`, `runId`, `documentId` 
 - [`events/README.md`](./events/README.md) — the event catalogue, per-event payloads, retry/DLQ
   and the safe-contract-change rules (`S06-16`).
 - [`../../contracts/events/json-schema/envelope-v1.json`](../../contracts/events/json-schema/envelope-v1.json) — the envelope every record carries (`S06-01`).
-- **`contracts/asyncapi/`** — the machine-readable AsyncAPI description of the same
-  topics and producer/consumer roles (`⚠ planned`, P1).
+- [`../../contracts/asyncapi/README.md`](../../contracts/asyncapi/README.md) — the machine-readable
+  AsyncAPI description of the same topics and producer/consumer roles (`S16-29`).
 - [`ADR-002`](../adr/ADR-002-postgresql-source-of-truth.md),
   [`ADR-003`](../adr/ADR-003-at-least-once-idempotency.md),
   [`ADR-004`](../adr/ADR-004-transactional-outbox.md) — PostgreSQL is the source of
