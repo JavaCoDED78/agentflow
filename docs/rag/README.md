@@ -108,7 +108,8 @@ flowchart TB
     literal (`[v1,v2,…,vN]`, the PostgreSQL-array syntax pgvector 0.8.x parses) cast `::vector`.
   - `findNearest(tenantId, knowledgeBaseId, query, limit)` returns the closest chunks for one
     tenant inside one knowledge base in ascending distance order — `WHERE c.tenant_id = ? AND
-    d.knowledge_base_id = ? AND c.embedding IS NOT NULL ORDER BY c.embedding <=> ?::vector LIMIT ?`
+    d.knowledge_base_id = ? AND c.embedding IS NOT NULL AND d.status NOT IN ('DELETE_REQUESTED',
+    'DELETED') ORDER BY c.embedding <=> ?::vector LIMIT ?`
     (the collection scope and the NULL-embedding exclusion are the `S10-14` evolution of the
     primitive). The cosine distance is selected as a plain `float8` column; the stored vector is
     **not** selected, so no `vector` column needs a driver type adapter.
@@ -224,8 +225,10 @@ response-field set. It is implemented on top of the hybrid fusion (`S10-16`); th
   `RetrievalService#groundedAnswer(tenantId, knowledgeBaseId, SearchRequest, UUID)` is the entry
   point that runs the hybrid retrieval + citation layer + policy as one tenant-scoped call: an empty
   (or below the `minimum-citations` bar) retrieval reports `InsufficientEvidence(searchId)`, never
-  an invented citation. The `minimum-citations` bar (configured under `agentflow.retrieval.*`,
-  default `0`) keeps the policy honest when a single weakly-relevant chunk is returned. The
+  an invented citation. The `minimum-citations` bar is a `GroundingPolicy` value object injected
+  through the `RetrievalService` constructor (no config property today; the service falls back to
+  `GroundingPolicy.DEFAULT`, `0` = any non-empty retrieval), which keeps the policy honest when a
+  single weakly-relevant chunk is returned. The
   `citations` the policy reads are already tenant- and collection-scoped, so the policy never
   invents a source; the retrieved fragments are untrusted content, fed to the model as `USER`
   content only (invariant 7). `S10-17` does the retrieval-ground work (returning the empty
@@ -258,7 +261,7 @@ response-field set. It is implemented on top of the hybrid fusion (`S10-16`); th
   (lexical probes — the unit suite is now 16) and by the same
   `DocumentChunkRepositoryIT.java` lexical probes (the full suite is now 10): a `english` FTS query
   finds the exact term `retention` and an ID-like token `555566667777` in the corpus, and is
-  tenant- and collection-scoped; `MigrationsTest` asserts the `document_chunks_search_idx` index and
+  tenant- and collection-scoped; `MigrationsTest` asserts the `document_chunks_search_vector_fts_idx` index and
   the generated `search_vector` `tsvector` (`is_generated = 'ALWAYS'`) with its `S10-15` COMMENT.
 - **Implemented (`S10-16`).** The hybrid fusion is covered by
   `apps/agentflow-app/src/integrationTest/java/com/example/agentflow/knowledgebase/application/RetrievalServiceIT.java`

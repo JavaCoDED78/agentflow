@@ -21,6 +21,7 @@ flowchart TB
         model["Model provider — cloud ChatModel<br/>(OpenAI-compatible)"]
         storage["Object storage — Garage / S3<br/>(documents + checkpoints)"]
         exttools["External tools — allowlisted side effects"]
+        mcpsrv["MCP servers — allowlisted external tools<br/>(Streamable-HTTP · ADR-019)"]
     end
 
     subgraph system["AgentFlow — trusted system boundary"]
@@ -45,14 +46,21 @@ flowchart TB
     agentflow -->|"allowlisted tool call<br/>side effects gated by HUMAN_APPROVAL"| exttools
     exttools -->|"tool result — UNTRUSTED"| agentflow
 
+    %% MCP: allowlisted external tools over Streamable-HTTP (ADR-019). The toolexecution/mcp
+    %% adapter is the only invocation path: the allowlist and the outbound destination policy
+    %% (SSRF guard) are enforced before any socket opens; results cross back untrusted.
+    agentflow -->|"allowlisted MCP tool call<br/>Streamable-HTTP · outbound policy + allowlist"| mcpsrv
+    mcpsrv -->|"MCP tool result — UNTRUSTED"| agentflow
+
 ```
 
 A plain-language caption: *the domain analyst works through a Client, is
 authenticated by Keycloak (which is the only trusted source of tenant and
 permission scopes), and talks to AgentFlow over HTTPS. AgentFlow calls a
 cost-capped cloud model, stores document originals and large-payload workflow
-checkpoints in object storage, and invokes allowlisted external tools — every
-output that crosses the trusted boundary is treated as untrusted.*
+checkpoints in object storage, and invokes allowlisted external tools — including
+MCP servers over Streamable-HTTP — every output that crosses the trusted boundary
+is treated as untrusted.*
 
 ---
 
@@ -75,6 +83,7 @@ output that crosses the trusted boundary is treated as untrusted.*
 | **Model provider** (cloud ChatModel, OpenAI-compatible) | Receives a schema-constrained *plan request* and returns a plan. | **Untrusted planner.** Output is validated server-side (`ADR-006`) and can never change permissions, policies or allowlists. Cost is capped by the budget. |
 | **Object storage** (Garage / S3) | Holds document originals and large-payload workflow checkpoints behind a server-generated, tenant-scoped key; the DB keeps only the ref + `SHA-256` checksum. | Large payloads leave the trusted DB; the object key is tenant-scoped and the checksum drives ingestion idempotency ([`object-storage.md`](object-storage.md), [`ADR-024`](../adr/ADR-024-object-storage.md)). |
 | **External tools** (allowlisted side effects) | Registered, schema-validated actions with a risk class; side-effecting ones pause at a `HUMAN_APPROVAL` node. Results are **untrusted** input. | Calls are permission- and budget-checked before execution; tool credentials come from secret management, not from the model or request. |
+| **MCP servers** (allowlisted external tools) | External tools reached over Streamable-HTTP (`ADR-019`) through the `toolexecution` MCP client adapter — the only invocation path, deny-by-default against the operator-configured allowlist and enforcing a per-connection outbound destination policy (SSRF guard) before any socket opens. The adapter is implemented but **is not yet routed through a workflow `TOOL_CALL` step**; exposing allowlisted MCP tools as `ToolDescriptor`s is a separate task. | Results are **untrusted** input; the allowlist and the outbound policy are enforced server-side by `toolexecution/mcp`, never by the model or request. |
 
 Internal infrastructure — PostgreSQL (+ pgvector/FTS), Kafka and Redis — lives
 **inside** the trusted boundary; it is the persistence/messaging layer, not an
@@ -99,7 +108,7 @@ there, never the workflow state, the lease or the inbox.
 - **Documents and checkpoints.** The client uploads to AgentFlow, which stores
   the original object in object storage under a server-generated, tenant-scoped
   key (`documents/<tenantId>/<documentId>[.<ext>]`) and writes one DB row; large-payload checkpoint outputs are stored the same way
-  (`checkpoints/<tenantId>/<runId>/<stepRunId>[.<ext>]`, `S07-07`). Only the ref
+  (`checkpoints/<tenantId>/<runId>/<stepRunId>` — no extension, the payload is opaque, `S07-07`). Only the ref
   + `SHA-256` checksum + size stay in PostgreSQL. On retrieval, tenant/ACL-filtered
   fragments are sent to the model as untrusted content; large payloads never live
   in the database and are addressed only through the app (no public buckets or
@@ -107,6 +116,14 @@ there, never the workflow state, the lease or the inbox.
 - **AI output.** The model proposes a plan; a server-side validation gate decides
   what is allowed. The model is never an authorization authority, and generated
   documents/fragments are content, not policy.
+- **MCP tools.** Allowlisted external tools are reached over Streamable-HTTP
+  (`ADR-019`) through the `toolexecution` MCP client adapter. Before any socket opens
+  the adapter enforces a deny-by-default allowlist and a per-connection outbound
+  destination policy (it refuses loopback, unspecified, private, link-local — including
+  the cloud metadata endpoint `169.254.169.254` — unique-local and reserved
+  destinations, and only HTTP/HTTPS); the tool result crosses back as untrusted
+  content. The adapter is implemented but is not yet routed through a workflow
+  `TOOL_CALL` step.
 
 ---
 

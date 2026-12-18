@@ -34,34 +34,46 @@ a polling publisher forwards it (`ADR-004`). A consumer applies it through a tra
 and only then commits the Kafka offset (`ADR-003`). This is what makes the flow survive a crash, a
 duplicate delivery or a broker outage.
 
+A plain-language caption: *producers (API, workflow engine, ingestion) commit their durable state
+**and** an `outbox_events` row in one transaction; a polling publisher forwards the row to Kafka.
+The only runtime in-app consumer is the ingestion leg — `DocumentIndexingWorker` consumes
+`ingestion-requested`, dedups through the inbox and commits the offset. The workflow topics are a
+declared surface: the outbox publishes them, no in-app consumer applies them, and the run journey
+advances by the worker's DB poll against `workflow_runs`/`workflow_step_runs` (caveat below).*
+
 ```mermaid
 flowchart LR
     subgraph PG["PostgreSQL (source of truth)"]
         OUT["outbox_events<br/>(PENDING/PUBLISHED/FAILED)"]
         INB["inbox_messages<br/>(consumer, event_id)"]
+        RUNS[("workflow_runs /<br/>workflow_step_runs")]
     end
     subgraph KAFKA["Kafka — at-least-once"]
-        T1["agentflow.workflow.run-requested.v1"]
-        T2["agentflow.workflow.step-ready.v1 / run-cancelled / run-finished"]
+        T1["agentflow.workflow.run-requested.v1<br/>+ run-resumed / run-rejected"]
+        T2["agentflow.workflow.step-ready.v1 / run-cancelled / run-finished<br/>(declared surface — no in-app producer)"]
         D1["agentflow.document.ingestion-requested.v1"]
         D2["agentflow.document.indexed.v1"]
         DLQ["per-topic DLQ"]
     end
     API["API / workflow engine / ingestion (producer)"] -->|1. commit state + append| OUT
     OUT -->|2. poll + publish by event_id| KAFKA
-    T1 & T2 -->|3. consume| WF["workflowexecution worker"]
-    D1 -->|3. consume| ING["ingestion worker"]
-    ING --> T2
-    T2 & D2 -->|4. consume| DOWN["downstream (workflow exec / API poller)"]
-    WF & ING & DOWN -->|5. dedup + business change| INB
-    KAFKA -->|6. permanent / malformed| DLQ
+    D1 -->|3. consume| ING["ingestion worker<br/>(DocumentIndexingWorker)"]
+    ING -->|4. inbox dedup + business change| INB
+    WF["workflowexecution worker<br/>(WorkflowWorker.pollOnce)"] -->|"5. drives the run journey by DB polling<br/>— no in-app Kafka consumer"| RUNS
+    D2 -.->|"6. downstream (declared / logical surface)"| DOWN["downstream (workflow exec / API poller)"]
+    KAFKA -->|7. permanent / malformed| DLQ
 ```
 
-> **Diagram caveat (`S16-26`):** the workflow-topic edges (`run-requested` / `step-ready` /
-> `run-cancelled` / `run-finished` → workflowexecution worker) depict the **declared contract
-> surface**. In current code no in-app Kafka consumer applies them — the run journey is
-> DB-polling driven (`WorkflowWorker.pollOnce` → `findClaimableRuns`); see the consumer-group
-> note in [`kafka-topics.md`](../kafka-topics.md).
+> **Diagram caveat (`S16-26`/`S16-27`):** the workflow-topic nodes depict the **declared contract
+> surface**. The outbox publishes `run-requested`/`run-resumed`/`run-rejected`, but **no in-app Kafka
+> consumer applies them** — the run journey is DB-polling driven
+> (`WorkflowWorker.pollOnce` → `findClaimableRuns` → the single transition service); `step-ready` /
+> `run-cancelled` / `run-finished` additionally have **no in-app producer**. The ingestion leg is
+> the only runtime in-app consumer (`DocumentIndexingWorker` consumes `ingestion-requested` and
+> dedups through the inbox); the `indexed` → downstream edge is a declared/logical surface (an HTTP
+> client polls document status — the `run-await`/API-poller group is a logical/investigation
+> surface with no runtime Kafka consumer). See the consumer-group note in
+> [`kafka-topics.md`](../kafka-topics.md).
 
 > A producer writes state **and** its outbox row in one transaction, so a run is never accepted
 > without its event and an event is never published without durable state (`S06-05`, invariant 3).
@@ -143,6 +155,13 @@ Notes:
   polling document status, reacts to them. They carry no side effect of their own; the consumer
   performs its own tenant-scoped work. Caveat (`S16-26`): `run-finished` has no in-app consumer —
   a declared/provisioned surface (the run journey is DB-polling driven).
+- `run-resumed` / `run-rejected` likewise have **no in-app consumer** — their "downstream" is a
+  logical/external surface (the outbox carries them for integration and observability; the
+  `run-await`/API-poller group is a logical/investigation surface with no runtime Kafka consumer —
+  [`kafka-topics.md`](../kafka-topics.md) consumer-groups note). Their producers are real: the
+  approval decision (`ApprovalService`, API role) enqueues `run-resumed` / `run-rejected` through
+  the outbox, and the approval-expiry sweep (`ApprovalExpiryScheduler`, worker role) enqueues the
+  `cause: EXPIRED` rejection.
 - **Workers are a separate runtime role from the API.** The API pods never consume worker topics
   (`infra` / deployment rule); the worker Deployment is scaled independently.
 - The `messaging` module owns every `agentflow.*` topic's contract — no other module publishes or
@@ -157,7 +176,7 @@ do not change for the life of the aggregate.
 
 | Aggregate | Key | Applied to |
 |---|---|---|
-| `workflow_run` | `tenantId:runId` | `run-requested`, `step-ready`, `run-cancelled`, `run-finished` |
+| `workflow_run` | `tenantId:runId` | `run-requested`, `step-ready`, `run-cancelled`, `run-finished`, `run-resumed`, `run-rejected` |
 | `document` | `tenantId:documentId` | `ingestion-requested`, `indexed` |
 
 Consequences:

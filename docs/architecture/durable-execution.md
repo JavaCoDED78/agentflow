@@ -55,8 +55,10 @@ The durable state is a run (top-level aggregate) with a list of steps, both mana
 transition service (`S05-11`). This section is a pointer; the full state sets, terminal states,
 diagrams and transition tables are authoritative in their own docs.
 
-- **Run states** — `QUEUED → RUNNING → SUCCEEDED`/`FAILED`/`CANCELLED`, with `WAITING_FOR_APPROVAL`,
-  `RETRY_WAIT` and `CANCEL_REQUESTED` as intermediate states. Terminal: `SUCCEEDED`, `FAILED`,
+- **Run states** — `QUEUED → RUNNING → SUCCEEDED`/`FAILED`/`CANCELLED`, with `WAITING_FOR_APPROVAL`
+  and `CANCEL_REQUESTED` as intermediate states. The run-level `RETRY_WAIT` is an enum edge with
+  **no producer** — retry backoff is step-level since `S16-20`/`ADR-032` (the step parks in
+  `RETRY_WAIT` while the run stays `RUNNING`). Terminal: `SUCCEEDED`, `FAILED`,
   `CANCELLED`. See [`run-state-machine.md`](run-state-machine.md) (`S05-01`).
 - **Step states** — `PENDING → READY → RUNNING → SUCCEEDED`, with `RETRY_WAIT`,
   `WAITING_FOR_APPROVAL`, `FAILED`, `SKIPPED`, `CANCELLED` as the alternative/terminal paths.
@@ -67,9 +69,10 @@ The run's terminal states are also **derived from step aggregation**: a run cann
 while a step is `RUNNING`, and cannot be `FAILED` while a step can still be retried. The single
 transition service keeps both consistent (`S05-11`).
 
-Every transition goes through the transition service as one conditional update (`AND status =
-:expectedState AND version = :expectedVersion [AND lease_epoch = :expectedLeaseEpoch on the run
-write]`) plus one `workflow_events` row, in the same transaction (`ADR-002`…`ADR-004`). A
+Every transition goes through the transition service as one conditional update — on the **run**
+write fenced on `status`, `version` **and** `lease_epoch`; on the **step** write fenced on
+`status` **and** `lease_epoch` (the step row carries no version column) — plus one
+`workflow_events` row, in the same transaction (`ADR-002`…`ADR-004`). A
 controller or Kafka listener never sets a status directly.
 
 ```mermaid
@@ -77,14 +80,14 @@ stateDiagram-v2
     direction LR
     [*] --> QUEUED
     QUEUED --> RUNNING: run.started (lease acquired)
-    RUNNING --> WAITING_FOR_APPROVAL: step.approval-needed
+    RUNNING --> WAITING_FOR_APPROVAL: run.approval-needed
     WAITING_FOR_APPROVAL --> RUNNING: run.approved
-    WAITING_FOR_APPROVAL --> FAILED: run.rejected (expired)
-    RUNNING --> RETRY_WAIT: step.failed (retryable)
-    RETRY_WAIT --> RUNNING: run.retry-due
+    WAITING_FOR_APPROVAL --> FAILED: run.rejected (rejected/expired)
     RUNNING --> SUCCEEDED: run.finished
-    RUNNING --> FAILED: run.failed (fatal)
-    (QUEUED | RUNNING | WAITING_FOR_APPROVAL | RETRY_WAIT) --> CANCEL_REQUESTED: run.cancel
+    RUNNING --> FAILED: run.failed (fatal) / run.limit-exceeded
+    QUEUED --> CANCEL_REQUESTED: run.cancel
+    RUNNING --> CANCEL_REQUESTED: run.cancel
+    WAITING_FOR_APPROVAL --> CANCEL_REQUESTED: run.cancel
     CANCEL_REQUESTED --> CANCELLED: run.cancelled
     SUCCEEDED --> [*]
     FAILED --> [*]
@@ -92,9 +95,13 @@ stateDiagram-v2
 ```
 
 *Plain language: a new run is `QUEUED`; a worker claims it and moves it to `RUNNING`. `RUNNING`
-branches into the two working pauses — a human-approval gate (`WAITING_FOR_APPROVAL`) and a retry
-backoff (`RETRY_WAIT`) — and into the two terminal outcomes, then into `CANCEL_REQUESTED` from any
-non-terminal state, which closes to `CANCELLED` once the run has drained.*
+branches into the human-approval gate (`WAITING_FOR_APPROVAL`) and the terminal outcomes, then
+into `CANCEL_REQUESTED` from any of the three reachable non-terminal states, which closes to
+`CANCELLED` once every step is terminal. Retry backoff is not a run state — a retryable fault
+parks the **step** in `RETRY_WAIT` while the run stays `RUNNING` (`S16-20`/`ADR-032`). This
+compact diagram folds the run-level limit-exceeded edge into the `FAILED` label and omits the
+run-level `RETRY_WAIT` enum edges (no producer); the full table with all 14 guards is
+[`run-state-machine.md`](run-state-machine.md).*
 
 ---
 
@@ -117,27 +124,40 @@ The lease is three columns on `workflow_runs`, all owned by `workflowexecution`:
 ### 3.1 Claim (`RunLeaseService`, S07-03)
 
 A worker claims a run before executing it. `RunLeaseService#claim` computes `lease_until` through
-the injected `Clock` and performs one atomic conditional `UPDATE … RETURNING lease_epoch` through
-`WorkflowRunRepository#claim`:
+the injected `Clock` and delegates to `WorkflowRunRepository#claim`, one atomic CTE that claims
+the run **and** stamps its step rows with the new epoch in the same statement:
 
 ```sql
-UPDATE workflow_runs
-SET lease_owner = ?, lease_until = ?, lease_epoch = lease_epoch + 1
-WHERE id = ? AND tenant_id = ?
-  AND status NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED')
-  AND (lease_owner IS NULL OR lease_until < now())
-RETURNING lease_epoch
+WITH claimed AS (
+  UPDATE workflow_runs
+  SET lease_owner = ?, lease_until = ?, lease_epoch = lease_epoch + 1
+  WHERE id = ? AND tenant_id = ?
+    AND status NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED')
+    AND (lease_owner IS NULL OR lease_until < now())
+  RETURNING lease_epoch
+), steps_bumped AS (
+  UPDATE workflow_step_runs
+  SET lease_epoch = (SELECT lease_epoch FROM claimed)
+  WHERE run_id = ? AND EXISTS (SELECT 1 FROM claimed)
+  RETURNING 1
+)
+SELECT lease_epoch FROM claimed
 ```
 
 The `WHERE` makes it atomic and **tenant-scoped** (invariant 1): it only matches a run that is
-claimable — not terminal, and whose lease is absent or expired. Because the conditional update holds
-the row lock for its duration, two workers racing on the same run end up with exactly one winner;
-the loser re-evaluates against the committed owner/epoch and matches zero rows. A zero-row match
-(terminal run, owned by a live worker, or a cross-tenant id) returns `Optional.empty()` —
-indistinguishable from a missing run. The caller stores the returned `lease_epoch` as the fence to
+claimable — not terminal, and whose lease is absent or expired. The `steps_bumped` arm is what
+lets every later step write be fenced on the same epoch the claim returned (there is no
+per-step claim). Because the conditional update holds the row lock for its duration, two workers
+racing on the same run end up with exactly one winner; the loser re-evaluates against the
+committed owner/epoch and matches zero rows. A zero-row match
+(terminal run, owned by a live worker, or a cross-tenant id) returns `Optional.empty()` at the
+repository and `-1` from `RunLeaseService#claim` — indistinguishable from a missing run. The
+caller stores the returned `lease_epoch` as the fence to
 send on every subsequent write; a configured `agentflow.worker.instance-id` (a `UUID`) identifies
 this worker on `lease_owner`, or a generated UUID is used so `lease_owner` is never blank on the
-recovery scan.
+recovery scan. Note the lease filter has **no self-owner fast path**: a claim on a run this
+worker already holds with a live lease matches zero rows too (relevant to the recovery
+scheduler's re-claim in §4).
 
 ### 3.2 Heartbeat (`RunHeartbeatService`, S07-04)
 
@@ -184,6 +204,9 @@ The lease tuning is bound through `WorkerProps` (`@ConfigurationProperties`, fro
 | `recovery-fixed-rate-ms` (`agentflow.worker.recovery-fixed-rate-ms`) | `5000` | The recovery scheduler's `@Scheduled` cadence (at least 1 s; below 1 fails startup). |
 | `max-concurrent-runs` (`agentflow.worker.max-concurrent-runs`) | `8` | Runs re-claimed per recovery pass (at least 1; below 1 fails startup). |
 | `recovery-enabled` (`agentflow.worker.recovery-enabled`) | `false` | Whether the recovery scheduler runs. Enabled by the `workflow-worker` role, not "everywhere by default". |
+| `approval-expiry-enabled` (`agentflow.worker.approval-expiry-enabled`) | `false` | Whether the approval-expiry sweep (`ApprovalExpiryScheduler`, S11-05) runs. Enabled by the `workflow-worker` role, not "everywhere by default". |
+| `approval-expiry-fixed-rate-ms` (`agentflow.worker.approval-expiry-fixed-rate-ms`) | `5000` | The expiry sweep's `@Scheduled` cadence (at least 1; below 1 fails startup). |
+| `approval-expiry-batch-size` (`agentflow.worker.approval-expiry-batch-size`) | `16` | Max overdue approvals failed per sweep pass (at least 1; below 1 fails startup). |
 | `instance-id` (`agentflow.worker.instance-id`) | *generated UUID* | This worker's identity on `lease_owner`; a configured value must be a valid `UUID`. |
 | `loop-enabled` (`agentflow.worker.loop-enabled`) | `false` (explicit opt-in by the `workflow-worker` role; never on by default) | Whether the worker poll loop drives runs. |
 | `service-client-enabled` (`agentflow.worker.service-client-enabled`) | `false` | Whether the worker uses the machine-to-machine `agentflow-service` client (`S04-02`) for a future outbound call — validated up front: a missing/blank secret (read from the `AGENTFLOW_SERVICE_CLIENT_SECRET` environment variable, never configuration or source) refuses worker construction with a clear startup failure. No token is issued when the flag is off. |
@@ -211,7 +234,8 @@ Each pass:
 
 1. **Scans** expired leases through `WorkflowRunRepository#findExpiredLeaseRuns(limit)`, ordered
    oldest-expiry-first and bounded by `max-concurrent-runs` so one scan owns a limited batch rather
-   than table-scanning every run.
+   than table-scanning every run. Every candidate scanned increments the
+   `agentflow.workflowexecution.lease.expired.total` counter (S13-11).
 2. **Re-claims** each atomically through `RunLeaseService#claim` (bumping `lease_epoch`); a claim
    that matches no row (terminal, just taken by another worker, or a cross-tenant id) returns `-1`
    and is skipped — so a duplicate re-claim is a no-op, not a lost run (invariant 3).
@@ -219,7 +243,9 @@ Each pass:
    the counter carries no tenant/run identifier).
 
 The bean is enabled explicitly by the `workflow-worker` role (`agentflow.worker.recovery-enabled=true`),
-is `@ConditionalOnBean(DataSource.class)`, and needs a `@Autowired(required = false)` repository
+is gated by two `@ConditionalOnProperty` conditions (`agentflow.worker.recovery-enabled=true` and
+`agentflow.database.enabled=true` — the same gate as the repositories it uses), and needs a
+`@Autowired(required = false)` repository
 dependency so it fails loudly (`IllegalStateException`) rather than doing nothing silently when no
 database is configured (S01-02). A failing pass is logged and swallowed so one transient error (a
 busy database, a dead connection) does not break the schedule — the next cadence retries the scan,
@@ -235,22 +261,34 @@ business state" rule.
 
 Recovery latency is bounded by `duration-seconds + recovery-fixed-rate-ms` (in test config
 `3 s + 5 s`, well under the `S07-15` "resume within 60 s of expiry" SLA). Production widens the TTL;
-the relationships still bound the worst case.
+the relationships still bound the worst case. That bound is the **reclaim** bound: the poll loop
+also re-claims an expired lease directly on its next poll (the claim CTE matches
+`lease_until < now()`), so the SLA is normally met without the scheduler. When the scheduler wins
+the race against the poll loop, its re-claim stamps a fresh, un-heartbeated lease and — the claim
+fence having no self-owner fast path (§3.1) — the reclaimed run is claimable again only once that
+lease expires, adding up to `duration-seconds` of re-drive latency.
+
+A plain-language caption: *worker 1 claims the run and heartbeats it; after it is killed the lease
+expires and the recovery scheduler re-claims it — the epoch bump fences the dead owner. The claim
+fence has no self-owner fast path, so when the scheduler wins the race against the poll loop, the
+live loop can re-claim the run only once the scheduler's fresh lease expires — after which it
+drives the next step.*
 
 ```mermaid
 sequenceDiagram
     participant W1 as Worker 1
     participant DB as PostgreSQL (source of truth)
     participant R as Recovery scheduler
-    participant W2 as Worker 2
+    participant W2 as Worker 2 (live poll loop)
     W1->>DB: claim(run): lease_owner=W1, epoch=1, lease_until=now+30s
     W1->>DB: heartbeat every 10s (lease_until pushed forward)
     Note over W1: worker killed / SIGTERM
     Note over DB: no heartbeat → lease_until < now()
     R->>DB: findExpiredLeaseRuns (lease_until < now, lease_owner set, non-terminal)
-    R->>DB: claim(run): lease_owner=W2, epoch=2, lease_until reset
+    R->>DB: claim(run): lease_owner=R-instance, epoch=2, lease_until reset (fresh, un-heartbeated)
     Note over DB: W1's epoch (1) ≠ bumped epoch (2) → W1 fenced
-    W2->>DB: pollOnce re-owns run, drives next step with epoch=2
+    Note over DB,W2: no self-owner fast path — the poll loop's claim matches only once R's fresh, un-heartbeated lease expires
+    W2->>DB: pollOnce: claim matches (epoch bumped again), drives next step
 ```
 
 ---
@@ -422,8 +460,11 @@ closed the gap:
 
 Cancellation is **two-phase and one-way** (invariant 4): a cancel never completes the run instantly.
 It first moves the run to `CANCEL_REQUESTED` (a visible "cancellation in flight" signal for the
-worker and recovery job) and then to the terminal `CANCELLED`. Any of the four non-terminal states
-can cancel into `CANCEL_REQUESTED`, which has a single outgoing edge (`→ CANCELLED`).
+worker and recovery job) and then to the terminal `CANCELLED`. Any of the three reachable
+non-terminal states (`QUEUED`, `RUNNING`, `WAITING_FOR_APPROVAL`) can cancel into
+`CANCEL_REQUESTED`, which has a single outgoing edge (`→ CANCELLED`); the enum's
+`RETRY_WAIT → CANCEL_REQUESTED` edge has no producer (the run never sits in `RETRY_WAIT` —
+retry backoff is step-level, §7.1).
 
 **Draining is cooperative, and a completed result is preserved.** When `CANCEL_REQUESTED` completes
 to `CANCELLED`, the worker drains rather than interrupting mid-flight: it cancels only the

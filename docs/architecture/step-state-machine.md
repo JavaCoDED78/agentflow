@@ -45,21 +45,19 @@ working states are `PENDING`, `READY`, `RUNNING`, `RETRY_WAIT`, `WAITING_FOR_APP
 stateDiagram-v2
     direction LR
     [*] --> PENDING
-    PENDING --> READY: step.schedulable (dependencies satisfied)
-    READY --> RUNNING: run.started / step.started (lease acquired)
-    RUNNING --> SUCCEEDED: step.succeeded
+    PENDING --> READY: step.ready (dependencies satisfied)
+    READY --> RUNNING: step.running (the run's worker starts the step)
+    RUNNING --> SUCCEEDED: step.succeeded / step.approved
     RUNNING --> RETRY_WAIT: step.retry_wait (retryable fault; per-run retry budget)
     RUNNING --> WAITING_FOR_APPROVAL: step.approval-needed (human-approval node)
     WAITING_FOR_APPROVAL --> RUNNING: run.approved (approved, idempotent)
     WAITING_FOR_APPROVAL --> FAILED: run.rejected (rejected/expired)
-    WAITING_FOR_APPROVAL --> CANCELLED: run.cancelled (cancelled while waiting)
     RETRY_WAIT --> RUNNING: step.retry-due (backoff elapsed; worker re-drive)
     RUNNING --> FAILED: step.failed (permanent; or per-run retry budget exhausted)
     PENDING --> SKIPPED: step.skipped (failed predecessor cascades)
     READY --> SKIPPED: step.skipped (failed predecessor cascades)
-    PENDING --> CANCELLED: run.cancel
-    READY --> CANCELLED: run.cancel
-    RUNNING --> CANCELLED: run.cancelled (drained)
+    PENDING --> CANCELLED: step.cancelled (drain / cancel propagation)
+    READY --> CANCELLED: step.cancelled (drain / cancel propagation)
     READY --> PENDING: step.requeued (re-claim reconciliation of orphaned steps)
     RUNNING --> PENDING: step.requeued (re-claim reconciliation of orphaned steps)
     SUCCEEDED --> [*]
@@ -69,18 +67,30 @@ stateDiagram-v2
 ```
 
 A plain-language caption: *a new step starts `PENDING`; once its upstream dependencies
-`SUCCEEDED` it becomes `READY` and a worker claims it (`step.started`, lease acquired) and moves
-it to `RUNNING`. `RUNNING` ends in `SUCCEEDED`, or in `RETRY_WAIT` on a retryable error
-(`step.retry_wait`, its backoff deadline written in the same transition) and back to `RUNNING`
-when the worker re-drives it after the backoff elapsed (`step.retry-due`), or in `FAILED` on a
-permanent failure, or — at a `HUMAN_APPROVAL` node —
-in `WAITING_FOR_APPROVAL`, where the run's lease is released while a human decides and the step
-resumes (`run.approved`) or fails (`run.rejected`). A step whose predecessor failed
-is `SKIPPED`; any not-yet-started step (`PENDING`/`READY`) goes straight to `CANCELLED` and a
-started step is cancelled after it drains. A worker that dies mid-step leaves its step orphaned
-in flight (`RUNNING`/`READY`); the worker that re-claims the run re-queues such an orphan back to
-`PENDING` (`step.requeued`, fenced on its claimed lease epoch — `ADR-031`) so the resolver
-re-drives it and the run completes instead of hanging.*
+`SUCCEEDED` it becomes `READY` (`step.ready`) and the run's worker moves it to `RUNNING`
+(`step.running`) and executes it. `RUNNING` ends in `SUCCEEDED` (a normal completion —
+`step.succeeded` — or an approved gate, `step.approved`), or in `RETRY_WAIT` on a retryable
+error (`step.retry_wait`, its backoff deadline written in the same transition) and back to
+`RUNNING` when the worker re-drives it after the backoff elapsed (`step.retry-due`), or in
+`FAILED` on a permanent failure, or — at a `HUMAN_APPROVAL` node — in
+`WAITING_FOR_APPROVAL`, where the run's lease is released while a human decides and the
+step resumes (`run.approved`, then immediately `SUCCEEDED`) or fails (`run.rejected`). A
+step whose predecessor failed is `SKIPPED`; a not-yet-started step (`PENDING`/`READY`/
+`RETRY_WAIT`) is cancelled by the drain or by cancel propagation (`step.cancelled`), while
+a started step is left to conclude on its own (cooperative cancel). A worker that dies
+mid-step leaves its step orphaned in flight (`RUNNING`/`READY`); the worker that re-claims
+the run re-queues such an orphan back to `PENDING` (`step.requeued`, fenced on its claimed
+lease epoch — `ADR-031`) so the resolver re-drives it and the run completes instead of
+hanging.*
+
+> **Two enum edges, no producer.** The `WorkflowStepState` enum also allows
+> `RUNNING → CANCELLED` and `WAITING_FOR_APPROVAL → CANCELLED`, but **no production code
+> path produces them**: the S07-12 drain (`WorkflowWorker.drainForCancellation`) cancels
+> only `PENDING`/`READY`/`RETRY_WAIT` steps, cancel propagation (`DagReadinessResolver`)
+> only cancels `PENDING` steps whose predecessor is `CANCELLED`, and a running step
+> concludes `SUCCEEDED`/`FAILED`/`RETRY_WAIT` on its own (cooperative cancel — the design
+> note below). Guards 9 and 13 in the table carry the marking; the diagram omits the
+> edges.
 
 ## 3. Transition table
 
@@ -89,26 +99,30 @@ permits it.
 
 | # | From | To | Triggering event / command | Condition (guard) |
 |---|---|---|---|---|
-| 1 | `PENDING` | `READY` | `step.schedulable` (event; the scheduler observes dependencies) | All upstream steps are `SUCCEEDED` (for a root node, immediately when the run starts). A parallel fan-out node becomes `READY` only when every parent is `SUCCEEDED`. |
-| 2 | `READY` | `RUNNING` | `run.started`/`step.started` (event; a worker claims the step and acquires the lease) | A worker atomically claims a `READY` step and receives a lease (`lease_epoch` incremented). |
-| 3 | `RUNNING` | `SUCCEEDED` | `step.succeeded` (event; the step completed) | The step completed. Its result is persisted as a checkpoint through the single `workflowexecution.application.CheckpointAdapter` (`S07-07`): the redacted output is size-bounded inline (or externalized to object storage); the step's `output_ref` is not the reuse key — the checkpoint's `output_schema_version` is. |
+| 1 | `PENDING` | `READY` | `step.ready` (event; the readiness resolver observes dependencies) | All upstream steps are `SUCCEEDED` (for a root node, immediately when the run starts). A parallel fan-out node becomes `READY` only when every parent is `SUCCEEDED` (`DagReadinessResolver`). |
+| 2 | `READY` | `RUNNING` | `step.running` (event; the run's worker starts the step) | The run's lease-holding worker transitions the step through the single transition service, fenced on the claimed run `lease_epoch` (the claim stamps the step rows' `lease_epoch` from the run's claimed epoch; there is no separate per-step claim). |
+| 3 | `RUNNING` | `SUCCEEDED` | `step.succeeded` (event; the step completed) / `step.approved` (event; an approved `HUMAN_APPROVAL` gate — the human decision is the gate step's whole execution) | The step completed. Its result is persisted as a checkpoint through the single `workflowexecution.application.CheckpointAdapter` (`S07-07`): the redacted output is size-bounded inline (or externalized to object storage); the step's `output_ref` is not the reuse key — the checkpoint's `output_schema_version` is. |
 | 4 | `RUNNING` | `RETRY_WAIT` | `step.retry_wait` (event; a retryable transient error) | The step failed with a retryable error (`error-taxonomy.md`, transient class). There is no per-step attempt cap — the park is bounded by the per-run retry budget (`ADR-032` D3). The transition writes the step's backoff deadline `next_action_at` in the same conditional update (migration `V3_3_33`). |
 | 5 | `RETRY_WAIT` | `RUNNING` | `step.retry-due` (event; the worker's retry re-drive pass) | The step's backoff deadline elapsed: the deadline is the step-level `workflow_step_runs.next_action_at` column (migration `V3_3_33`, `ADR-032`), set by the faulting transition into `RETRY_WAIT` and cleared by any transition leaving it. On poll / re-claim the worker's `reconcileDueRetries` pass — right after the `S16-04` orphan reconciliation (`ADR-031`) — re-drives exactly the due steps (`next_action_at <= now()`, tenant-scoped through the run) through the single transition service, fenced on the claimed `lease_epoch` (invariant 5); a repeat is an idempotent no-op. |
 | 6 | `RUNNING` | `FAILED` | `step.failed` (event; permanent) / `run.failed` | The step failed permanently — a non-retryable error occurred (`error-taxonomy.md`, permanent class) — or a retryable fault found the run's retry budget exhausted (a per-run budget, not a per-step cap; `ADR-032` D3). |
 | 7 | `PENDING` / `READY` | `SKIPPED` | `step.skipped` (event; a failed predecessor) | A step this one depends on reached `FAILED` (cascade) so it cannot run. See design note below. |
-| 8 | `PENDING` / `READY` | `CANCELLED` | `run.cancel` (command; `POST /api/v1/runs/{runId}/cancel`) | The caller cancels a run whose step has not started draining; the step never ran. |
-| 9 | `RUNNING` | `CANCELLED` | `run.cancelled` (event; cancellation completes) | Cooperative cancel — see the design note below. The step is not torn down mid-flight. |
+| 8 | `PENDING` / `READY` / `RETRY_WAIT` | `CANCELLED` | `run.cancel` (command; `POST /api/v1/runs/{runId}/cancel`) → recorded as `step.cancelled` | Two producers. (a) The S07-12 drain (`WorkflowWorker.drainForCancellation`) cancels every not-yet-started step: `PENDING`/`READY` (the step never ran) and `RETRY_WAIT` (cancel precedence over a pending retry — the parked attempt is not re-driven). (b) Cancel propagation — a `PENDING` step whose predecessor is `CANCELLED` (`DagReadinessResolver`). A `RUNNING` step is not cancelled (guard 9 marking); an approval-paused step has no cancel producer (guard 13 marking). |
+| 9 | `RUNNING` | `CANCELLED` | `run.cancelled` (event; cancellation completes) | **No producer in the current code** — the enum edge exists, but a `RUNNING` step is never torn down: cooperative cancel (S07-12) leaves it to finish or fail on its own and keeps its result if it succeeded (design note below); the drain and cancel propagation do not target `RUNNING` steps. |
 | 10 | `RUNNING` | `WAITING_FOR_APPROVAL` | `step.approval-needed` (event; a `HUMAN_APPROVAL` node reached) | A step reached a human-approval boundary; the run also pauses (`S05-01`) and its lease is released. |
-| 11 | `WAITING_FOR_APPROVAL` | `RUNNING` | `run.approved` (event; approval decision, scope `run:approve`) | The pending approval was **approved** — idempotent, keyed by `Idempotency-Key`; the step resumes. |
+| 11 | `WAITING_FOR_APPROVAL` | `RUNNING` | `run.approved` (event; approval decision, scope `run:approve`) | The pending approval was **approved** — idempotent, keyed by `Idempotency-Key`; the step resumes and immediately concludes `SUCCEEDED` (the human decision is the gate step's whole execution — `step.approved`, guard 3; `ApprovalService.resumeAfterApproval`). |
 | 12 | `WAITING_FOR_APPROVAL` | `FAILED` | `run.rejected` (event; approval decision *reject* or *expired*) | The pending approval was rejected or expired. The blocked side effect must not execute, so the step fails. |
-| 13 | `WAITING_FOR_APPROVAL` | `CANCELLED` | `run.cancelled` (event) | The run was cancelled while the step waited (its lease was already released). |
+| 13 | `WAITING_FOR_APPROVAL` | `CANCELLED` | `run.cancelled` (event) | **No producer in the current code** — the enum edge exists, but the S07-12 drain does not cancel approval-paused steps (it targets `PENDING`/`READY`/`RETRY_WAIT`) and cancel propagation targets `PENDING` steps only. A run cancelled mid-approval-pause keeps the paused step in `WAITING_FOR_APPROVAL` (and a later decision on a `CANCEL_REQUESTED` run is refused as a forbidden edge — `400`, transition service — never a silent decision on a stale pause), so the run stays `CANCEL_REQUESTED` until the pause is resolved out-of-band. |
 | 14 | `RUNNING` / `READY` | `PENDING` | `step.requeued` (event; the re-claim reconciliation, `ADR-031`) | The worker that re-claims the run found the step still in flight (`RUNNING` with its crash-window marker set, or `READY`) — an orphan of a dead owner. The re-queue is fenced on the re-claiming owner's claimed `lease_epoch` (invariant 5), idempotent (an already-`PENDING` step is a no-op), and for a `RUNNING` orphan concludes the killed attempt in the history as `INCOMPLETE` in the same transaction (invariant 6 — never a fabricated success). It fires only on re-drive, never for a step actively owned by a live lease holder. |
 
 ### Design notes on the transitions
 
-- **Cancellation is two-phase for a step too.** A cancel moves a started step
-  `RUNNING → CANCELLED` after draining/interruption; a not-yet-started step
-  `PENDING`/`READY → CANCELLED` directly. `CANCELLED` is terminal; there is no un-cancel in the
+- **Cancellation is two-phase for a step too.** A cancel marks the run
+  `CANCEL_REQUESTED`; the S07-12 drain (`WorkflowWorker.drainForCancellation`) then cancels
+  every not-yet-started step — `PENDING`/`READY` (never ran) and `RETRY_WAIT` (cancel
+  precedence over a pending retry) — directly to `CANCELLED`, and cancel propagation
+  cancels downstream `PENDING` steps (`DagReadinessResolver`). There is **no producer**
+  for the enum's `RUNNING → CANCELLED` edge (guard 9 marking): a started step is left to
+  conclude on its own. `CANCELLED` is terminal; there is no un-cancel in the
   MVP, so a cancelled step is final.
 - **Cancel is cooperative, not a mid-flight interruption.** A step that is already `RUNNING`
   (holding its lease and executing its `StepHandler`) is **not** torn down when a cancel arrives:
@@ -123,7 +137,7 @@ permits it.
   so the step is skipped without failing the run. Guard/conditional skips that do not fail the
   run are handled at scheduling; in this spec they are flagged as a refinement (see §5's
   aggregation, where a `SKIPPED` from a cascade drives `FAILED`).
-- **Terminal states are absorbing.** Guards 1–13 list no transition *out of*
+- **Terminal states are absorbing.** Guards 1–14 list no transition *out of*
   `SUCCEEDED`, `FAILED`, `SKIPPED` or `CANCELLED`; the Java enum models them as terminal so a
   second transition on the same step is a domain error (`S05-10`).
 - **The attempt lifecycle is persisted so the crash window is diagnosable** (`S07-06`, invariant
@@ -194,9 +208,11 @@ The rules:
 - **`RUNNING → FAILED`** is permitted when any step reached a terminal failure: a step `FAILED`
   (permanent/attempts exhausted), or a step `SKIPPED` via a failed-predecessor cascade (which
   implies an upstream permanent failure).
-- **`RUNNING → CANCELLED`** is permitted once all non-terminal steps have drained to `CANCELLED`
-  (or the `run.cancel` command is processed on a safe boundary); a step still `RUNNING`/
-  `RETRY_WAIT`/`WAITING_FOR_APPROVAL` must be cancelled first.
+- **`CANCEL_REQUESTED → CANCELLED`** (run guard 13) is permitted once every step is terminal
+  (`WorkflowWorker.reconcileRun`): the drain cancelled the not-yet-started steps, the completed
+  ones were kept, and a running step concluded on its own. A step still in a working state keeps
+  the run `CANCEL_REQUESTED` — and an approval-paused step (`WAITING_FOR_APPROVAL`) has **no
+  cancel producer** (step guard 13 marking), so it must be resolved out-of-band.
 - **Cancellation precedence.** A safe-boundary `cancel` wins over a pending retry: a step in
   `RETRY_WAIT` moves to `CANCELLED`, not back to `RUNNING` (`error-taxonomy.md`: `cancellation`
   short-circuits retries).
@@ -207,8 +223,10 @@ Concretely (reconciled with the run transition table, `run-state-machine.md` §3
   aggregation.
 - Guard 8 (`RUNNING → FAILED: run.failed`) — "*a step failed permanently / attempts exhausted*"
   is the step aggregation.
-- Guard 13 (`CANCEL_REQUESTED → CANCELLED: run.cancelled`) — "*pending steps drained and the
-  lease released*" is the step aggregation.
+- Guard 13 (`CANCEL_REQUESTED → CANCELLED: run.cancelled`) — "*every step is terminal when the
+  worker reconciles the run — the drain cancels the not-yet-started steps, a running step
+  concludes on its own, completed steps keep their result; the lease is released*" is the step
+  aggregation (`WorkflowWorker.reconcileRun`).
 
 ## 5. Determinism of aggregation (acceptance criterion)
 
@@ -225,7 +243,8 @@ acceptance criterion hold by construction:
    - Events are deduplicated by `event_id` in the outbox/inbox (`ADR-003`, at-least-once +
      idempotency); the business change and its inbox record write in the same transaction.
    - A step transition is applied through the single transition service (`S05-11`): a conditional
-     update (`AND version = :expectedVersion`, optimistic lock → `409 Conflict`) plus one
+     update — fenced on `status` **and the claimed run `lease_epoch`** (the step row carries no
+     version column; the run write is the one fenced on `version`, → `409 Conflict`) — plus one
      `workflow_events` row, in the same transaction. A transition out of a terminal state is
      rejected by the state machine (`S05-10`), so a duplicate `step.succeeded` on an
      already-`SUCCEEDED` step is a no-op — the multiset is unchanged.
@@ -273,12 +292,15 @@ consistent with the run machine (`S05-01`):
   step aggregation (§4) so the two never disagree. The single transition service enforces
   consistency (`S05-11`).
 - **State changes through one service.** Every step transition goes through the single
-  transition service — a conditional update (`AND version = :expectedVersion`, optimistic lock →
-  `409 Conflict`) plus one `workflow_events` row, in the same transaction (`ADR-002`…`ADR-004`). A
+  transition service — a conditional update fenced on `status` **and `lease_epoch`** (the step
+  row carries no version column; the run write is the one fenced on `version`, → `409 Conflict`)
+  plus one `workflow_events` row, in the same transaction (`ADR-002`…`ADR-004`). A
   controller or Kafka listener never sets the status directly (`S05-11`).
-- **Lease and fencing govern the working transitions.** Only the current lease owner may move a
-  step (`lease_epoch` check on every write). A stale worker's `RUNNING → SUCCEEDED`/`FAILED`/
-  `RETRY_WAIT` is fenced. Lease/fencing/recovery are covered by durable-execution.md.
+- **Lease and fencing govern the working transitions.** Only the run's current lease owner may
+  move a step: every step write is fenced on `lease_epoch` — the step row's `lease_epoch`,
+  stamped from the run's claimed epoch at claim time (`WorkflowRunRepository#claim`). A stale
+  worker's `RUNNING → SUCCEEDED`/`FAILED`/`RETRY_WAIT` is fenced. Lease/fencing/recovery are
+  covered by durable-execution.md.
 - **Retry vs permanent.** Only transient classes route through `RETRY_WAIT` (guards 4–5);
   permanent classes go straight to `FAILED` (guard 6), per [`error-taxonomy.md`](error-taxonomy.md).
   A parked step is re-driven when its backoff deadline (`next_action_at`) elapsed: the worker's

@@ -258,7 +258,7 @@ step.
   (S09-03 / S09-13).
 - [`docs/adr/ADR-006-untrusted-planner.md`](../adr/ADR-006-untrusted-planner.md) ·
   [`ADR-007-tenant-isolation.md`](../adr/ADR-007-tenant-isolation.md) ·
-  [`ADR-012-local-tenant-default-bypass.md`](../adr/ADR-012-local-tenant-default-bypass.md) ·
+  [`ADR-026-tenant-context-http-edges.md`](../adr/ADR-026-tenant-context-http-edges.md) ·
   [`ADR-017-tool-risk-classification.md`](../adr/ADR-017-tool-risk-classification.md) ·
   [`ADR-018-workflowexecution-audit-edge.md`](../adr/ADR-018-workflowexecution-audit-edge.md) — the
   decisions these controls implement.

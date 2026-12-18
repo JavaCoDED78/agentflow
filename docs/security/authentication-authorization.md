@@ -148,12 +148,10 @@ denied by the endpoint matrix (`S04-08`), so nobody can silently gain a capabili
 token with an undocumented role. Extend it here only. The model is an **untrusted planner**
 (`ADR-006`): it may propose a plan but never changes this catalogue or the tool allowlist.
 
-> **Realm convergence (follow-up).** The Keycloak realm in `realm-agentflow.json` currently assigns
-> the realm roles `workflow:read`, `workflow:write`, `workflow:approve`, `knowledge:read` and
-> `tenant:admin`. The mapper grants authority only for the catalogue ids above, so the
-> `workflow:approve` / `knowledge:read` / `tenant:admin` roles are currently **dropped** until the
-> realm converges on the closed catalogue (a later follow-up). Assign the caller the catalogue
-> roles (`workflow:read`, `workflow:write`, …) to see a working local token.
+> **Realm convergence (done).** The Keycloak realm in `realm-agentflow.json` now grants exactly the
+> eight catalogue roles above (plus only standard Keycloak roles); `KeycloakRealmContractTest` pins
+> this, so the realm's role set and the closed catalogue agree. Assign the caller one of the
+> catalogue roles (`workflow:read`, `workflow:write`, …) to see a working local token.
 
 The endpoint access matrix (`AccessMatrix`, next to the catalogue in the `identity` module) maps
 each `/api/v1` action to the single least-privilege permission it needs; the secured chain applies
@@ -247,9 +245,11 @@ Only the liveness/readiness probes are reachable without a token:
 
 - `GET /actuator/health`, `/actuator/health/**` and `/actuator/info` are `permitAll` in the secured
   chain, for the orchestrator probes.
-- The HTTP exposure allow-list (`management.endpoints.web.exposure.include`) exposes only `health`
-  and `info`; every other endpoint (`env`, `configprops`, `beans`, `mappings`, `loggers`, dumps) is
-  **not** exposed and answers `404` anonymously.
+- The HTTP exposure allow-list (`management.endpoints.web.exposure.include`) exposes `health`,
+  `info` and `prometheus`; only `health` and `info` are `permitAll`. The `prometheus` scrape
+  endpoint is exposed but deliberately **not** `permitAll` — it stays behind the default-deny
+  chain, so an anonymous scrape is refused `401`. Every other endpoint (`env`, `configprops`,
+  `beans`, `mappings`, `loggers`, dumps) is **not** exposed and answers `404` anonymously.
 - Every other management endpoint still requires a bearer token
   (`anyRequest().authenticated()`); metrics scrape is reachable only on the internal network.
 

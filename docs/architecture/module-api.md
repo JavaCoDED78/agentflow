@@ -73,8 +73,8 @@ Each table lists:
   `workflow:read`, `workflow:write`, `workflow:activate`, `document:read`, `document:write`,
   `run:execute`, `run:approve`, `ops:dlq`. |
 | Internal packages | `persistence.TenantRepository` (S04-19 — the read-side existence/status probe over the
-  `tenants` table; `identity` is the only module that reads or writes that table), security
-  `KeycloakOidcAdapter`, `web` controllers. |
+  `tenants` table; `identity` is the only module that reads or writes that table). The module ships
+  `application`, `domain` and `persistence` packages only — no `security` or `web` sub-package of its own. |
 
 > A tenant-lifecycle service (`TenantService`: create tenant / get tenant / set tenant `status`) is
 > **not yet implemented** — the only read path today is the internal `TenantRepository` probe the
@@ -88,6 +88,11 @@ Each table lists:
 | Published event types | none. |
 | Permitted public types | `AgentProfileDto` (`id`, `tenantId`, `name`, `modelProvider`, `modelName`, `toolPolicyRef`, `budgetPolicyRef`, `version`, `status`), `ToolDescriptorDto` (`id`, `name`, `version`, `requiredScopes`, `timeoutMs`, `riskClass`, `approvalRequired`), `ToolRiskClass` (enum: `READ_ONLY`, `WRITE`, `EXTERNAL_SIDE_EFFECT`), `PolicyRef`. |
 | Internal packages | `persistence.AgentProfileRepository`, `persistence.ToolDefinitionRepository`, model-policy internals. |
+
+> **Implementation status:** the module ships only the `ToolRiskClass` enum (the tool risk vocabulary:
+> `READ_ONLY`, `WRITE`, `EXTERNAL_SIDE_EFFECT`) plus its package-info — the agent-profile services,
+> DTOs and persistence repositories in the table above are the **planned** public API (the agent-profile
+> and tool-policy surface is a later task), not implemented code.
 
 ### `workflowdefinition` — versioned graph, validation, activation
 

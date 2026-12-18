@@ -32,6 +32,77 @@ stateless — it never renders a `PersistentVolumeClaim`, no `StatefulSet`, no `
 the data plane (PostgreSQL, Kafka, Redis, Garage, Keycloak) is external to the chart and is never
 rendered by it.
 
+## Topology at a glance
+
+The Kubernetes deployment topology as committed in `infra/helm/`, `infra/postgresql/` and
+`infra/kafka/`: one image rendered as three role Deployments plus one migration Job in the release
+namespace; the Ingress is the chart's only external surface and routes the API Service only — the
+workers carry no Service and no Ingress. The data plane is external to the app chart: CloudNativePG
+PostgreSQL and Strimzi Kafka in dedicated namespaces; Redis, Keycloak and Garage run as sibling
+charts in the release namespace. Every drawn edge is a rendered NetworkPolicy egress destination
+(deny-all ingress by default) or a runtime flow in code.
+
+```mermaid
+flowchart TB
+    user["User / API client"]
+
+    subgraph rel["Release namespace agentflow-local — app chart + Redis / Keycloak / Garage sibling charts"]
+        ingress["Ingress — the chart's ONLY external surface,<br/>routing the API Service only. Disabled on the local kind<br/>cluster (no controller): the demo reaches the API via<br/>kubectl port-forward"]
+        api["Deployment api<br/>+ ClusterIP Service :8080 — no consumer flags"]
+        ww["Deployment workflow-worker<br/>step loop + lease recovery · DB-polling run drive<br/>NO Service, NO Ingress · no in-app Kafka consumer (S16-26)"]
+        iw["Deployment ingestion-worker<br/>ingestion consumer · NO Service, NO Ingress"]
+        job["Job migrations — pre-install/pre-upgrade hook,<br/>same image (FlywayMigrate) · never a per-replica step"]
+        redis["Redis 8.10.2 (chart) :6379"]
+        kc["Keycloak 26.8.2 (chart) :8080 — token issuer"]
+        garage["Garage v2.4.1 (chart) :3900 — S3 API"]
+    end
+
+    subgraph pgns["Namespace agentflow-data"]
+        pg["PostgreSQL 18 — CloudNativePG Cluster :5432<br/>TLS verify-full via the agentflow-rw Service"]
+    end
+
+    subgraph kdns["Namespace agentflow-kafka"]
+        kafka["Kafka 4.3.1 — Strimzi KRaft :9093<br/>TLS + SCRAM-SHA-512 · no external listener"]
+    end
+
+    user -->|"prod-like profile: TLS at the controller"| ingress
+    ingress --> api
+    api -->|"5432"| pg
+    api -->|"6379"| redis
+    api -->|"8080"| kc
+    api -->|"3900"| garage
+    api -.->|"outbox publish — the only publisher; OFF in the local demo render"| kafka
+    ww --> pg
+    ww --> redis
+    ww --> garage
+    iw --> pg
+    iw --> redis
+    iw --> garage
+    iw -->|"9093 — consumes agentflow.document.ingestion-requested.v1"| kafka
+    job -->|"5432 — migrator credentials"| pg
+```
+
+Notes on the diagram's honesty markings:
+
+- The workflow Kafka topics are a **declared surface with no in-app consumer** — the workflow-worker
+  drives runs by database polling (`WorkflowWorker.pollOnce` → `findClaimableRuns`); the correction
+  record is [`../architecture/kafka-topics.md`](../architecture/kafka-topics.md) (S16-26/S16-28).
+  The ingestion-worker is the one in-app Kafka consumer
+  (`DocumentIndexingWorker`, topic `agentflow.document.ingestion-requested.v1`).
+- The outbox publisher runs in the **api role only** in a kafka-wired profile (the worker roles pin
+  it off); the local demo render keeps the producer off entirely (`values-local.yaml`).
+- Every workload carries a NetworkPolicy: deny-all ingress by default; egress bounded to the
+  declared destinations — PostgreSQL 5432 (all workloads incl. the Job), Redis 6379, Kafka 9093 and
+  Garage 3900 (the three roles), Keycloak 8080 (the api role only), DNS 53.
+
+The local Compose stack (the profile table below) is the same data plane as containers on the
+developer host — six profiles: `core`, `messaging`, `identity`, `ai-local`, `observability`, `full`.
+The application itself is **not** a Compose service: it runs on the host via `bootRun` (the
+clean-room script [`scripts/clean-room-compose.sh`](../../scripts/clean-room-compose.sh) prints the
+exact command and only waits for the app), and the observability stack is Compose-only — the
+Kubernetes clean-room runner [`scripts/clean-room-k8s.sh`](../../scripts/clean-room-k8s.sh) deploys
+no Prometheus/Grafana/Loki/Tempo.
+
 ## Compose profiles (local development)
 
 `infra/compose/docker-compose.yml` groups services into Compose profiles. Images are pinned to
@@ -43,10 +114,10 @@ are **local-dev only** and must be overridden through the git-ignored `.env`
 | Profile | Services | Host ports (default) |
 |---|---|---|
 | `core` | PostgreSQL+pgvector 0.8.6-pg18, Redis 8.10.2, Garage v2.4.1 | `5432` (PostgreSQL), `6379` (Redis), `3900` (Garage S3 API) |
-| `messaging` | Kafka 4.3.1 (KRaft) | `9092` |
+| `messaging` | Kafka 4.3.1 (KRaft) + kafka-exporter + kafka-jmx-exporter (internal-only) | `9092` |
 | `identity` | Keycloak 26.8.2 (realm import from Git) | `8083` |
 | `ai-local` | Ollama 0.40.6 | `11434` |
-| `observability` | grafana/otel-lgtm (pinned digest), otel-collector, loki, tempo, prometheus | `3000` (Grafana), `4317`/`4318` (OTLP gRPC/HTTP), `13133` (collector health), `3100` (Loki), `3200` (Tempo), `9090` (Prometheus) |
+| `observability` | grafana/otel-lgtm (pinned digest), otel-collector, loki, tempo, prometheus, postgres-exporter (internal-only) | `3000` (Grafana), `4317`/`4318` (OTLP gRPC/HTTP), `13133` (collector health), `3100` (Loki), `3200` (Tempo), `9090` (Prometheus) |
 | `full` | every service above | as above |
 
 The `messaging` and `full` profiles need a one-time `KAFKA_CLUSTER_ID` — the local
@@ -67,7 +138,7 @@ become `healthy` through its healthcheck, probes the Garage S3 endpoint from the
 | Role | Container env (flags) | Consumes | Exposed | Default replicas | Budget (request / limit) |
 |---|---|---|---|---|---|
 | `api` | (none) | nothing — no worker topics | ClusterIP Service `:8080` | 1 | `250m / 512Mi` → `1000m / 1Gi` |
-| `workflow-worker` | `AGENTFLOW_WORKER_LOOP_ENABLED=true` + `AGENTFLOW_WORKER_RECOVERY_ENABLED=true` | `agentflow.orchestration.workflow.requested.v1`, `agentflow.orchestration.step.requested.v1` | no Service, no ingress | 1 | `250m / 512Mi` → `1000m / 1Gi` |
+| `workflow-worker` | `AGENTFLOW_WORKER_LOOP_ENABLED=true` + `AGENTFLOW_WORKER_RECOVERY_ENABLED=true` | nothing — DB-polling run drive, no in-app Kafka consumer (S16-26) | no Service, no ingress | 1 | `250m / 512Mi` → `1000m / 1Gi` |
 | `ingestion-worker` | `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED=true` | `agentflow.document.ingestion-requested.v1` | no Service, no ingress | 1 | `250m / 768Mi` → `1000m / 1.5Gi` |
 
 The API never starts a consumer (no flags); the workers never expose a Service or an Ingress — only
@@ -283,7 +354,7 @@ Local `bootRun` (`--spring.profiles.active=local`) and compose profiles:
 
 | Surface | URL / host:port | Notes |
 |---|---|---|
-| API | `http://localhost:8080` | `bootRun` or the Compose `full` profile's app; `/api/v1` — authenticated |
+| API | `http://localhost:8080` | `bootRun` only — the Compose stack ships no app service; `/api/v1` — authenticated |
 | PostgreSQL | `localhost:5432` | `core` profile |
 | Redis | `localhost:6379` | `core` profile — cache/rate-limit only |
 | Garage S3 API | `localhost:3900` | `core` profile — private bucket (`agentflow`), never a public URL |
