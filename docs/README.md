@@ -119,7 +119,7 @@ Machine-readable contracts are **not** in `docs/`; they live in
 ├── workflow-graph/                    ← workflow graph JSON Schema (S05-03)
 ├── events/
 │   └── json-schema/                   ← envelope + event payloads (S06-01)
-└── asyncapi/                          ⚠ planned — topics & producer/consumer roles
+└── asyncapi/                          ← topics & producer/consumer roles (S16-29)
 ```
 
 ## Document type → location
@@ -161,7 +161,7 @@ documentation, `contracts/` holds machine-readable integration contracts.
 | Audit action catalogue (audit contract) | `docs/security/audit-contract.md` | S12-07 |
 | HTTP API (`/api/v1`) | `contracts/openapi/` | `../contracts/openapi/README.md` |
 | Event envelope & payloads | `contracts/events/json-schema/` | `../contracts/events/README.md` |
-| Kafka topics & roles | [`architecture/kafka-topics.md`](architecture/kafka-topics.md) (S06-02) · machine roles in `contracts/asyncapi/` (`⚠ planned`, P1) |
+| Kafka topics & roles | [`architecture/kafka-topics.md`](architecture/kafka-topics.md) (S06-02) · machine roles in [`contracts/asyncapi/`](../contracts/asyncapi/README.md) (S16-29) |
 | Contribution & changelog rules | `CONTRIBUTING.md`, `CHANGELOG.md` | `../CHANGELOG.md` |
 
 > ⚠ = planned. The marker marks a section that does not exist yet; remove it
