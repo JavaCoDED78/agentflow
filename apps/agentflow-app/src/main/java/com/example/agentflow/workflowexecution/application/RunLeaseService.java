@@ -64,10 +64,16 @@ public class RunLeaseService {
   /**
    * Claim the run for this worker instance (S07-03).
    *
+   * <p>A run this worker already owns with a live lease is claimable too (the self-owner fast path,
+   * S16-31): the claim matches, bumps the epoch and refreshes the lease, so a run the recovery
+   * scheduler re-claimed for this very worker is driven on the next poll instead of waiting out its
+   * fresh lease. A run owned by ANOTHER worker with a live lease stays unclaimable.
+   *
    * @param tenantId the owning tenant (invariant 1)
    * @param runId the run to claim
    * @return the new {@code lease_epoch} the caller must use as its fence, or {@code -1} when no
-   *     claimable row matched (terminal run, owned by a live worker or a cross-tenant id)
+   *     claimable row matched (terminal run, owned by ANOTHER worker with a live lease, or a
+   *     cross-tenant id)
    */
   public int claim(UUID tenantId, UUID runId) {
     if (runRepository == null) {

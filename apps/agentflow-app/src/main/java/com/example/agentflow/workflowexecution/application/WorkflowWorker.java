@@ -494,15 +494,15 @@ public class WorkflowWorker implements DisposableBean {
    * approval-paused run ({@code WAITING_FOR_APPROVAL}, its lease released at the pause) answers a
    * claim by releasing it again — only the approval decision moves a paused run, so a poll neither
    * steals it back to {@code RUNNING} nor races the decision's own resume edge; and a run already
-   * {@code RUNNING} when claimed (resumed by an approval decision, or re-claimed after its owner's
-   * lease expired) is driven without the transition, which the state machine forbids from {@code
-   * RUNNING}.
+   * {@code RUNNING} when claimed (resumed by an approval decision, re-claimed after its owner's
+   * lease expired, or re-claimed under the self-owner fast path — S16-31) is driven without the
+   * transition, which the state machine forbids from {@code RUNNING}.
    *
    * @return {@code true} when the worker made progress on the run this poll; {@code false} when the
-   *     run could not be made to progress this poll — it could not be claimed (terminal, owned by a
-   *     live worker, a cross-tenant id, or the lease lost to another writer), it is approval-paused
-   *     (released back to the decision), or the run or its pinned graph is missing, or a run
-   *     transition was denied ({@code 404}/{@code 409})
+   *     run could not be made to progress this poll — it could not be claimed (terminal, owned by
+   *     ANOTHER worker with a live lease, a cross-tenant id, or the lease lost to another writer),
+   *     it is approval-paused (released back to the decision), or the run or its pinned graph is
+   *     missing, or a run transition was denied ({@code 404}/{@code 409})
    */
   private boolean processRun(UUID tenantId, UUID runId) {
     int epoch = leaseService.claim(tenantId, runId);

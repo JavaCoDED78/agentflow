@@ -182,7 +182,8 @@ public class WorkflowRunRepository {
    * step bump is scoped to the claimed run ({@code WHERE run_id = ?}) and only fires when the run
    * itself was claimed ({@code EXISTS (SELECT 1 FROM claimed)}), so a zero-row claim changes
    * nothing. The {@code WHERE} makes it atomic and tenant-scoped (invariant 1) and only matches a
-   * run that is claimable — not in a terminal state and whose lease is absent or expired:
+   * run that is claimable — not in a terminal state and whose lease is absent, expired, or owned by
+   * this very worker:
    *
    * <pre>{@code
    * WITH claimed AS (
@@ -190,7 +191,7 @@ public class WorkflowRunRepository {
    *   SET lease_owner = ?, lease_until = ?, lease_epoch = lease_epoch + 1
    *   WHERE id = ? AND tenant_id = ?
    *     AND status NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED')
-   *     AND (lease_owner IS NULL OR lease_until < now())
+   *     AND (lease_owner IS NULL OR lease_until < now() OR lease_owner = ?)
    *   RETURNING lease_epoch
    * ), steps_bumped AS (
    *   UPDATE workflow_step_runs
@@ -201,16 +202,27 @@ public class WorkflowRunRepository {
    * SELECT lease_epoch FROM claimed
    * }</pre>
    *
-   * <p>Because the conditional update holds the row lock for its duration, two workers racing on
-   * the same run end up with exactly one winner &mdash; the loser re-evaluates against the
-   * committed {@code lease_owner}/{@code lease_until} and matches zero rows (invariant 4, so the
-   * append-only history can never record two owners for one run). A zero-row match &mdash; the run
-   * is terminal, owned by a live worker, or a cross-tenant id &mdash; returns {@link
-   * Optional#empty()} &mdash; indistinguishable from a missing run.
+   * <p>Because the conditional update holds the row lock for its duration, two <em>different</em>
+   * workers racing on the same run end up with exactly one winner &mdash; the loser re-evaluates
+   * against the committed {@code lease_owner}/{@code lease_until} and matches zero rows (invariant
+   * 4, so the append-only history can never record two owners for one run). A zero-row match
+   * &mdash; the run is terminal, owned by ANOTHER worker with a live lease, or a cross-tenant id
+   * &mdash; returns {@link Optional#empty()} &mdash; indistinguishable from a missing run.
+   *
+   * <p>The self-owner arm (S16-31, the re-drive fast path) is additive to the absent-or-expired
+   * arm: a run this worker already owns with a LIVE lease is claimable too &mdash; the claim
+   * matches, bumps {@code lease_epoch} and refreshes {@code lease_until} (the {@code SET} clause
+   * already does both). It removes the bounded re-drive latency of the recovery race: the recovery
+   * scheduler re-claims through the same {@code RunLeaseService} with the same worker id, so when
+   * it wins the race against the poll loop the reclaimed run would otherwise sit undriven until its
+   * fresh lease expires. The trade-off is deliberate and recorded: two processes sharing one {@code
+   * agentflow.worker.instance-id} could steal each other's live lease; the worker identity rule (a
+   * configured valid UUID, else one generated UUID) is unchanged.
    *
    * @param tenantId the owning tenant, re-checked in the {@code WHERE} (invariant 1)
    * @param runId the run to claim
-   * @param workerId this worker's instance id, stored on {@code lease_owner}
+   * @param workerId this worker's instance id, stored on {@code lease_owner}; bound twice — once
+   *     for the {@code SET} and once for the self-owner arm of the {@code WHERE}
    * @param leaseUntil the instant the lease expires without a heartbeat (already computed through
    *     the injected {@link java.time.Clock} by the caller)
    * @return the new {@code lease_epoch} the winner must use as its fence, or {@link
@@ -226,7 +238,7 @@ public class WorkflowRunRepository {
                 + " SET lease_owner = ?, lease_until = ?, lease_epoch = lease_epoch + 1"
                 + " WHERE id = ? AND tenant_id = ?"
                 + " AND status NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED')"
-                + " AND (lease_owner IS NULL OR lease_until < now())"
+                + " AND (lease_owner IS NULL OR lease_until < now() OR lease_owner = ?)"
                 + " RETURNING lease_epoch"
                 + "), steps_bumped AS ("
                 + "UPDATE workflow_step_runs"
@@ -240,6 +252,7 @@ public class WorkflowRunRepository {
             leaseUntil,
             runId,
             tenantId,
+            workerId,
             runId);
     return epochs.isEmpty() ? Optional.empty() : Optional.of(epochs.get(0));
   }
