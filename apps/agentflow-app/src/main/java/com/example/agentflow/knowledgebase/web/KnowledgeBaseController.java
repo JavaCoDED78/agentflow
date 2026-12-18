@@ -1,10 +1,13 @@
 package com.example.agentflow.knowledgebase.web;
 
+import com.example.agentflow.common.ProblemDetails;
 import com.example.agentflow.identity.application.TenantContext;
 import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.knowledgebase.application.KnowledgeBaseDto;
 import com.example.agentflow.knowledgebase.application.KnowledgeBaseService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import jakarta.validation.Valid;
@@ -93,16 +96,34 @@ public class KnowledgeBaseController {
     @ApiResponse(
         responseCode = "400",
         description =
-            "validation failure (blank or oversized name, blank or oversized embedding model)"),
+            "validation failure (blank or oversized name, blank or oversized embedding model)",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
     @ApiResponse(
         responseCode = "401",
-        description = "the request carries no verifiable tenant context (invariant 1)"),
+        description = "the request carries no verifiable tenant context (invariant 1)",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
     @ApiResponse(
         responseCode = "409",
         description =
             "a knowledge base with this name already exists for this tenant (unique "
-                + "(tenant_id, name); the same name under another tenant is allowed)"),
-    @ApiResponse(responseCode = "503", description = "no database connection is configured")
+                + "(tenant_id, name); the same name under another tenant is allowed)",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
+    @ApiResponse(
+        responseCode = "503",
+        description = "no database connection is configured",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class)))
   })
   public ResponseEntity<KnowledgeBaseDto> create(
       @Valid @RequestBody CreateKnowledgeBaseRequest body) {

@@ -1,5 +1,6 @@
 package com.example.agentflow.messaging.web;
 
+import com.example.agentflow.common.ProblemDetails;
 import com.example.agentflow.identity.application.TenantContext;
 import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.messaging.application.DlqInspectionService;
@@ -9,6 +10,9 @@ import com.example.agentflow.messaging.application.DlqRedriveRequest;
 import com.example.agentflow.messaging.application.DlqRedriveResult;
 import com.example.agentflow.messaging.application.DlqRedriveService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import java.util.UUID;
@@ -86,13 +90,39 @@ public class DlqInspectionController {
               + "(403).")
   @ApiResponses({
     @ApiResponse(responseCode = "200", description = "the DLQ page plus pagination metadata"),
-    @ApiResponse(responseCode = "400", description = "invalid pagination (page < 0 or size < 1)"),
-    @ApiResponse(responseCode = "403", description = "caller lacks the ops:dlq permission"),
-    @ApiResponse(responseCode = "503", description = "no database connection is configured")
+    @ApiResponse(
+        responseCode = "400",
+        description = "invalid pagination (page < 0 or size < 1)",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "caller lacks the ops:dlq permission",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
+    @ApiResponse(
+        responseCode = "503",
+        description = "no database connection is configured",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class)))
   })
   @GetMapping
   public DlqMessagePageDto list(
-      @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+      @Parameter(description = "zero-based page index; defaults to 0. A page below 0 is a 400.")
+          @RequestParam(defaultValue = "0")
+          int page,
+      @Parameter(
+              description =
+                  "page size; defaults to 20. A size below 1 is a 400; a size above the maximum"
+                      + " (100) is clamped down to 100.")
+          @RequestParam(defaultValue = "20")
+          int size) {
     return inspectionService.listDlqMessages(page, size);
   }
 
@@ -117,9 +147,34 @@ public class DlqInspectionController {
     @ApiResponse(
         responseCode = "200",
         description = "the full inspection view (metadata plus the redacted failure detail)"),
-    @ApiResponse(responseCode = "404", description = "no DLQ message with that id"),
-    @ApiResponse(responseCode = "403", description = "caller lacks the ops:dlq permission"),
-    @ApiResponse(responseCode = "503", description = "no database connection is configured")
+    @ApiResponse(
+        responseCode = "400",
+        description = "the path value is not a UUID",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
+    @ApiResponse(
+        responseCode = "404",
+        description = "no DLQ message with that id",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "caller lacks the ops:dlq permission",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
+    @ApiResponse(
+        responseCode = "503",
+        description = "no database connection is configured",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class)))
   })
   @GetMapping("/{dlqId}")
   public DlqMessageDetailDto inspect(@PathVariable UUID dlqId) {
@@ -153,17 +208,43 @@ public class DlqInspectionController {
         responseCode = "200",
         description =
             "the redrive result (re-published envelope id, or the existing redrive on a replay)"),
-    @ApiResponse(responseCode = "400", description = "a blank operator reason"),
-    @ApiResponse(responseCode = "403", description = "caller lacks the ops:dlq permission"),
+    @ApiResponse(
+        responseCode = "400",
+        description = "a blank operator reason",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
+    @ApiResponse(
+        responseCode = "403",
+        description = "caller lacks the ops:dlq permission",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
     @ApiResponse(
         responseCode = "404",
-        description = "no DLQ message / original outbox envelope with that id"),
+        description = "no DLQ message / original outbox envelope with that id",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
     @ApiResponse(
         responseCode = "409",
         description =
             "the message is already processed (terminal) or in-flight — redrive refused, the business "
-                + "change must not be duplicated"),
-    @ApiResponse(responseCode = "503", description = "no database connection is configured")
+                + "change must not be duplicated",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
+    @ApiResponse(
+        responseCode = "503",
+        description = "no database connection is configured",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class)))
   })
   @PostMapping("/{dlqId}/redrive")
   public DlqRedriveResult redrive(

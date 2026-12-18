@@ -13,6 +13,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -37,6 +38,19 @@ import tools.jackson.databind.node.ObjectNode;
  *       null}.
  * </ul>
  *
+ * <p>Since S16-10 (decision D1) the suite also covers the <b>per-event payload schemas</b>: the
+ * five producer-backed events ({@code workflow.run.requested.v1}, {@code workflow.run.resumed.v1},
+ * {@code workflow.run.rejected.v1}, {@code document.ingestion-requested.v1}, {@code
+ * document.indexed.v1}) each carry a committed payload JSON Schema plus a payload-only example
+ * fixture under {@code contracts/events/json-schema/} &mdash; every example must validate against
+ * its schema, every required payload field must be enforced, and an undeclared payload field must
+ * be rejected ({@code additionalProperties: false}). The canonical envelope fixture's {@code
+ * payload} node must additionally validate against the {@code workflow.run.requested.v1} payload
+ * schema, tying the two contract families together. The three declared-surface events ({@code
+ * workflow.step-ready.v1}, {@code workflow.run-cancelled.v1}, {@code workflow.run-finished.v1})
+ * have no code producer (S16-27) and get their payload schemas under the registered follow-up
+ * S16-30 &mdash; they are deliberately absent from the payload coverage.
+ *
  * <p>Because the schema is loaded from disk, a breaking schema change (a removed required field, a
  * changed {@code schemaVersion}, an added property, a changed type) fails the relevant assertion
  * and therefore {@code ./gradlew check} &mdash; a breaking change cannot slip through without an
@@ -55,6 +69,19 @@ class EventContractTest {
    * absent.
    */
   private static final String CONTRACT_DIR = System.getProperty("vent.contract.dir");
+
+  /**
+   * The five producer-backed event types with a committed per-event payload schema and example
+   * (S16-10, decision D1). The event-type spellings are exactly the producer literals: dots for the
+   * three workflow events, a hyphen inside {@code ingestion-requested} for the document event.
+   */
+  private static final List<String> PAYLOAD_EVENT_TYPES =
+      List.of(
+          "workflow.run.requested.v1",
+          "workflow.run.resumed.v1",
+          "workflow.run.rejected.v1",
+          "document.ingestion-requested.v1",
+          "document.indexed.v1");
 
   private EnvelopeContractValidator validator;
   private ObjectNode example;
@@ -149,6 +176,58 @@ class EventContractTest {
         .isEmpty();
   }
 
+  @ParameterizedTest(name = "the {0} payload example validates against its payload schema")
+  @MethodSource("payloadEventTypes")
+  void each_event_payload_example_validates_against_its_payload_schema(String eventType)
+      throws IOException {
+    Path examplePath = payloadExamplePath(eventType);
+    JsonNode payload = MAPPER.readTree(Files.readAllBytes(examplePath));
+    assertThat(payloadValidator(eventType).validate(payload))
+        .as("the %s payload example must be valid against its schema", eventType)
+        .isEmpty();
+  }
+
+  @ParameterizedTest(name = "removing required '{1}' from the {0} payload breaks the contract")
+  @MethodSource("payloadRequiredFields")
+  void removing_a_required_payload_field_breaks_the_contract(String eventType, String field)
+      throws IOException {
+    Path examplePath = payloadExamplePath(eventType);
+    ObjectNode payload = (ObjectNode) MAPPER.readTree(Files.readAllBytes(examplePath));
+    payload.remove(field);
+    assertThat(payloadValidator(eventType).validate(payload))
+        .as("missing '%s' in the %s payload must fail the contract", field, eventType)
+        .isNotEmpty();
+  }
+
+  @ParameterizedTest(name = "an undeclared field in the {0} payload is rejected")
+  @MethodSource("payloadEventTypes")
+  void an_undeclared_payload_field_is_rejected(String eventType) throws IOException {
+    Path examplePath = payloadExamplePath(eventType);
+    ObjectNode payload = (ObjectNode) MAPPER.readTree(Files.readAllBytes(examplePath));
+    payload.put("unrelatedField", "value");
+    assertThat(payloadValidator(eventType).validate(payload))
+        .as(
+            "an extra %s payload property must be rejected (additionalProperties: false)",
+            eventType)
+        .isNotEmpty();
+  }
+
+  @Test
+  void the_canonical_envelope_fixture_payload_validates_against_the_run_requested_schema()
+      throws IOException {
+    Path fixture = Path.of(CONTRACT_DIR).resolve("envelope-v1.example.json");
+    JsonNode payload = MAPPER.readTree(Files.readAllBytes(fixture)).get("payload");
+    // JsonNode is Iterable, so AssertJ resolves to IterableAssert here; assert the node type
+    // through its own predicate instead.
+    assertThat(payload).as("the canonical fixture must carry a payload object").isNotNull();
+    assertThat(payload.isObject())
+        .as("the canonical fixture payload must be a JSON object")
+        .isTrue();
+    assertThat(payloadValidator("workflow.run.requested.v1").validate(payload))
+        .as("the canonical envelope fixture payload must be a valid run-requested payload")
+        .isEmpty();
+  }
+
   /**
    * @return the required-field names declared in the committed envelope schema.
    */
@@ -163,6 +242,54 @@ class EventContractTest {
     List<String> fields = new ArrayList<>(Arrays.asList(names));
     assertThat(fields).as("the schema must declare a non-empty required set").isNotEmpty();
     return fields.stream();
+  }
+
+  /**
+   * @return one argument set per producer-backed event type (S16-10, decision D1).
+   */
+  private static Stream<String> payloadEventTypes() {
+    return PAYLOAD_EVENT_TYPES.stream();
+  }
+
+  /**
+   * @return one (eventType, field) pair per required field declared in each committed per-event
+   *     payload schema &mdash; the mutation-probe inputs for the payload contracts.
+   */
+  private static Stream<Arguments> payloadRequiredFields() throws IOException {
+    Path dir = Path.of(CONTRACT_DIR);
+    List<Arguments> pairs = new ArrayList<>();
+    for (String eventType : PAYLOAD_EVENT_TYPES) {
+      JsonNode schema =
+          MAPPER.readTree(Files.readAllBytes(dir.resolve(eventType + ".payload.json")));
+      JsonNode required = schema.get("required");
+      if (required == null) {
+        throw new IllegalStateException(
+            "the " + eventType + " payload schema must declare a 'required' array");
+      }
+      for (String field : MAPPER.convertValue(required, String[].class)) {
+        pairs.add(Arguments.of(eventType, field));
+      }
+    }
+    assertThat(pairs)
+        .as("the payload schemas must declare a non-empty required set across all events")
+        .isNotEmpty();
+    return pairs.stream();
+  }
+
+  private static Path payloadExamplePath(String eventType) {
+    Path examplePath = Path.of(CONTRACT_DIR).resolve(eventType + ".payload.example.json");
+    assertThat(examplePath)
+        .as("the %s payload example must exist", eventType)
+        .exists()
+        .isRegularFile();
+    return examplePath;
+  }
+
+  /** Builds a validator for one committed per-event payload schema (S16-10, decision D1). */
+  private static EnvelopeContractValidator payloadValidator(String eventType) {
+    Path schema = Path.of(CONTRACT_DIR).resolve(eventType + ".payload.json");
+    assertThat(schema).as("the %s payload schema must exist", eventType).exists().isRegularFile();
+    return new EnvelopeContractValidator(schema);
   }
 
   private static String toJson(JsonNode node) {

@@ -1,10 +1,13 @@
 package com.example.agentflow.knowledgebase.web;
 
+import com.example.agentflow.common.ProblemDetails;
 import com.example.agentflow.identity.application.TenantContext;
 import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.knowledgebase.application.DocumentStatusDto;
 import com.example.agentflow.knowledgebase.application.DocumentStatusService;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import java.util.UUID;
@@ -82,16 +85,36 @@ public class DocumentStatusController {
             "the document was found for this tenant; the body carries the server-issued id, the "
                 + "parent knowledge base, the status and the safe display fields — never a key "
                 + "or a digest"),
-    @ApiResponse(responseCode = "400", description = "the path value is not a UUID"),
+    @ApiResponse(
+        responseCode = "400",
+        description = "the path value is not a UUID",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
     @ApiResponse(
         responseCode = "401",
-        description = "the request carries no verifiable tenant context (invariant 1)"),
+        description = "the request carries no verifiable tenant context (invariant 1)",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
     @ApiResponse(
         responseCode = "404",
         description =
             "no document for this tenant (invariant 1 — a cross-tenant id is indistinguishable "
-                + "from a missing one)"),
-    @ApiResponse(responseCode = "503", description = "no database connection is configured")
+                + "from a missing one)",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
+    @ApiResponse(
+        responseCode = "503",
+        description = "no database connection is configured",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class)))
   })
   public ResponseEntity<DocumentStatusDto> status(@PathVariable UUID documentId) {
     TenantContext tenant = tenant();
