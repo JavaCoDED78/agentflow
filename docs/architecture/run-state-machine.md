@@ -27,7 +27,7 @@ is `QUEUED → RUNNING → SUCCEEDED`/`FAILED`/`CANCELLED`, with
 | `QUEUED` | No | The run was created and awaits a worker to claim it. |
 | `RUNNING` | No | A worker holds the lease and is executing steps. |
 | `WAITING_FOR_APPROVAL` | No | A `HUMAN_APPROVAL` node stopped the run; the worker lease is released while it waits. |
-| `RETRY_WAIT` | No | A step failed with a retryable error; the run is in backoff before it is retried. |
+| `RETRY_WAIT` | No | Enum-defined intermediate state — **no producer in the current code**. Retry backoff is step-level since `S16-20`/`ADR-032`: a retryable fault parks the **step** in `RETRY_WAIT` (with its `next_action_at` deadline) while the run stays `RUNNING`. See the marking under §2 and guards 5–6. |
 | `SUCCEEDED` | **Yes** | Every step completed successfully. |
 | `FAILED` | **Yes** | A step failed permanently, or a retry budget was exhausted, or an approval was rejected. |
 | `CANCEL_REQUESTED` | No | Cancellation was requested; the run will move to `CANCELLED` once draining completes. |
@@ -43,17 +43,15 @@ stateDiagram-v2
     direction LR
     [*] --> QUEUED
     QUEUED --> RUNNING: run.started (lease acquired)
-    RUNNING --> WAITING_FOR_APPROVAL: step.approval-needed
+    RUNNING --> WAITING_FOR_APPROVAL: run.approval-needed
     WAITING_FOR_APPROVAL --> RUNNING: run.approved
-    WAITING_FOR_APPROVAL --> FAILED: run.rejected (expired)
-    RUNNING --> RETRY_WAIT: step.failed (retryable)
-    RETRY_WAIT --> RUNNING: run.retry-due
+    WAITING_FOR_APPROVAL --> FAILED: run.rejected (rejected/expired)
     RUNNING --> SUCCEEDED: run.finished
     RUNNING --> FAILED: run.failed (fatal/attempts exhausted)
+    RUNNING --> FAILED: run.limit-exceeded (guard 14)
     QUEUED --> CANCEL_REQUESTED: run.cancel
     RUNNING --> CANCEL_REQUESTED: run.cancel
     WAITING_FOR_APPROVAL --> CANCEL_REQUESTED: run.cancel
-    RETRY_WAIT --> CANCEL_REQUESTED: run.cancel
     CANCEL_REQUESTED --> CANCELLED: run.cancelled
     SUCCEEDED --> [*]
     FAILED --> [*]
@@ -61,11 +59,22 @@ stateDiagram-v2
 ```
 
 A plain-language caption: *a new run starts `QUEUED`; a worker claims it (`run.started`)
-and moves it to `RUNNING`. `RUNNING` branches into the two working pauses — a
-human-approval gate (`WAITING_FOR_APPROVAL`) and a retry backoff (`RETRY_WAIT`) — and
-into the two terminal outcomes, `SUCCEEDED` when every step completes and `FAILED`
-on a permanent failure. Any of the four non-terminal states can be cancelled into
-`CANCEL_REQUESTED`, which then completes to the terminal `CANCELLED`.*
+and moves it to `RUNNING`. `RUNNING` branches into the human-approval pause
+(`WAITING_FOR_APPROVAL`) and into the terminal outcomes — `SUCCEEDED` when every step
+completes, `FAILED` on a permanent failure or a per-run limit breach — and into
+`CANCEL_REQUESTED` from any of the three reachable non-terminal states, which then
+completes to the terminal `CANCELLED`. Retry backoff is **not** a run state: a
+retryable fault parks the step, not the run (marking below).*
+
+> **`RETRY_WAIT` — enum edge, no producer (`S16-20`/`ADR-032`).** The `WorkflowRunState`
+> enum also defines `RETRY_WAIT` with the edges `RUNNING → RETRY_WAIT`,
+> `RETRY_WAIT → RUNNING` and `RETRY_WAIT → CANCEL_REQUESTED`, but **no production code
+> path transitions a run into `RETRY_WAIT`**: retry backoff is step-level — the faulting
+> step parks in `RETRY_WAIT` with its `next_action_at` deadline while the run stays
+> `RUNNING`, and `WorkflowWorker.reconcileDueRetries` re-drives the due steps on poll /
+> re-claim (`step-state-machine.md` guards 4–5). The diagram above therefore omits the
+> state; guards 5, 6 and 12 in the table carry the marking. A run cancelled while a step
+> parks in retry-backoff cancels through `RUNNING → CANCEL_REQUESTED` (guard 10).
 
 ## 3. Transition table
 
@@ -76,18 +85,18 @@ is driven by an explicit event or command, never by an assignment.
 | # | From | To | Triggering event / command | Condition (guard) |
 |---|---|---|---|---|
 | 1 | `QUEUED` | `RUNNING` | `run.started` (event; the executor claims the run and acquires the lease) | A worker atomically claims a `QUEUED` run and receives a lease (`lease_owner`, `lease_until`, incremented `lease_epoch`). |
-| 2 | `RUNNING` | `WAITING_FOR_APPROVAL` | `step.approval-needed` (event; a `HUMAN_APPROVAL` node reached) | A step reached a human-approval boundary. The worker lease is released while the run waits. |
+| 2 | `RUNNING` | `WAITING_FOR_APPROVAL` | `run.approval-needed` (event; a `HUMAN_APPROVAL` node reached) | A step reached a human-approval boundary. The worker lease is released while the run waits. |
 | 3 | `WAITING_FOR_APPROVAL` | `RUNNING` | `run.approved` (event; approval decision, scope `run:approve`) | The pending approval was **approved** — idempotent, keyed by `Idempotency-Key`. |
 | 4 | `WAITING_FOR_APPROVAL` | `FAILED` | `run.rejected` (event; approval decision *reject* or *expired*) | The pending approval was rejected or expired. Rejecting blocks the side effect, so the run fails rather than completes. |
-| 5 | `RUNNING` | `RETRY_WAIT` | `step.failed` (event; a retryable transient error) | A step failed with a retryable error and `attempt < maxAttempts` (`error-taxonomy.md`, transient class). |
-| 6 | `RETRY_WAIT` | `RUNNING` | `run.retry-due` (event; the scheduler fires on `next_action_at`) | The retry backoff elapsed and a worker re-claims the run. |
+| 5 | `RUNNING` | `RETRY_WAIT` | `step.failed` (event; a retryable transient error) | **No producer in the current code** — the enum edge exists, but a retryable fault parks the *step* in `RETRY_WAIT` (with its `next_action_at` deadline) while the run stays `RUNNING`; the run never enters this state (`step-state-machine.md` guard 4, `ADR-032`/`S16-20`). |
+| 6 | `RETRY_WAIT` | `RUNNING` | `run.retry-due` (event; the scheduler fires on `next_action_at`) | **No producer in the current code** — the enum edge exists, but no run ever sits in `RETRY_WAIT` to be re-driven: the retry re-drive is step-level (`WorkflowWorker.reconcileDueRetries` moves the due *step* back to `RUNNING` on poll / re-claim, `step-state-machine.md` guard 5, `ADR-032`/`S16-20`). |
 | 7 | `RUNNING` | `SUCCEEDED` | `run.finished` (event; all steps completed) | Every step in the run reached `SUCCEEDED` (reconciled with step-state aggregation, `S05-02`). |
 | 8 | `RUNNING` | `FAILED` | `run.failed` (event; fatal / attempts exhausted) | A step failed permanently, `attempt >= maxAttempts`, or a non-retryable error occurred (`error-taxonomy.md`, permanent class). |
 | 9 | `QUEUED` | `CANCEL_REQUESTED` | `run.cancel` (command; `POST /api/v1/runs/{runId}/cancel`) | The caller cancels a `QUEUED` run that has not yet started. |
 | 10 | `RUNNING` | `CANCEL_REQUESTED` | `run.cancel` (command) | The caller cancels a `RUNNING` run; the worker drains/interrupts pending work. |
 | 11 | `WAITING_FOR_APPROVAL` | `CANCEL_REQUESTED` | `run.cancel` (command) | The caller cancels an approval-paused run. |
-| 12 | `RETRY_WAIT` | `CANCEL_REQUESTED` | `run.cancel` (command) | The caller cancels a run in retry-backoff. |
-| 13 | `CANCEL_REQUESTED` | `CANCELLED` | `run.cancelled` (event; cancellation completes) | Pending steps drained/interrupted and the lease released. |
+| 12 | `RETRY_WAIT` | `CANCEL_REQUESTED` | `run.cancel` (command) | **No producer in the current code** — the enum edge exists, but a run never sits in `RETRY_WAIT` (guard 5 marking): a run cancelled while a step parks in retry-backoff cancels through guard 10 (`RUNNING → CANCEL_REQUESTED`), and the drain then cancels the parked step. |
+| 13 | `CANCEL_REQUESTED` | `CANCELLED` | `run.cancelled` (event; cancellation completes) | Every step is terminal when the worker reconciles the run (`WorkflowWorker.reconcileRun`): the drain cancels the not-yet-started steps (`PENDING`/`READY`/`RETRY_WAIT`), a running step concludes on its own (S07-12 cooperative cancel), completed steps keep their result; the lease is released. An approval-paused step has **no cancel producer in the current code** (`step-state-machine.md` guard 13 marking). |
 | 14 | `RUNNING` | `FAILED` | `run.limit-exceeded` (event; a per-run hard execution limit was reached) | The `RunExecutionMonitor` reported an over-budget limit — a step at `maxSteps`, a step whose tool-call counter, retries, output size, wall-clock or concurrent-call budget was exceeded, or a pre-step budget already exhausted (`error-taxonomy.md`, `S11-13`). The worker stops the run in a controlled state; the breach is permanent for the run and is never retried. |
 
 ### Design notes on the transitions
@@ -107,8 +116,11 @@ is driven by an explicit event or command, never by an assignment.
   can still be cancelled) and **leaves every already-completed step untouched** — a completed
   step is terminal and its result/output is never overwritten (invariant 4). The run closes to
   `CANCELLED` once every step is terminal. This backs the S07-12 acceptance criterion:
-  cancellation never erases a completed result.
-- **Terminal states are absorbing.** Guards 1–13 list no transition *out of*
+  cancellation never erases a completed result. One honest gap: a step parked in
+  `WAITING_FOR_APPROVAL` has **no cancel producer in the current code** (the drain does not
+  touch it — `step-state-machine.md` guard 13), so a run cancelled mid-approval-pause stays
+  `CANCEL_REQUESTED` until the pause is resolved out-of-band.
+- **Terminal states are absorbing.** Guards 1–14 list no transition *out of*
   `SUCCEEDED`, `FAILED` or `CANCELLED`; the Java enum models them as terminal so a
   second transition on the same run is a domain error (`S05-10`).
 
@@ -131,12 +143,13 @@ is driven by an explicit event or command, never by an assignment.
   port (`ADR-004`). The transition history lets a run's state be replayed
   (`S05-09`), and the retry/cancel transitions are observable for recovery.
 - **Lease and fencing govern the working transitions.** Only the current lease owner
-  may move a run (`lease_epoch` check on every write). A `RUNNING → RETRY_WAIT`,
-  `RUNNING → WAITING_FOR_APPROVAL` or `RUNNING → SUCCEEDED/FAILED` issued by a stale
-  worker is fenced (`workflowexecution` lease/fencing).
+  may move a run (`lease_epoch` check on every write). A `RUNNING → WAITING_FOR_APPROVAL`
+  or `RUNNING → SUCCEEDED/FAILED` issued by a stale worker is fenced
+  (`workflowexecution` lease/fencing).
 - **Retry and retry classification** follow the error taxonomy: only transient
-  classes route through `RETRY_WAIT` (guards 5–6); permanent classes go straight to
-  `FAILED` (guard 8).
+  classes route through the step-level `RETRY_WAIT` park (`step-state-machine.md`
+  guards 4–5 — the run-level guards 5–6 have no producer); permanent classes go
+  straight to `FAILED` (guard 8).
 - **The enum is the single definition.** The Java `WorkflowRunState` enum
   (`workflowexecution.domain`, `S05-10`) holds exactly these constants and classifies
   the three terminal states; the transition table is its documentation. The state

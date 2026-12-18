@@ -62,6 +62,7 @@ flowchart LR
         audit["audit<br/>append-only events"]
         messaging["messaging<br/>outbox · inbox · events"]
         observ["observability<br/>meters · traces · logging"]
+        common["common<br/>shared kernel · error taxonomy · redaction"]
     end
 
     %% --- Allowed dependency edges (module -> module) ---
@@ -89,6 +90,13 @@ flowchart LR
     wfexc -->|26| identity
     kb -->|27| identity
     messaging -->|28| identity
+    wfdef -->|29| audit
+    wfdef -->|30| common
+    wfexc -->|31| common
+    kb -->|32| common
+    audit -->|33| common
+    messaging -->|34| common
+    observ -->|35| common
     feedback["execution SPI<br/>StepHandler port (defined in wfexc)"]
 
     %% --- Feedback via the execution SPI: implementers depend on the port owner ---
@@ -99,17 +107,18 @@ flowchart LR
 
     %% --- Runtime dependencies (not module-module edges): a module -> one external system ---
     identity -.-> kc
-    agentcatalog -.-> kc
-    audit -.-> kc
     storage -.-> gar
     ai -.-> model
-    usage -.-> redis
+    common -.-> redis
     messaging -.-> pg
     messaging -.-> kfk
 ```
 
-A plain-language caption: *the thirteen packages sit behind the trusted
-AgentFlow boundary (Level 1). The solid arrows are the only allowed compile-time
+A plain-language caption: *the thirteen business modules sit behind the trusted
+AgentFlow boundary (Level 1), alongside the `common` shared kernel they may
+compile-depend on (error taxonomy, redaction — no business logic, no table);
+`tooling` and `config` are non-module packages (maintenance CLIs and Spring
+wiring) that sit outside this module map. The solid arrows are the only allowed compile-time
 dependencies between modules — every other dependency (Keycloak, PostgreSQL,
 Kafka, Redis, object storage, the model provider) is a runtime dependency of
 exactly one package, not a module edge. The dashed feedback arrow is the one
@@ -134,7 +143,7 @@ allowed `module -> module` edges are the numbered arrows above and the table in
 |---|---|---|
 | `identity` | tenant context, claims → permissions mapping, the trusted source of tenant | Keycloak (OIDC/JWT), Spring Security |
 | `agentcatalog` | agent profiles, model policy, tool allowlist, tool risk classes | `identity`, PostgreSQL |
-| `workflowdefinition` | versioned workflow graph, DSL/graph validation, activation | `agentcatalog`, `identity` (verified tenant context, arrow 25), `common` (error taxonomy — the web layer's RFC 9457 `ProblemDetails` contract references, ADR-035) |
+| `workflowdefinition` | versioned workflow graph, DSL/graph validation, activation | `agentcatalog`, `audit` (definition/version mutations, arrow 29 — `S04-12`), `identity` (verified tenant context, arrow 25), `common` (error taxonomy — the web layer's RFC 9457 `ProblemDetails` contract references, ADR-035) |
 | `workflowexecution` | run/step state machine, lease + fencing, recovery, idempotency keys, approvals, `StepHandler` port | `common` (error taxonomy, fingerprint, redaction), `workflowdefinition`, messaging (outbox/inbox), `audit` (approval decisions, arrow 20), `storage` (public contract — large-payload checkpoints, arrow 23), `identity` (verified tenant context, arrow 26) |
 | `toolexecution` | typed tool registry (in-memory `ToolRegistry`; register at startup, deduplicate on `name`/`version`, no dynamic registration), permission/budget check, timeout, JSON Schema-validated results | `agentcatalog`, `audit`, `workflowexecution` (SPI) |
 | `knowledgebase` | document metadata, access policy, tenant/ACL-filtered chunk search, citations | `ai` (embedding port: chunk embedding `S10-12`, query embedding `S10-14`), `messaging` (outbox, `S10-06`), `storage` (public contract — upload/read/orphan-reconcile object bytes; the document-originals upload service `DocumentObjectStorageService` (`S10-02B`), the streaming verified payload read `ObjectStorageDocumentPayloadStore` (`S10-02D`) and the bounded orphan reconciliation `DocumentOrphanReconciliationService` (`S10-02F`) live here over the contract), `audit` (the document deletion audit, arrow 24 — `S10-02E`, and the orphan-sweep live-deletion audit, `S10-02F`), `identity` (verified tenant context, arrow 27), `common` (error taxonomy — the web layer's RFC 9457 `ProblemDetails` contract references, ADR-035) |
@@ -300,8 +309,10 @@ The numbered arrows in the diagram are the **only** allowed compile-time `module
 edges, as tabulated below. They follow the plan's §4.2 "outgoing dependencies"
 column and the glossary's ownership, plus the ADR-recorded later edges (18, `ADR-015`;
 19, `ADR-016`; 20, `ADR-018`), the storage ownership edges (22, 23 — `S02-18`), the
-`S12-11` DLQ audit edge (21, `ADR-022`), the `S10-02E` document-deletion audit edge (24, `ADR-025`) and
-the `S04-10` HTTP tenant-threading edges (25-28, `ADR-026`). Everything else is a runtime dependency of
+`S12-11` DLQ audit edge (21, `ADR-022`), the `S10-02E` document-deletion audit edge (24, `ADR-025`),
+the `S04-10` HTTP tenant-threading edges (25-28, `ADR-026`), the `S04-12` workflow-definition audit
+edge (29, `ADR-010`) and the shared-kernel `common` edges (30–35 — error taxonomy / RFC 9457
+`ProblemDetails` per `ADR-035`, and redaction). Everything else is a runtime dependency of
 a single package (Keycloak, PostgreSQL, Kafka, Redis, object storage, the
 model provider) and is **not** a module edge.
 
@@ -331,6 +342,8 @@ model provider) and is **not** a module edge.
 | 27 | `knowledgebase -> identity` | the document-upload endpoint resolves the tenant from the verified `TenantContext` (ADR-026) |
 | 28 | `messaging -> identity` | the DLQ inspection endpoints resolve the tenant from the verified `TenantContext` (ADR-026) |
 | 24 | `knowledgebase -> audit` | the document lifecycle audits (`UPLOAD` in `DocumentUploadCommitter.commit`, `DELETE` in `DocumentDeleteCommitter.completeDelete`) are written to the append-only audit trail through the public `AuditService` port, in the same transaction as the state they record (`S10-04` / `S10-02E`; `ADR-025`) |
+| 29 | `workflowdefinition -> audit` | the workflow-definition and version mutations are written to the append-only audit trail through the public `AuditService` port, in the same transaction as the mutation they record (`S04-12`; `ADR-010`) |
+| 30–35 | `workflowdefinition`, `workflowexecution`, `knowledgebase`, `audit`, `messaging`, `observability` -> `common` | the shared-kernel compile edges: the error taxonomy and the web layer's RFC 9457 `ProblemDetails` contract (`workflowdefinition`, `knowledgebase` — `ADR-035`); redaction (`audit`, `messaging`, `observability`); error taxonomy / fingerprint / redaction (`workflowexecution`) |
 | 14–16 | `toolexecution -> workflowexecution`, `ai -> workflowexecution`, `knowledgebase -> workflowexecution` | **the execution SPI**: these packages implement the `StepHandler` port that `workflowexecution` owns (open decision §4) |
 | 17 | `workflowexecution -> toolexecution/ai/knowledgebase` | **runtime only**, via the SPI (never a compile edge) |
 

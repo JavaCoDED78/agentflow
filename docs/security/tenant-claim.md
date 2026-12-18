@@ -31,7 +31,7 @@ the security regression suite.
 tenant membership (a realm/client role per tenant, or an org membership), so a user who is not a
 member of any tenant simply gets no `tenant_id` claim. The realm import is
 [`infra/compose/keycloak/realm-agentflow.json`](../../infra/compose/keycloak/realm-agentflow.json)
-(currently maps `preferred_username`, `email`, `name`, and the `tenant:admin` role); the
+(currently maps `preferred_username`, `email`, `name`, and the eight `Permission`-catalogue roles); the
 `tenant_id` mapper is added there so the realm stays declarative and reproducible.
 
 ## Behaviour table

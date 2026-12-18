@@ -9,7 +9,7 @@ accepted.
 
 The model is an **untrusted planner** ([`ADR-006`](../adr/ADR-006-untrusted-planner.md),
 invariant 7): it is never given authority over its own permissions, policies, allowlists, or
-credentials, and everything it proposes is hostile until a server-side gate holds it. This
+credentials, and everything it proposes is hostile until a server-side gate holds it.
 This document is written from that posture.
 
 For the operational view — how these controls are wired to code, in the order an action crosses

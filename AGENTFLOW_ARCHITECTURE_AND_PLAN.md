@@ -2719,6 +2719,11 @@ agentflow/
 Результат: у каждого из трёх событий есть payload JSON Schema + example (или явная пометка declared-surface до появления producer в коде); EventContractTest покрывает их по той же схеме (валидный пример + mutation probes); Pending-раздел contracts/events/README.md обновлён.
 Приёмка: схемы согласованы с каталогом и (при появлении producer — с кодом); тесты зелёные; устаревших pending-маркеров не осталось.
 
+### S16-31 — Bounded maintenance sweep: находки из записей S16-11 (P2)
+Действия: по каждой из пяти находок, зарегистрированных в записях S16-11 (секция sprint-16 в devlog, блок "Honest limits" + план `docs/superpowers/plans/2026-12-18-s16-11-architecture-diagrams.md`, секция "Observations") — исправить или зафиксировать явное решение: (a) javadoc `ArchitectureBoundaryTest` говорит "arrows 1-28", а карта доведена до стрелки 35; (b) claim-CTE не имеет self-owner fast path — решение о поведении `workflowexecution` (задержка re-drive до lease duration); (c) комментарий миграции `V3_3_18` описывает lease-колонки, которые документная модель не персистит — миграции forward-only, фикс на стороне кода или новой миграцией, не правкой применённой; (d) `DocumentTransitionService#releaseToQueued` не имеет продюсер-вызова — решение о dead-code `knowledgebase`; (e) маппер-clause в `tenant-claim.md` против имени маппера `tenant-id` в realm — неоднозначность в identity/security-доках.
+Результат: каждая находка исправлена в изменении своего модуля-владельца либо получила явное решение с обоснованием (devlog + документация модуля-владельца); тихих остатков нет.
+Приёмка: все пять находок закрыты или явно отложены с причиной; изменения вне docs/ проходят `./gradlew check --rerun-tasks`; docs/CHANGELOG обновлены в том же изменении.
+
 **Release gate Sprint 16:** другой разработчик запускает проект с чистого состояния, воспроизводит сценарий, проверяет security/recovery и видит end-to-end trace.
 
 ---

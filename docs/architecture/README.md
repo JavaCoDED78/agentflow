@@ -77,6 +77,10 @@ sync with the code — a stale diagram is worse than none.
 - **C4 Level 2 — module map** (`module-map.md`): the thirteen bounded contexts
   behind that boundary, their owners, and the allowed `module -> module` edges
   (the execution `StepHandler` SPI is the only sanctioned feedback path).
+- **Deployment topology** (`../deployment/README.md`): the Kubernetes roles and
+  namespaces topology (one image, three role Deployments + the migration Job;
+  CloudNativePG PostgreSQL and Strimzi Kafka in dedicated namespaces) and the
+  Compose data plane.
 - **Execution diagrams** — the run / step state machines (`run-state-machine.md`,
   `step-state-machine.md`), the document lifecycle (`document-lifecycle.md`) and
   the lease/fencing recovery model (`durable-execution.md`) carry their own
