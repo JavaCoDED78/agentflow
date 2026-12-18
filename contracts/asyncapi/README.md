@@ -9,8 +9,8 @@ carries a code/catalogue citation in the [cross-check table](#cross-check-table)
 
 Scaffolded by **S16-29** (plan:
 [`2026-12-18-s16-29-asyncapi-contract.md`](../../docs/superpowers/plans/2026-12-18-s16-29-asyncapi-contract.md);
-follow-up to S16-10 D4). The three pending payload schemas are owned by **S16-30** — this
-document links them, it does not create them.
+follow-up to S16-10 D4). The three declared-surface payload schemas were created by
+**S16-30** — this document links them.
 
 ## Purpose
 
@@ -25,8 +25,8 @@ and the code. The contract rules live in [`../AGENTS.md`](../AGENTS.md).
 - **Envelope-first (the wire truth).** Every message's `payload` `$ref`s
   [`envelope-v1.json`](../events/json-schema/envelope-v1.json) — the record on the topic IS
   the envelope. The per-event payload schema is linked per message via the `x-payload-schema`
-  extension + description. The three declared-surface events (`StepReady`, `RunCancelled`,
-  `RunFinished`) carry a "payload schema pending (S16-30)" note.
+  extension + description — all eight events, including the three declared-surface events
+  (`StepReady`, `RunCancelled`, `RunFinished`; schemas committed by S16-30).
 - **Channels = the eight business topics.** Channel keys and `address` are the topic names,
   byte-exact from the catalogue. The kafka channel binding pins `topic`, `partitions: 3` and
   `topicConfiguration` (`cleanup.policy: ["delete"]`, `retention.ms: 604800000`,
@@ -72,10 +72,11 @@ channels:
   [`engineering-conventions.md`](../../docs/architecture/engineering-conventions.md)).
 - **`eventType` vocabulary:** dots for the workflow events (`workflow.run.requested.v1` —
   producer literal), a hyphen inside `document.ingestion-requested.v1`; the three
-  declared-surface eventTypes are documented as `workflow.step-ready.v1`,
-  `workflow.run-cancelled.v1`, `workflow.run-finished.v1` (event catalog) —
-  convention-derived, not code literals (S16-30 pending). See
-  [Observations](#observations).
+  declared-surface eventTypes use the catalog hyphenated spelling —
+  `workflow.step-ready.v1`, `workflow.run-cancelled.v1`, `workflow.run-finished.v1`
+  (settled by S16-30 decision D1: the catalog is the vocabulary source, ADR-034; the
+  spelling matches the provisioned kebab-case topic names) — not code literals (no
+  producer today — S16-27 marking). See [Observations](#observations).
 - **Payload-schema filenames are dot-spelled** (`workflow.run.requested.v1.payload.json`)
   while topic names are kebab-case (`agentflow.workflow.run-requested.v1`) — both spellings
   appear in this document; byte-match both.
@@ -124,7 +125,7 @@ files is modified by this task). Java paths are relative to
 | 4 | `replicas` deliberately absent (profile inheritance) | `infra/kafka/topics/README.md:101-114`; catalogue :164-170 |
 | 5 | Envelope-first payload wiring (`payload` `$ref`s the envelope) | [`envelope-v1.json`](../events/json-schema/envelope-v1.json) :1-97; [`../events/README.md`](../events/README.md) :11-37 |
 | 6 | `x-payload-schema` links (five producer-backed events) | [`workflow.run.requested.v1.payload.json`](../events/json-schema/workflow.run.requested.v1.payload.json), [`workflow.run.resumed.v1.payload.json`](../events/json-schema/workflow.run.resumed.v1.payload.json), [`workflow.run.rejected.v1.payload.json`](../events/json-schema/workflow.run.rejected.v1.payload.json), [`document.ingestion-requested.v1.payload.json`](../events/json-schema/document.ingestion-requested.v1.payload.json), [`document.indexed.v1.payload.json`](../events/json-schema/document.indexed.v1.payload.json) — each `$id`/`title` at :3-4 |
-| 7 | Three declared-surface events: payload schema pending (S16-30) | [`../events/README.md`](../events/README.md) :91-97; [`events/README.md`](../../docs/architecture/events/README.md) :184-190 |
+| 7 | Three declared-surface events: payload schemas committed and linked (S16-30) | [`workflow.step-ready.v1.payload.json`](../events/json-schema/workflow.step-ready.v1.payload.json), [`workflow.run-cancelled.v1.payload.json`](../events/json-schema/workflow.run-cancelled.v1.payload.json), [`workflow.run-finished.v1.payload.json`](../events/json-schema/workflow.run-finished.v1.payload.json) — each `$id`/`title` at :3-4; declared-surface marking: [`../events/README.md`](../events/README.md) (Declared-surface events section); instances stay illustrative until a producer appears: [`events/README.md`](../../docs/architecture/events/README.md) (Per-event payloads section) |
 | 8 | `RunRequested` eventType + producer (send) | `workflowexecution/application/RunService.java:576-587` (eventType :580, topic :581, `outboxService.enqueue` :587); catalogue :68 |
 | 9 | `RunResumed` eventType + producer (send) | `workflowexecution/application/ApprovalService.java:496-504` (`resumeAfterApproval` → enqueue :504), :529-541 (`resumedEvent`; eventType :533, topic :534); catalogue :72 |
 | 10 | `RunRejected` eventType + producer (send) | `workflowexecution/application/ApprovalService.java:514-520` (`refuseSideEffect` → enqueue :520), :548-560 (`refusedEvent`; eventType :553, topic :554); catalogue :73 |
@@ -179,11 +180,13 @@ follows the catalogue (versioning section) and [`../AGENTS.md`](../AGENTS.md).
   (kafka-topics.md:389-395) says correlation/causation ids travel in the headers without
   naming the keys — consistent with the code. This document describes the code-verified
   camelCase keys (S16-26/27 method).
-- **eventType spelling.** The producer-backed multi-word workflow eventTypes use dots
-  between words (`workflow.run.requested.v1` — code literal), while the declared-surface
-  instances keep hyphens (`workflow.step-ready.v1`, `workflow.run-cancelled.v1`,
-  `workflow.run-finished.v1` — event catalog). S16-30 should settle the vocabulary before
-  authoring the three payload schemas.
+- **eventType spelling — settled (S16-30 decision D1).** The producer-backed multi-word
+  workflow eventTypes use dots between words (`workflow.run.requested.v1` — code literal),
+  while the declared-surface eventTypes keep the catalog hyphenated spelling
+  (`workflow.step-ready.v1`, `workflow.run-cancelled.v1`, `workflow.run-finished.v1`): the
+  catalog is the vocabulary source (ADR-034), the spelling matches the provisioned
+  kebab-case topic names, and the schema/example filenames mirror the eventType
+  byte-exact.
 - **`replicas` omission is deliberate.** The `KafkaTopic` CRs omit `spec.replicas` and
   `min.insync.replicas` (profile inheritance — local 1 / HA 3;
   `infra/kafka/topics/README.md:101-114`); a topic-level pin would bake a profile-specific

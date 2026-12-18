@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentflow.local/schemas/workflow.run-finished.v1.payload.json",
+  "title": "workflow.run-finished.v1 payload",
+  "description": "The payload object of the workflow.run-finished.v1 event (topic agentflow.workflow.run-finished.v1). DECLARED SURFACE — no in-app producer in code today (S16-27 correction record, docs/architecture/kafka-topics.md:258-269): this schema formalizes the catalog illustrative instance (docs/architecture/events/README.md); when a producer appears in code, the allowlist is re-aligned to the producer builder in the same PR (code is truth). Observation (S16-30 D2): the catalog purpose says SUCCEEDED / FAILED while the code terminal states include CANCELLED (WorkflowRunState) — the CANCELLED-path event vocabulary settles when a producer appears. The envelope fields are envelope-v1.json's job; this schema describes the payload object only. No secret, full prompt or full document in the payload (invariants 7/8).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "outcome"
+  ],
+  "properties": {
+    "outcome": {
+      "type": "string",
+      "description": "How the run reached its terminal state — catalog purpose (docs/architecture/kafka-topics.md:71): SUCCEEDED / FAILED, including an ambiguous external-call outcome; the code terminal states are SUCCEEDED, FAILED and CANCELLED (WorkflowRunState)."
+    }
+  }
+}

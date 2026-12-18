@@ -3,7 +3,7 @@
   "info": {
     "title": "AgentFlow asynchronous event contract",
     "version": "1.0.0",
-    "description": "Machine-readable AsyncAPI description of the AgentFlow asynchronous (Kafka) contract: the eight business topics, the event envelope every record carries, the message keys, the wire headers and a producer/consumer side verified against the code. Reading guide, scope notes (the DLQ mirrors and the smoke topic are deliberately NOT channels) and the code-verified cross-check table: `contracts/asyncapi/README.md`.\n\n- Topic catalogue (source of truth for names, partition keys, owners, retention): `docs/architecture/kafka-topics.md`.\n- Envelope every record carries: `contracts/events/json-schema/envelope-v1.json` (see also `contracts/events/README.md`).\n- Per-event payload schemas: `contracts/events/json-schema/`, linked per message via the `x-payload-schema` extension; the three declared-surface events are pending (S16-30).\n- Decisions: ADR-002 (PostgreSQL is the source of truth), ADR-003 (at-least-once + idempotency), ADR-004 (transactional outbox), ADR-030 (Kafka on Kubernetes), ADR-033 (single-trace continuity / the DB-polling worker decision), ADR-034 (event aggregate-type vocabulary) \u2014 `docs/adr/`.\n\nDelivery is **at-least-once with idempotent consumers; exactly-once is never promised** (invariant 3; ADR-003). `tenantId` in the envelope, the partition keys and the headers is **correlation/routing only \u2014 never an authorization source** (invariant 1). No secret, full prompt or full document in payloads or headers (invariants 7/8)."
+    "description": "Machine-readable AsyncAPI description of the AgentFlow asynchronous (Kafka) contract: the eight business topics, the event envelope every record carries, the message keys, the wire headers and a producer/consumer side verified against the code. Reading guide, scope notes (the DLQ mirrors and the smoke topic are deliberately NOT channels) and the code-verified cross-check table: `contracts/asyncapi/README.md`.\n\n- Topic catalogue (source of truth for names, partition keys, owners, retention): `docs/architecture/kafka-topics.md`.\n- Envelope every record carries: `contracts/events/json-schema/envelope-v1.json` (see also `contracts/events/README.md`).\n- Per-event payload schemas: `contracts/events/json-schema/`, linked per message via the `x-payload-schema` extension; the three declared-surface events are covered as of S16-30.\n- Decisions: ADR-002 (PostgreSQL is the source of truth), ADR-003 (at-least-once + idempotency), ADR-004 (transactional outbox), ADR-030 (Kafka on Kubernetes), ADR-033 (single-trace continuity / the DB-polling worker decision), ADR-034 (event aggregate-type vocabulary) \u2014 `docs/adr/`.\n\nDelivery is **at-least-once with idempotent consumers; exactly-once is never promised** (invariant 3; ADR-003). `tenantId` in the envelope, the partition keys and the headers is **correlation/routing only \u2014 never an authorization source** (invariant 1). No secret, full prompt or full document in payloads or headers (invariants 7/8)."
   },
   "servers": {
     "agentflow-kafka": {
@@ -77,7 +77,7 @@
     },
     "agentflow.workflow.step-ready.v1": {
       "summary": "The next step of a run is ready to execute.",
-      "description": "DECLARED SURFACE \u2014 no in-app producer today (`docs/architecture/kafka-topics.md:59-63,258-267`; S16-27 correction record): nothing in `apps/agentflow-app/src` enqueues this event. No in-app consumer \u2014 the run journey is DB-polling driven (ADR-033). Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). eventType `workflow.step-ready.v1` is convention-derived, documented in the event catalog (`docs/architecture/events/README.md:214-219`); payload schema pending (S16-30). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:62-81`.",
+      "description": "DECLARED SURFACE \u2014 no in-app producer today (`docs/architecture/kafka-topics.md:59-63,258-267`; S16-27 correction record): nothing in `apps/agentflow-app/src` enqueues this event. No in-app consumer \u2014 the run journey is DB-polling driven (ADR-033). Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). eventType `workflow.step-ready.v1` is convention-derived, documented in the event catalog (`docs/architecture/events/README.md:214-219`). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:62-81`.",
       "address": "agentflow.workflow.step-ready.v1",
       "bindings": {
         "kafka": {
@@ -99,7 +99,7 @@
           "name": "StepReady",
           "title": "workflow.step-ready.v1",
           "summary": "The next step of a run is ready to execute.",
-          "description": "eventType `workflow.step-ready.v1` \u2014 convention-derived, documented in the event catalog (`docs/architecture/events/README.md:214-219`); NOT a code literal (declared surface \u2014 no in-app producer, S16-27; docs/architecture/kafka-topics.md:59-63). Payload schema pending (S16-30). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`). No secret, full prompt or full document in payload or headers (invariants 7/8).",
+          "description": "eventType `workflow.step-ready.v1` \u2014 convention-derived, documented in the event catalog (`docs/architecture/events/README.md:214-219`); NOT a code literal (declared surface \u2014 no in-app producer, S16-27; docs/architecture/kafka-topics.md:59-63). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`); the typed payload is described by `../events/json-schema/workflow.step-ready.v1.payload.json` (`x-payload-schema`). No secret, full prompt or full document in payload or headers (invariants 7/8).",
           "contentType": "application/json",
           "headers": {
             "type": "object",
@@ -123,6 +123,7 @@
           "payload": {
             "$ref": "../events/json-schema/envelope-v1.json"
           },
+          "x-payload-schema": "../events/json-schema/workflow.step-ready.v1.payload.json",
           "bindings": {
             "kafka": {
               "key": {
@@ -137,7 +138,7 @@
     },
     "agentflow.workflow.run-cancelled.v1": {
       "summary": "A run cancellation was requested and committed; the run must stop on a safe boundary.",
-      "description": "DECLARED SURFACE \u2014 no in-app producer today (`docs/architecture/kafka-topics.md:59-63,258-267`; S16-27: the cancel endpoint transitions the DB without enqueueing). No in-app consumer \u2014 DB-polling run journey (ADR-033). Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). eventType `workflow.run-cancelled.v1` convention-derived (`docs/architecture/events/README.md:234-239`); payload schema pending (S16-30). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:86-105`.",
+      "description": "DECLARED SURFACE \u2014 no in-app producer today (`docs/architecture/kafka-topics.md:59-63,258-267`; S16-27: the cancel endpoint transitions the DB without enqueueing). No in-app consumer \u2014 DB-polling run journey (ADR-033). Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). eventType `workflow.run-cancelled.v1` convention-derived (`docs/architecture/events/README.md:234-239`). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:86-105`.",
       "address": "agentflow.workflow.run-cancelled.v1",
       "bindings": {
         "kafka": {
@@ -159,7 +160,7 @@
           "name": "RunCancelled",
           "title": "workflow.run-cancelled.v1",
           "summary": "A run cancellation was requested and committed; the run must stop on a safe boundary.",
-          "description": "eventType `workflow.run-cancelled.v1` \u2014 convention-derived, documented in the event catalog (`docs/architecture/events/README.md:234-239`); NOT a code literal (declared surface \u2014 no in-app producer, S16-27; docs/architecture/kafka-topics.md:59-63). Payload schema pending (S16-30). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`). No secret, full prompt or full document in payload or headers (invariants 7/8).",
+          "description": "eventType `workflow.run-cancelled.v1` \u2014 convention-derived, documented in the event catalog (`docs/architecture/events/README.md:234-239`); NOT a code literal (declared surface \u2014 no in-app producer, S16-27; docs/architecture/kafka-topics.md:59-63). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`); the typed payload is described by `../events/json-schema/workflow.run-cancelled.v1.payload.json` (`x-payload-schema`). No secret, full prompt or full document in payload or headers (invariants 7/8).",
           "contentType": "application/json",
           "headers": {
             "type": "object",
@@ -183,6 +184,7 @@
           "payload": {
             "$ref": "../events/json-schema/envelope-v1.json"
           },
+          "x-payload-schema": "../events/json-schema/workflow.run-cancelled.v1.payload.json",
           "bindings": {
             "kafka": {
               "key": {
@@ -197,7 +199,7 @@
     },
     "agentflow.workflow.run-finished.v1": {
       "summary": "A run reached a terminal state (`SUCCEEDED` / `FAILED`), including an ambiguous external-call outcome.",
-      "description": "DECLARED SURFACE \u2014 no in-app producer today (`docs/architecture/kafka-topics.md:59-63,258-267`; S16-27). No in-app consumer \u2014 DB-polling run journey (ADR-033; docs/architecture/kafka-topics.md:233-237). Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). eventType `workflow.run-finished.v1` convention-derived (`docs/architecture/events/README.md:251-256`); payload schema pending (S16-30). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:110-129`.",
+      "description": "DECLARED SURFACE \u2014 no in-app producer today (`docs/architecture/kafka-topics.md:59-63,258-267`; S16-27). No in-app consumer \u2014 DB-polling run journey (ADR-033; docs/architecture/kafka-topics.md:233-237). Partition key `tenantId:runId` (docs/architecture/kafka-topics.md:188-191). eventType `workflow.run-finished.v1` convention-derived (`docs/architecture/events/README.md:251-256`). `KafkaTopic` CR: `infra/kafka/topics/workflow-topics.yaml:110-129`.",
       "address": "agentflow.workflow.run-finished.v1",
       "bindings": {
         "kafka": {
@@ -219,7 +221,7 @@
           "name": "RunFinished",
           "title": "workflow.run-finished.v1",
           "summary": "A run reached a terminal state (`SUCCEEDED` / `FAILED`), including an ambiguous external-call outcome.",
-          "description": "eventType `workflow.run-finished.v1` \u2014 convention-derived, documented in the event catalog (`docs/architecture/events/README.md:251-256`); NOT a code literal (declared surface \u2014 no in-app producer, S16-27; docs/architecture/kafka-topics.md:59-63). Payload schema pending (S16-30). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`). No secret, full prompt or full document in payload or headers (invariants 7/8).",
+          "description": "eventType `workflow.run-finished.v1` \u2014 convention-derived, documented in the event catalog (`docs/architecture/events/README.md:251-256`); NOT a code literal (declared surface \u2014 no in-app producer, S16-27; docs/architecture/kafka-topics.md:59-63). Wire value: the event envelope (`../events/json-schema/envelope-v1.json`); the typed payload is described by `../events/json-schema/workflow.run-finished.v1.payload.json` (`x-payload-schema`). No secret, full prompt or full document in payload or headers (invariants 7/8).",
           "contentType": "application/json",
           "headers": {
             "type": "object",
@@ -243,6 +245,7 @@
           "payload": {
             "$ref": "../events/json-schema/envelope-v1.json"
           },
+          "x-payload-schema": "../events/json-schema/workflow.run-finished.v1.payload.json",
           "bindings": {
             "kafka": {
               "key": {

@@ -181,12 +181,14 @@ Consequences:
 The payload is a typed object with an explicit field allowlist (`additionalProperties: false`).
 The concrete per-event **JSON Schema** (formalizing the exact allowlist) is committed under
 [`contracts/events/json-schema/`](../../../contracts/events/json-schema/) for the five
-producer-backed events (`S16-10`): one `<eventType>.payload.json` schema plus one
-`<eventType>.payload.example.json` fixture per event (see
-[`contracts/events/README.md`](../../../contracts/events/README.md)). The three declared-surface
-events (`workflow.step-ready.v1`, `workflow.run-cancelled.v1`, `workflow.run-finished.v1`) have no
-code producer (S16-27); their payload schemas are a registered follow-up (**S16-30**) and their
-instances below stay illustrative. Below is **one representative, secret-free instance** of each
+producer-backed events (`S16-10`) and the three declared-surface events (`S16-30`): one
+`<eventType>.payload.json` schema plus one `<eventType>.payload.example.json` fixture per event
+(see [`contracts/events/README.md`](../../../contracts/events/README.md)). The three
+declared-surface events (`workflow.step-ready.v1`, `workflow.run-cancelled.v1`,
+`workflow.run-finished.v1`) have no code producer (S16-27); their schemas formalize the
+illustrative instances below, which stay illustrative until a producer appears in code — when
+it does, code is truth (the S16-26/27 method) and the allowlists are re-aligned in the same PR.
+Below is **one representative, secret-free instance** of each
 main event's envelope — the routing fields (`eventId`, `eventType`, `aggregateId`, …) plus a
 minimal `payload`. They are illustrative instances of the redacted payload; every example uses a
 placeholder UUID and a zero UUID — never a real id, tenant or secret.
@@ -220,7 +222,7 @@ placeholder UUID and a zero UUID — never a real id, tenant or secret.
   "schemaVersion": "1.0.0",
   "occurredAt": "2026-10-29T10:00:05Z",
   "tenantId": "00000000-0000-0000-0000-000000000001",
-  "aggregateType": "run",
+  "aggregateType": "workflow_run",
   "aggregateId": "7f3e2c1a-9b4d-4e6a-8c0f-1a2b3c4d5e6f",
   "correlationId": "11111111-2222-3333-4444-555566667777",
   "causationId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
@@ -240,7 +242,7 @@ placeholder UUID and a zero UUID — never a real id, tenant or secret.
   "schemaVersion": "1.0.0",
   "occurredAt": "2026-10-29T10:00:10Z",
   "tenantId": "00000000-0000-0000-0000-000000000001",
-  "aggregateType": "run",
+  "aggregateType": "workflow_run",
   "aggregateId": "7f3e2c1a-9b4d-4e6a-8c0f-1a2b3c4d5e6f",
   "correlationId": "11111111-2222-3333-4444-555566667777",
   "causationId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
@@ -257,7 +259,7 @@ placeholder UUID and a zero UUID — never a real id, tenant or secret.
   "schemaVersion": "1.0.0",
   "occurredAt": "2026-10-29T10:00:30Z",
   "tenantId": "00000000-0000-0000-0000-000000000001",
-  "aggregateType": "run",
+  "aggregateType": "workflow_run",
   "aggregateId": "7f3e2c1a-9b4d-4e6a-8c0f-1a2b3c4d5e6f",
   "correlationId": "11111111-2222-3333-4444-555566667777",
   "causationId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
@@ -469,8 +471,9 @@ The `EventContractTest` suite loads the committed schema once and asserts, again
 producer fixture and mutated variants, that the fixture is accepted; every required field is enforced;
 an unauthorized property is rejected (`additionalProperties: false`); the `schemaVersion` `const` is
 enforced as the version-bump gate; and a non-object payload / non-UUID `tenantId` is rejected. Since
-`S16-10` the suite also validates the five per-event payload schemas and their example fixtures
-(allowlist enforcement, every required field, undeclared-field rejection) and cross-checks the
+`S16-10` the suite also validates the eight per-event payload schemas and their example fixtures
+(five producer-backed, `S16-10`; three declared-surface, `S16-30` — allowlist enforcement, every
+required field, undeclared-field rejection) and cross-checks the
 canonical fixture's `payload` against the `workflow.run.requested.v1` payload schema. A
 breaking schema change fails `./gradlew check` in CI.
 
@@ -496,9 +499,9 @@ breaking schema change fails `./gradlew check` in CI.
   consumer owner, retention/partition count) that this document summarizes.
 - [`../../../contracts/events/json-schema/envelope-v1.json`](../../../contracts/events/json-schema/envelope-v1.json)
   — the envelope every record carries (`S06-01`); the per-event payload JSON Schemas and their
-  example fixtures for the five producer-backed events live next to it under
-  [`contracts/events/json-schema/`](../../../contracts/events/json-schema/) (`S16-10`; the three
-  declared-surface events are a follow-up, `S16-30` — see
+  example fixtures for all eight events live next to it under
+  [`contracts/events/json-schema/`](../../../contracts/events/json-schema/) (`S16-10`
+  producer-backed; `S16-30` declared-surface — see
   [`contracts/events/README.md`](../../../contracts/events/README.md)).
 - [`../../../contracts/events/README.md`](../../../contracts/events/README.md) — the event contract family
   and its compatibility rule.
