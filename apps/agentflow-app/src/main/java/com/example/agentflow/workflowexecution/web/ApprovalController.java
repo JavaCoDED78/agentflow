@@ -1,6 +1,7 @@
 package com.example.agentflow.workflowexecution.web;
 
 import com.example.agentflow.common.Fingerprint;
+import com.example.agentflow.common.ProblemDetails;
 import com.example.agentflow.identity.application.TenantContext;
 import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowexecution.application.ApprovalDecisionDto;
@@ -117,17 +118,35 @@ public class ApprovalController {
   @ApiResponse(
       responseCode = "400",
       description =
-          "the body is not the decision JSON, the decision is neither 'approve' nor 'reject', or the key is not a UUID")
+          "the body is not the decision JSON, the decision is neither 'approve' nor 'reject', or the key is not a UUID",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @ApiResponse(
       responseCode = "404",
-      description = "no approval matches (tenant_id, run_id, approvalId)")
+      description = "no approval matches (tenant_id, run_id, approvalId)",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @ApiResponse(
       responseCode = "409",
       description =
           "already decided otherwise, expired, the step moved on, the stored payload fingerprint"
               + " no longer binds to the run's pinned payload (S11-06), or a reused key carries a"
-              + " different payload")
-  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+              + " different payload",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @PostMapping("/{runId}/approvals/{approvalId}")
   ResponseEntity<ApprovalDecisionDto> decide(
       @PathVariable UUID runId,
@@ -228,21 +247,37 @@ public class ApprovalController {
               + "capability (the catalogue's 'read run status/steps/result' half — no new "
               + "permission).")
   @ApiResponse(responseCode = "200", description = "one page of the run's approval summaries")
-  @ApiResponse(responseCode = "400", description = "malformed pagination: page < 0 or size < 1")
+  @ApiResponse(
+      responseCode = "400",
+      description = "malformed pagination: page < 0 or size < 1",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @ApiResponse(
       responseCode = "404",
-      description = "no run matches the (tenant_id, runId) the API was asked to read")
-  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+      description = "no run matches the (tenant_id, runId) the API was asked to read",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @GetMapping("/{runId}/approvals")
   ResponseEntity<ApprovalPageDto> listApprovals(
       @PathVariable UUID runId,
-      @Parameter(description = "zero-based page index; defaults to 0")
+      @Parameter(description = "zero-based page index; defaults to 0. A page below 0 is a 400.")
           @RequestParam(defaultValue = "0")
           int page,
       @Parameter(
               description =
-                  "page size; defaults to 20 and is clamped to the maximum (100). A page of 0 "
-                      + "and a size of 1..100 are the valid range; anything else is a 400")
+                  "page size; defaults to 20. A size below 1 is a 400; a size above the maximum"
+                      + " (100) is clamped down to 100.")
           @RequestParam(defaultValue = "20")
           int size) {
     TenantContext tenant = tenant();

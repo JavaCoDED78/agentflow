@@ -29,7 +29,7 @@
       "maxLength": 128,
       "pattern": "^[a-z][a-z0-9._-]{0,120}$",
       "description": "The event name. The concrete vocabulary and the topic/version naming (topic-name ending in .v<N>, e.g. agentflow.workflow.run-requested.v1 per glossary §6) are fixed by the topic catalogue (S06-02) and the event catalog (S06-16). New event types are additive; this field never changes an existing event's meaning.",
-      "examples": ["workflow.run-requested.v1", "document.indexed.v1"]
+      "examples": ["workflow.run.requested.v1", "document.indexed.v1"]
     },
     "schemaVersion": {
       "type": "string",
@@ -52,8 +52,8 @@
       "type": "string",
       "minLength": 1,
       "maxLength": 64,
-      "pattern": "^[a-z][a-z0-9-]{0,63}$",
-      "description": "The aggregate the event is about (run, step, document, ...). The concrete set and the topic/key strategy per aggregate are fixed by the topic catalogue (S06-02): workflow events key by tenantId:runId, document events by tenantId:documentId."
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$",
+      "description": "The aggregate the event is about (workflow_run, document, ...). The concrete set and the topic/key strategy per aggregate are fixed by the topic catalogue (S06-02): workflow events key by tenantId:runId, document events by tenantId:documentId."
     },
     "aggregateId": {
       "type": "string",
@@ -80,17 +80,17 @@
   "examples": [
     {
       "eventId": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
-      "eventType": "workflow.run-requested.v1",
+      "eventType": "workflow.run.requested.v1",
       "schemaVersion": "1.0.0",
       "occurredAt": "2026-10-29T10:00:00Z",
       "tenantId": "00000000-0000-0000-0000-000000000001",
-      "aggregateType": "run",
+      "aggregateType": "workflow_run",
       "aggregateId": "7f3e2c1a-9b4d-4e6a-8c0f-1a2b3c4d5e6f",
       "correlationId": "11111111-2222-3333-4444-555566667777",
       "causationId": null,
       "payload": {
-        "definitionId": "8a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
-        "version": 1
+        "runId": "7f3e2c1a-9b4d-4e6a-8c0f-1a2b3c4d5e6f",
+        "workflowVersionId": "8a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d"
       }
     }
   ]

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentflow.local/schemas/workflow.run.resumed.v1.payload.json",
+  "title": "workflow.run.resumed.v1 payload",
+  "description": "The payload object of the workflow.run.resumed.v1 event (topic agentflow.workflow.run-resumed.v1), published through the transactional outbox by ApprovalService when a human approves a HUMAN_APPROVAL gate (S11-05). Redacted correlation pair only — never the payload preimage or a secret (invariant 8). The envelope fields are envelope-v1.json's job; this schema describes the payload object only. The field allowlist mirrors the producer builder (ApprovalService.resumedEvent).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "runId",
+    "approvalId"
+  ],
+  "properties": {
+    "runId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The run that left WAITING_FOR_APPROVAL and continues. Equals the envelope aggregateId and is the correlationId of the run chain."
+    },
+    "approvalId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The approval request the human decided (APPROVED)."
+    }
+  }
+}

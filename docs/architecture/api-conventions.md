@@ -9,21 +9,25 @@
 > `database-conventions.md`, `database-migrations.md` · `docs/adr/ADR-008` (Flyway) and
 > `ADR-009` (Spring Data JDBC) · root `AGENTS.md` (invariants 1, 11)
 > **Purpose:** a single, runnable reference for the `/api/v1` REST API and the
-> PostgreSQL persistence it reads from. It explains pagination, RFC 9457 Problem
-> Details, optimistic locking, tenant-scoped lookup and how to change the OpenAPI
-> contract — with anonymized examples that match the committed contract.
+> PostgreSQL persistence it reads from. It explains pagination, idempotency, RFC
+> 9457 Problem Details, optimistic locking, tenant-scoped lookup and how to
+> change the OpenAPI contract — with anonymized examples that match the committed
+> contract.
 
 ---
 
 ## Scope
 
-This reference documents the API and persistence that exist in **Sprint 3**. The
-workflow-definition endpoints (`S03-13`, `S03-14`), the global error handler
-(`S03-11`), the OpenAPI contract (`S03-12`), pagination and tenant scope
-(`S03-14`), optimistic locking (`S03-10`), and the Flyway migration setup
-(`S03-01`…`S03-07`) are all described here. Later sprints add endpoints, an OIDC
-resource server (`S04`) and more tables; this document tracks the current state
-and points to the sources that describe the rest.
+This reference documents the `/api/v1` API and the PostgreSQL persistence it
+reads from. It began in **Sprint 3** — the workflow-definition endpoints
+(`S03-13`, `S03-14`), the global error handler (`S03-11`), the OpenAPI contract
+(`S03-12`), pagination and tenant scope (`S03-14`), optimistic locking
+(`S03-10`), and the Flyway migration setup (`S03-01`…`S03-07`) — and tracks the
+current state: later sprints added the remaining endpoint groups (runs,
+approvals, knowledge bases, documents, the operator DLQ), the OIDC resource
+server (`S04`) and more tables. The committed contract is the endpoint
+catalogue; this document is the conventions reference and points to the sources
+that describe the rest.
 
 The workflow-definition API is served by one controller
 (`WorkflowDefinitionController`, `com.example.agentflow.workflowdefinition.web`),
@@ -40,9 +44,11 @@ reach this API only through the HTTP contract — never by importing the control
 - **Base path.** Every endpoint is served under `/api/v1`.
 - **Authentication.** Requests carry an OIDC access token from Keycloak as
   `Authorization: Bearer <jwt>` (`bearerAuth` security scheme, `bearerFormat: JWT`).
-  The issuer and audience are established by the OIDC resource server in
-  **S04**. In Sprint 3 the resource server is not yet wired, so `bearerAuth`
-  stands in for it.
+  The issuer and audience are established by the OIDC resource server (**S04**):
+  the token is verified for signature, issuer, audience and expiry before the
+  request reaches any controller, and a missing, expired, tampered or mis-issued
+  token is rejected with `401` — the API is default-deny; only the actuator
+  health/info probes and the OpenAPI description are public.
 - **Tenant is not client-controlled.** The tenant comes only from the verified
   `TenantContext` resolved through `identity.application.TenantContextResolver`
   (HTTP) or the stored run re-checked against PostgreSQL (worker), never from the
@@ -58,24 +64,26 @@ reach this API only through the HTTP contract — never by importing the control
 
 ## Endpoints
 
-The workflow-definition API is the only `/api/v1` surface today:
+Beyond the workflow-definition API, the committed contract also carries runs
+(status, steps, attempts, result, cancellation, approvals), knowledge bases,
+documents (upload and status) and the operator DLQ — every endpoint secured by
+the same `bearerAuth` scheme. The contract file is the catalogue; this section
+stays a conventions reference. The workflow-definition group — the endpoints the
+examples below use — is:
 
 | Method + path | Purpose | Success | Client errors |
 |---|---|---|---|
-| `POST /api/v1/workflows` | Build a DRAFT definition | `201 Created`, `WorkflowDefinitionDto` | `400 validation` — a blank `name` |
+| `POST /api/v1/workflows` | Build a DRAFT definition | `201 Created`, `WorkflowDefinitionDto` | `400 validation` — a blank `name`; `409 conflict` — a duplicate `(tenant_id, name)`; `503` — no database |
 | `GET /api/v1/workflows` | List one tenant's definitions (paginated) | `200 OK`, `WorkflowDefinitionPageDto` | `400 validation` — `page`/`size` out of range; `503` — no database |
-| `GET /api/v1/workflows/{workflowId}` | Get one definition by `(tenant_id, id)` | `200 OK`, `WorkflowDefinitionDto` | `400` — non-UUID path value; `404 not_found` — missing or foreign tenant |
-
-> The committed OpenAPI baseline records the `POST create` success under the
-> generic success response; the controller returns `201 Created` at runtime (the
-> `WorkflowDefinitionDto` is identical). See *Changing the OpenAPI contract*.
+| `GET /api/v1/workflows/{workflowId}` | Get one definition by `(tenant_id, id)` | `200 OK`, `WorkflowDefinitionDto` | `400` — non-UUID path value; `404 not_found` — missing or foreign tenant; `503` — no database |
 
 ### Pagination (`GET`)
 
 `page` and `size` are zero-based integer query parameters. `page` defaults to
-`0`; `size` defaults to `20` and is clamped up to a configured maximum
-(`MAX_PAGE_SIZE = 100`) by the service, so one call cannot pull the whole
-collection. A negative page or a non-positive size is a `400 validation`.
+`0`; `size` defaults to `20`, and a size above the maximum (`MAX_PAGE_SIZE =
+100` — the same cap every list endpoint enforces) is clamped down to `100` by
+the service, so one call cannot pull the whole collection. A negative page or a
+non-positive size is a `400 validation`.
 
 The list is ordered by a *total* order — `created_at DESC, id DESC` (the
 `workflow_definitions_tenant_created_at_idx` backs `created_at`, `id` is the
@@ -84,6 +92,34 @@ are inserted concurrently.
 
 The response is `WorkflowDefinitionPageDto`: `items[]`, `page`, `size`,
 `totalElements`, `totalPages`, `hasNext`, `hasPrevious`.
+
+### Idempotency (`Idempotency-Key`)
+
+Starting a run (`POST /api/v1/runs`) is idempotent under a client key
+(`S06-06`). The key is the `Idempotency-Key` request header when present,
+otherwise the body's `idempotencyKey`; it must be a UUID, and a non-UUID header
+is a `400 validation` Problem Details — never a silent unkeyed create:
+
+```json
+{
+  "type": "about:blank",
+  "title": "Bad Request",
+  "status": 400,
+  "error_class": "validation",
+  "detail": "Idempotency-Key must be a UUID",
+  "instance": "/api/v1/runs",
+  "correlation_id": "3fa85f64-5717-4562-b3fc-2c663009d669",
+  "retryable": false
+}
+```
+
+A repeat with the **same** payload under the key returns the original run; a
+repeat with a **different** payload under the same key is a `409 conflict` —
+neither is a silent overwrite. The request fingerprint is the SHA-256 of the
+canonical request, stored opaque and never an authorization source (invariant
+8). An unkeyed create (no header, no body key) is not deduplicated. The
+approval decision endpoint (`POST /api/v1/runs/{runId}/approvals/{approvalId}`)
+carries the same header: a repeat replays the recorded decision (`S11-04`).
 
 ### Problem Details (`S03-11`)
 
@@ -97,7 +133,7 @@ internals leak:
   "title": "Bad Request",
   "status": 400,
   "error_class": "validation",
-  "detail": "A validation error occurred",
+  "detail": "name: name is required",
   "instance": "/api/v1/workflows",
   "correlation_id": "3fa85f64-5717-4562-b3fc-2c663009d669",
   "retryable": false
@@ -105,17 +141,21 @@ internals leak:
 ```
 
 `error_class` is the identifier shared by the handler and the taxonomy
-(`error-taxonomy.md`); `correlation_id` is the trace id when tracing is wired
-(`S13`) and a fresh UUID otherwise. The status → `error_class` mapping that
-applies to these endpoints:
+(`error-taxonomy.md`); `detail` is handler-supplied and safe — a
+field-validation message (as above), a fixed fallback, or the reason the owning
+module threw, never internals; `correlation_id` is the request's correlation id
+— the filter-seeded id, the trace id when tracing is wired (`S13`), or a fresh
+UUID. The status → `error_class` mapping across the `/api/v1` surface:
 
 | Status | `error_class` | When |
 |---|---|---|
-| `400` | `validation` | blank/invalid field, non-UUID path value, malformed JSON |
+| `400` | `validation` | blank/invalid field, non-UUID path value, malformed JSON, non-UUID `Idempotency-Key` |
+| `403` | `authorization` | a verified caller lacks the endpoint's required permission — the detail never names the resource or the permission |
 | `404` | `not_found` | missing id, foreign-tenant id, or a route that matched nothing |
-|| `409` | `conflict` | stale optimistic-lock version or a duplicate `(tenant_id, name)` |
-|| `429` | `api_rate_limited` | a `(tenant, principal)` group budget is exceeded — S04-16, with a `Retry-After` header |
-|| `500` | `internal` | catch-all; the raw cause goes to the structured log, not the client |
+| `409` | `conflict` | stale optimistic-lock version, a duplicate `(tenant_id, name)`, or a reused `Idempotency-Key` with a different payload |
+| `429` | `api_rate_limited` | a `(tenant, principal)` group budget is exceeded — S04-16, with a `Retry-After` header |
+| `500` | `internal` | catch-all; the raw cause goes to the structured log, not the client |
+| `503` | `transient_infra` | no database connection is configured — a retryable dependency failure |
 
 ### Rate limiting (`S04-16`)
 
@@ -281,7 +321,7 @@ curl -i --request POST 'http://localhost:8080/api/v1/workflows' \
   "description": "Route inbound tickets by category.",
   "status": "DRAFT",
   "version": 0,
-  "createdBy": "local",
+  "createdBy": "user-1",
   "createdAt": "2026-10-23T10:00:00Z"
 }
 ```
@@ -309,7 +349,7 @@ curl -i --request GET \
       "description": "Route inbound tickets by category.",
       "status": "DRAFT",
       "version": 0,
-      "createdBy": "local",
+      "createdBy": "user-1",
       "createdAt": "2026-10-23T10:00:00Z"
     }
   ],
@@ -338,12 +378,42 @@ A foreign-tenant id returns `404 not_found`:
   "title": "Not Found",
   "status": 404,
   "error_class": "not_found",
-  "detail": "The requested resource was not found",
+  "detail": "workflow definition 123e4567-e89b-12d3-a456-426614174000 was not found for this tenant",
   "instance": "/api/v1/workflows/123e4567-e89b-12d3-a456-426614174000",
   "correlation_id": "3fa85f64-5717-4562-b3fc-2c663009d669",
   "retryable": false
 }
 ```
+
+### Start a run
+
+```bash
+curl -i --request POST 'http://localhost:8080/api/v1/runs' \
+  --header 'Authorization: Bearer <jwt>' \
+  --header 'Content-Type: application/json' \
+  --header 'Idempotency-Key: <uuid>' \
+  --data '{
+    "workflowId": "123e4567-e89b-12d3-a456-426614174000"
+  }'
+```
+
+`202 Accepted` — the workflow is *starting*, not complete (invariant 11):
+
+```json
+{
+  "id": "4b6f5a12-3c7d-4e8f-9a21-5c8e7f3b6d09",
+  "workflowVersionId": "7d2e9f41-6a83-4b5c-8e17-2f4a6b9c8d35",
+  "status": "QUEUED",
+  "attempt": 1,
+  "createdAt": "2026-12-17T10:00:00Z"
+}
+```
+
+The `workflowId` is the definition to run; the run is pinned to the tenant's
+active version, and a workflow with no active version owned by the tenant is a
+`404 not_found`. A malformed `Idempotency-Key` is a `400` Problem Details (see
+*Idempotency*); a repeat with a different payload under the same key is a
+`409 conflict`.
 
 ---
 
@@ -369,7 +439,7 @@ Override the connection with `-Dflyway.url`, `-Dflyway.username`,
 `local` defaults). Rollback is a new forward migration or a backup restore, not
 `flyway rollback` (see `database-migrations.md`).
 
-### Migrations in this sprint
+### Migrations added in Sprint 3
 
 | Migration | Version | Owner | Task |
 |---|---|---|---|

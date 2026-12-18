@@ -16,6 +16,7 @@
         "parameters" : [ {
           "name" : "page",
           "in" : "query",
+          "description" : "zero-based page index; defaults to 0. A page below 0 is a 400.",
           "required" : false,
           "schema" : {
             "type" : "integer",
@@ -25,6 +26,7 @@
         }, {
           "name" : "size",
           "in" : "query",
+          "description" : "page size; defaults to 20. A size below 1 is a 400; a size above the maximum (100) is clamped down to 100.",
           "required" : false,
           "schema" : {
             "type" : "integer",
@@ -34,11 +36,31 @@
         } ],
         "responses" : {
           "200" : {
-            "description" : "OK",
+            "description" : "one page of the tenant's workflow definitions (WorkflowDefinitionPageDto)",
             "content" : {
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/WorkflowDefinitionPageDto"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "malformed pagination: page < 0 or size < 1",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -59,12 +81,42 @@
           "required" : true
         },
         "responses" : {
-          "200" : {
-            "description" : "OK",
+          "201" : {
+            "description" : "the DRAFT workflow definition was created (WorkflowDefinitionDto)",
             "content" : {
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/WorkflowDefinitionDto"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "the body is not valid JSON or fails bean validation (a blank name is rejected)",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "a definition with the same name already exists for this tenant",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -96,12 +148,52 @@
           "required" : true
         },
         "responses" : {
-          "200" : {
-            "description" : "OK",
+          "201" : {
+            "description" : "the created DRAFT version (WorkflowVersionDto)",
             "content" : {
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/WorkflowVersionDto"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "the graph payload is not valid JSON, is structurally invalid, or exceeds the size limit",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "no definition with this id exists for this tenant",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "the definition is not writable (an activated definition cannot take a new version)",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -132,11 +224,51 @@
         } ],
         "responses" : {
           "200" : {
-            "description" : "OK",
+            "description" : "the activated (now immutable) version (WorkflowVersionDto)",
             "content" : {
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/WorkflowVersionDto"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "the path value is not a UUID",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "no version with this id exists for this tenant or it does not belong to this workflow",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "409" : {
+            "description" : "the version's stored checksum no longer binds, or a competing writer won the activation",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -169,11 +301,41 @@
         },
         "responses" : {
           "200" : {
-            "description" : "OK",
+            "description" : "the graph validation result (GraphValidationResult)",
             "content" : {
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/GraphValidationResult"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "the path value is not a UUID",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "no definition with this id exists for this tenant",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -205,10 +367,11 @@
           }
         } ],
         "requestBody" : {
+          "description" : "The create-run body — the workflowId-carrying JSON the CreateRunRequest contract expects (workflowId, plus an optional idempotencyKey). Consumed as the raw bytes so the idempotency fingerprint is canonical (wire-format independent).",
           "content" : {
             "application/json" : {
               "schema" : {
-                "type" : "string"
+                "$ref" : "#/components/schemas/CreateRunRequest"
               }
             }
           },
@@ -228,9 +391,9 @@
           "400" : {
             "description" : "the body is not the workflowId-carrying JSON the contract expects, or the Idempotency-Key header is not a UUID",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/RunDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -238,9 +401,9 @@
           "409" : {
             "description" : "a reused Idempotency-Key carries a different request payload",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/RunDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -248,7 +411,7 @@
           "429" : {
             "description" : "the (tenant, principal) exceeded the per-group API rate limit",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/ProblemDetails"
                 }
@@ -258,9 +421,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/RunDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -294,12 +457,22 @@
               }
             }
           },
+          "400" : {
+            "description" : "the path value is not a UUID",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "404" : {
             "description" : "no run matches the (tenant_id, runId) the API was asked to cancel",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/RunDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -307,9 +480,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/RunDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -373,9 +546,9 @@
           "400" : {
             "description" : "the body is not the decision JSON, the decision is neither 'approve' nor 'reject', or the key is not a UUID",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/ApprovalDecisionDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -383,9 +556,9 @@
           "404" : {
             "description" : "no approval matches (tenant_id, run_id, approvalId)",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/ApprovalDecisionDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -393,9 +566,9 @@
           "409" : {
             "description" : "already decided otherwise, expired, the step moved on, the stored payload fingerprint no longer binds to the run's pinned payload (S11-06), or a reused key carries a different payload",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/ApprovalDecisionDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -403,9 +576,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/ApprovalDecisionDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -451,9 +624,9 @@
           "400" : {
             "description" : "a blank operator reason",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqRedriveResult"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -461,9 +634,9 @@
           "403" : {
             "description" : "caller lacks the ops:dlq permission",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqRedriveResult"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -471,9 +644,9 @@
           "404" : {
             "description" : "no DLQ message / original outbox envelope with that id",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqRedriveResult"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -481,9 +654,9 @@
           "409" : {
             "description" : "the message is already processed (terminal) or in-flight — redrive refused, the business change must not be duplicated",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqRedriveResult"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -491,9 +664,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqRedriveResult"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -531,9 +704,9 @@
           "400" : {
             "description" : "validation failure (blank or oversized name, blank or oversized embedding model)",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/KnowledgeBaseDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -541,9 +714,9 @@
           "401" : {
             "description" : "the request carries no verifiable tenant context (invariant 1)",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/KnowledgeBaseDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -551,9 +724,9 @@
           "409" : {
             "description" : "a knowledge base with this name already exists for this tenant (unique (tenant_id, name); the same name under another tenant is allowed)",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/KnowledgeBaseDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -561,9 +734,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/KnowledgeBaseDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -616,9 +789,9 @@
           "400" : {
             "description" : "validation failure (oversized, unsupported, tampered or unreadable payload)",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DocumentDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -626,9 +799,9 @@
           "404" : {
             "description" : "no knowledge base for this tenant (invariant 1 — a cross-tenant id is indistinguishable from a missing one)",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DocumentDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -636,9 +809,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DocumentDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -661,11 +834,41 @@
         } ],
         "responses" : {
           "200" : {
-            "description" : "OK",
+            "description" : "the workflow definition (WorkflowDefinitionDto)",
             "content" : {
               "*/*" : {
                 "schema" : {
                   "$ref" : "#/components/schemas/WorkflowDefinitionDto"
+                }
+              }
+            }
+          },
+          "400" : {
+            "description" : "the path value is not a UUID",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "404" : {
+            "description" : "no definition with this id exists for this tenant (indistinguishable from a missing one)",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
+          "503" : {
+            "description" : "no database connection is configured",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -699,12 +902,22 @@
               }
             }
           },
+          "400" : {
+            "description" : "the path value is not a UUID",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "404" : {
             "description" : "no run matches the (tenant_id, runId) the API was asked to read",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/RunDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -712,9 +925,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/RunDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -739,7 +952,7 @@
         }, {
           "name" : "page",
           "in" : "query",
-          "description" : "zero-based page index; defaults to 0",
+          "description" : "zero-based page index; defaults to 0. A page below 0 is a 400.",
           "required" : false,
           "schema" : {
             "type" : "integer",
@@ -749,7 +962,7 @@
         }, {
           "name" : "size",
           "in" : "query",
-          "description" : "page size; defaults to 20 and is clamped to the maximum (100). A page of 0 and a size of 1..100 are the valid range; anything else is a 400",
+          "description" : "page size; defaults to 20. A size below 1 is a 400; a size above the maximum (100) is clamped down to 100.",
           "required" : false,
           "schema" : {
             "type" : "integer",
@@ -771,9 +984,9 @@
           "400" : {
             "description" : "malformed pagination: page < 0 or size < 1",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/StepPageDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -781,9 +994,9 @@
           "404" : {
             "description" : "no run matches the (tenant_id, runId) the API was asked to read",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/StepPageDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -791,9 +1004,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/StepPageDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -827,12 +1040,22 @@
               }
             }
           },
+          "400" : {
+            "description" : "the path value is not a UUID",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "404" : {
             "description" : "no run matches the (tenant_id, runId), or the succeeded run produced no result",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/RunResultDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -840,9 +1063,9 @@
           "409" : {
             "description" : "the run has not reached SUCCEEDED yet; no result exists to read",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/RunResultDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -850,9 +1073,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/RunResultDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -889,15 +1112,22 @@
               }
             }
           },
+          "400" : {
+            "description" : "the path value is not a UUID",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "404" : {
             "description" : "no run matches the (tenant_id, runId) the API was asked to read",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "type" : "array",
-                  "items" : {
-                    "$ref" : "#/components/schemas/AttemptRecord"
-                  }
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -905,12 +1135,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "type" : "array",
-                  "items" : {
-                    "$ref" : "#/components/schemas/AttemptRecord"
-                  }
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -935,7 +1162,7 @@
         }, {
           "name" : "page",
           "in" : "query",
-          "description" : "zero-based page index; defaults to 0",
+          "description" : "zero-based page index; defaults to 0. A page below 0 is a 400.",
           "required" : false,
           "schema" : {
             "type" : "integer",
@@ -945,7 +1172,7 @@
         }, {
           "name" : "size",
           "in" : "query",
-          "description" : "page size; defaults to 20 and is clamped to the maximum (100). A page of 0 and a size of 1..100 are the valid range; anything else is a 400",
+          "description" : "page size; defaults to 20. A size below 1 is a 400; a size above the maximum (100) is clamped down to 100.",
           "required" : false,
           "schema" : {
             "type" : "integer",
@@ -967,9 +1194,9 @@
           "400" : {
             "description" : "malformed pagination: page < 0 or size < 1",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/ApprovalPageDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -977,9 +1204,9 @@
           "404" : {
             "description" : "no run matches the (tenant_id, runId) the API was asked to read",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/ApprovalPageDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -987,9 +1214,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/ApprovalPageDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1005,6 +1232,7 @@
         "parameters" : [ {
           "name" : "page",
           "in" : "query",
+          "description" : "zero-based page index; defaults to 0. A page below 0 is a 400.",
           "required" : false,
           "schema" : {
             "type" : "integer",
@@ -1014,6 +1242,7 @@
         }, {
           "name" : "size",
           "in" : "query",
+          "description" : "page size; defaults to 20. A size below 1 is a 400; a size above the maximum (100) is clamped down to 100.",
           "required" : false,
           "schema" : {
             "type" : "integer",
@@ -1035,9 +1264,9 @@
           "400" : {
             "description" : "invalid pagination (page < 0 or size < 1)",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqMessagePageDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1045,9 +1274,9 @@
           "403" : {
             "description" : "caller lacks the ops:dlq permission",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqMessagePageDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1055,9 +1284,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqMessagePageDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1090,12 +1319,22 @@
               }
             }
           },
+          "400" : {
+            "description" : "the path value is not a UUID",
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/ProblemDetails"
+                }
+              }
+            }
+          },
           "404" : {
             "description" : "no DLQ message with that id",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqMessageDetailDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1103,9 +1342,9 @@
           "403" : {
             "description" : "caller lacks the ops:dlq permission",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqMessageDetailDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1113,9 +1352,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DlqMessageDetailDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1152,9 +1391,9 @@
           "400" : {
             "description" : "the path value is not a UUID",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DocumentStatusDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1162,9 +1401,9 @@
           "401" : {
             "description" : "the request carries no verifiable tenant context (invariant 1)",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DocumentStatusDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1172,9 +1411,9 @@
           "404" : {
             "description" : "no document for this tenant (invariant 1 — a cross-tenant id is indistinguishable from a missing one)",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DocumentStatusDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1182,9 +1421,9 @@
           "503" : {
             "description" : "no database connection is configured",
             "content" : {
-              "*/*" : {
+              "application/problem+json" : {
                 "schema" : {
-                  "$ref" : "#/components/schemas/DocumentStatusDto"
+                  "$ref" : "#/components/schemas/ProblemDetails"
                 }
               }
             }
@@ -1207,6 +1446,36 @@
           }
         },
         "required" : [ "name" ]
+      },
+      "ProblemDetails" : {
+        "type" : "object",
+        "properties" : {
+          "type" : {
+            "type" : "string"
+          },
+          "title" : {
+            "type" : "string"
+          },
+          "status" : {
+            "type" : "integer",
+            "format" : "int32"
+          },
+          "error_class" : {
+            "type" : "string"
+          },
+          "detail" : {
+            "type" : "string"
+          },
+          "instance" : {
+            "type" : "string"
+          },
+          "correlation_id" : {
+            "type" : "string"
+          },
+          "retryable" : {
+            "type" : "boolean"
+          }
+        }
       },
       "WorkflowDefinitionDto" : {
         "type" : "object",
@@ -1292,33 +1561,16 @@
           }
         }
       },
-      "ProblemDetails" : {
+      "CreateRunRequest" : {
         "type" : "object",
         "properties" : {
-          "type" : {
-            "type" : "string"
+          "workflowId" : {
+            "type" : "string",
+            "format" : "uuid"
           },
-          "title" : {
-            "type" : "string"
-          },
-          "status" : {
-            "type" : "integer",
-            "format" : "int32"
-          },
-          "error_class" : {
-            "type" : "string"
-          },
-          "detail" : {
-            "type" : "string"
-          },
-          "instance" : {
-            "type" : "string"
-          },
-          "correlation_id" : {
-            "type" : "string"
-          },
-          "retryable" : {
-            "type" : "boolean"
+          "idempotencyKey" : {
+            "type" : "string",
+            "format" : "uuid"
           }
         }
       },

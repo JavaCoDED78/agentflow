@@ -1,5 +1,6 @@
 package com.example.agentflow.workflowdefinition.web;
 
+import com.example.agentflow.common.ProblemDetails;
 import com.example.agentflow.identity.application.TenantContext;
 import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.workflowdefinition.application.GraphValidationResult;
@@ -10,6 +11,10 @@ import com.example.agentflow.workflowdefinition.application.WorkflowDefinitionSe
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionDto;
 import com.example.agentflow.workflowdefinition.application.WorkflowVersionService;
 import com.example.agentflow.workflowdefinition.domain.WorkflowDefinition;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import jakarta.validation.Valid;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
@@ -68,6 +73,31 @@ public class WorkflowDefinitionController {
         SecurityContextHolder.getContext().getAuthentication());
   }
 
+  @ApiResponse(
+      responseCode = "201",
+      description = "the DRAFT workflow definition was created (WorkflowDefinitionDto)")
+  @ApiResponse(
+      responseCode = "400",
+      description =
+          "the body is not valid JSON or fails bean validation (a blank name is rejected)",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "409",
+      description = "a definition with the same name already exists for this tenant",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @PostMapping
   ResponseEntity<WorkflowDefinitionDto> create(
       @Valid @RequestBody CreateWorkflowDefinitionRequest body) {
@@ -91,9 +121,34 @@ public class WorkflowDefinitionController {
    * @return the page of definitions plus pagination metadata ({@code page}, {@code size}, {@code
    *     totalElements}, {@code totalPages}, {@code hasNext}, {@code hasPrevious})
    */
+  @ApiResponse(
+      responseCode = "200",
+      description = "one page of the tenant's workflow definitions (WorkflowDefinitionPageDto)")
+  @ApiResponse(
+      responseCode = "400",
+      description = "malformed pagination: page < 0 or size < 1",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @GetMapping
   public ResponseEntity<WorkflowDefinitionPageDto> listDefinitions(
-      @RequestParam(defaultValue = "0") int page, @RequestParam(defaultValue = "20") int size) {
+      @Parameter(description = "zero-based page index; defaults to 0. A page below 0 is a 400.")
+          @RequestParam(defaultValue = "0")
+          int page,
+      @Parameter(
+              description =
+                  "page size; defaults to 20. A size below 1 is a 400; a size above the maximum"
+                      + " (100) is clamped down to 100.")
+          @RequestParam(defaultValue = "20")
+          int size) {
     TenantContext tenant = tenant();
     WorkflowDefinitionPageDto pageDto = service.listDefinitions(tenant.tenantId(), page, size);
     return ResponseEntity.ok(pageDto);
@@ -107,6 +162,31 @@ public class WorkflowDefinitionController {
    * @param workflowId the definition id (must be a UUID; a non-UUID path value is a {@code 400})
    * @return the definition, or a {@code 404} if it does not belong to this tenant
    */
+  @ApiResponse(
+      responseCode = "200",
+      description = "the workflow definition (WorkflowDefinitionDto)")
+  @ApiResponse(
+      responseCode = "400",
+      description = "the path value is not a UUID",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "404",
+      description =
+          "no definition with this id exists for this tenant (indistinguishable from a missing one)",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @GetMapping("/{workflowId}")
   public ResponseEntity<WorkflowDefinitionDto> getDefinition(@PathVariable UUID workflowId) {
     TenantContext tenant = tenant();
@@ -133,6 +213,30 @@ public class WorkflowDefinitionController {
    * @return {@code 200} with the validation result ({@code valid} plus the ordered {@code
    *     violations} list)
    */
+  @ApiResponse(
+      responseCode = "200",
+      description = "the graph validation result (GraphValidationResult)")
+  @ApiResponse(
+      responseCode = "400",
+      description = "the path value is not a UUID",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "404",
+      description = "no definition with this id exists for this tenant",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @PostMapping("/{workflowId}/validate")
   public ResponseEntity<GraphValidationResult> validate(
       @PathVariable UUID workflowId, @RequestBody String rawGraphJson) {
@@ -167,6 +271,37 @@ public class WorkflowDefinitionController {
    *     the tenant, {@code 409 conflict} when the definition is not writable, {@code 503} when no
    *     database is wired
    */
+  @ApiResponse(responseCode = "201", description = "the created DRAFT version (WorkflowVersionDto)")
+  @ApiResponse(
+      responseCode = "400",
+      description =
+          "the graph payload is not valid JSON, is structurally invalid, or exceeds the size limit",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "404",
+      description = "no definition with this id exists for this tenant",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "409",
+      description =
+          "the definition is not writable (an activated definition cannot take a new version)",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @PostMapping("/{workflowId}/versions")
   ResponseEntity<WorkflowVersionDto> createVersion(
       @PathVariable UUID workflowId, @RequestBody String rawGraphJson) {
@@ -210,6 +345,39 @@ public class WorkflowDefinitionController {
    * @return {@code 200 OK} with the activated (now immutable) version; {@code 404 not_found},
    *     {@code 409 conflict} or {@code 503} as described above
    */
+  @ApiResponse(
+      responseCode = "200",
+      description = "the activated (now immutable) version (WorkflowVersionDto)")
+  @ApiResponse(
+      responseCode = "400",
+      description = "the path value is not a UUID",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "404",
+      description =
+          "no version with this id exists for this tenant or it does not belong to this workflow",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "409",
+      description =
+          "the version's stored checksum no longer binds, or a competing writer won the activation",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @PostMapping("/{workflowId}/versions/{versionId}/activate")
   public ResponseEntity<WorkflowVersionDto> activate(
       @PathVariable UUID workflowId, @PathVariable UUID versionId) {

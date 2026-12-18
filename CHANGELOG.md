@@ -315,6 +315,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **S16-10 — API/event contracts aligned with the implementation: problem+json error documentation across all 7 controllers, CreateRunRequest run-create body, five per-event payload schemas with mutation-probed fixtures, widened aggregateType pattern (ADR-034), corrected api-conventions.md** — [detailed](docs/devlog/sprint-16-e2e-documentation-release-candidate.md#s16-10--apievent-contracts-finalized-against-the-implementation-every-documented-4xx5xx-is-problemjson-problemdetails-the-run-create-body-is-createrunrequest-five-per-event-payload-schemas-gate-the-fixtures-against-producer-truth-the-envelope-aggregatetype-pattern-admits-the-catalogue-vocabulary-and-api-conventionsmd-tells-the-shipped-story-p0)
 - **S16-02 follow-up — the legacy `workflow_runs.result_ref` column is dropped (`V3_3_32`, forward-only; no write path ever populated it — the result read uses the FINALIZE checkpoint)** — [detailed](docs/devlog/sprint-16-e2e-documentation-release-candidate.md#s16-02--happy-path-e2e-knowledge-base-creation-document-status-read-executable-step-handlers-embedding-provider-seam-run-stepsresult-reads-p0)
 - **S14-15 — create-run acceptance path is fixed at the redundancy level** — [detailed](docs/devlog/sprint-14-resilience.md#s14-15--create-run-bottleneck-fix)
 - **S02-19 — Object Storage contract is defined** — [detailed](docs/architecture/object-storage.md)

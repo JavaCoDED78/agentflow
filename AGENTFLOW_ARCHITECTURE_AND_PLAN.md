@@ -2709,6 +2709,16 @@ agentflow/
 Результат: ACL-набор agentflow.workflow-worker соответствует least-privilege либо rationale документально зафиксировано.
 Приёмка: review-решение задокументировано (devlog/ADR); при trim — gate `check-kafka-users.sh` и матрица §5 обновлены и зелёные; при keep — rationale виден в `infra/kafka/users/` README.
 
+### S16-29 — AsyncAPI-описание асинхронного контракта: у Kafka-топологии и каталога событий нет машиночитаемого AsyncAPI-документа (P1)
+Действия: зарегистрировано по итогам S16-10: OpenAPI-контракт финализирован и сверен с кодом, event-схемы и фикстуры приведены к producer-правде, но асинхронная сторона (топики, события, consumer-стороны) собственного машиночитаемого описания не имеет.
+Результат: contracts/asyncapi/ содержит AsyncAPI-описание, сверенное с каталогом kafka-topics.md, event-схемами и кодом (producer/consumer-сторона); описаны именование топиков, ключи, payload-ссылки на contracts/events/json-schema.
+Приёмка: каждое утверждение описания сверено с кодом/каталогом (file:line или ссылка на схему); link resolver чист; git diff --check чист.
+
+### S16-30 — Payload-схемы для трёх declared-surface событий (workflow.step-ready.v1, workflow.run-cancelled.v1, workflow.run-finished.v1) (P2)
+Действия: зарегистрировано по итогам S16-10 (WS-B): S16-10 создала payload-схемы для пяти событий, у которых есть producer в коде; для трёх событий каталога с declared surface (S16-27) producer в коде отсутствует и payload-схем нет.
+Результат: у каждого из трёх событий есть payload JSON Schema + example (или явная пометка declared-surface до появления producer в коде); EventContractTest покрывает их по той же схеме (валидный пример + mutation probes); Pending-раздел contracts/events/README.md обновлён.
+Приёмка: схемы согласованы с каталогом и (при появлении producer — с кодом); тесты зелёные; устаревших pending-маркеров не осталось.
+
 **Release gate Sprint 16:** другой разработчик запускает проект с чистого состояния, воспроизводит сценарий, проверяет security/recovery и видит end-to-end trace.
 
 ---

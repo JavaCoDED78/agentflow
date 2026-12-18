@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentflow.local/schemas/workflow.run.requested.v1.payload.json",
+  "title": "workflow.run.requested.v1 payload",
+  "description": "The payload object of the workflow.run.requested.v1 event (topic agentflow.workflow.run-requested.v1), appended to the transactional outbox by RunService when a run is created (S06-05). Redacted correlation metadata only — never a secret, a full prompt or a full document (invariant 8). The envelope fields (eventId, eventType, tenantId, ...) are envelope-v1.json's job; this schema describes the payload object only. The field allowlist mirrors the producer builder (RunService.payloadJson).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "runId",
+    "workflowVersionId"
+  ],
+  "properties": {
+    "runId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The run id the event describes. Equals the envelope aggregateId, and is the correlationId of the whole run chain (the run is the first event of its chain)."
+    },
+    "workflowVersionId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The pinned active workflow version the run executes (immutable once activated, invariant 13)."
+    }
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentflow.local/schemas/document.ingestion-requested.v1.payload.json",
+  "title": "document.ingestion-requested.v1 payload",
+  "description": "The payload object of the document.ingestion-requested.v1 event (topic agentflow.document.ingestion-requested.v1), appended to the transactional outbox by DocumentService when an uploaded document is committed and ready to be extracted, chunked, embedded and indexed (S06-05, ADR-024). Opaque identifiers only — never a secret, a full prompt or a full document (invariant 8). The envelope fields are envelope-v1.json's job; this schema describes the payload object only. The field allowlist mirrors the producer builder (DocumentService.payloadJson).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "documentId",
+    "knowledgeBaseId"
+  ],
+  "properties": {
+    "documentId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The document id the event describes. Equals the envelope aggregateId and is the correlationId of the document chain."
+    },
+    "knowledgeBaseId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The parent knowledge base the document was uploaded into."
+    }
+  }
+}

@@ -150,15 +150,32 @@ public class WorkflowRunController {
       responseCode = "400",
       description =
           "the body is not the workflowId-carrying JSON the contract expects, or the "
-              + "Idempotency-Key header is not a UUID")
+              + "Idempotency-Key header is not a UUID",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @ApiResponse(
       responseCode = "409",
-      description = "a reused Idempotency-Key carries a different request payload")
+      description = "a reused Idempotency-Key carries a different request payload",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @ApiResponse(
       responseCode = "429",
       description = "the (tenant, principal) exceeded the per-group API rate limit",
-      content = @Content(schema = @Schema(implementation = ProblemDetails.class)))
-  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @PostMapping
   ResponseEntity<RunDto> create(
       @Parameter(
@@ -178,7 +195,18 @@ public class WorkflowRunController {
                       + "(invariant 1). Omit for an untraced create.")
           @RequestHeader(value = "traceparent", required = false)
           String traceparent,
-      @RequestBody String rawBody,
+      @io.swagger.v3.oas.annotations.parameters.RequestBody(
+              description =
+                  "The create-run body — the workflowId-carrying JSON the CreateRunRequest "
+                      + "contract expects (workflowId, plus an optional idempotencyKey). Consumed "
+                      + "as the raw bytes so the idempotency fingerprint is canonical "
+                      + "(wire-format independent).",
+              content =
+                  @Content(
+                      mediaType = "application/json",
+                      schema = @Schema(implementation = CreateRunRequest.class)))
+          @RequestBody
+          String rawBody,
       HttpServletRequest request) {
     CreateRunRequest parsed = parse(rawBody);
     UUID effectiveKey = resolveKey(idempotencyKey, parsed);
@@ -224,9 +252,26 @@ public class WorkflowRunController {
               + "never a leak.")
   @ApiResponse(responseCode = "200", description = "the run status snapshot (RunDto)")
   @ApiResponse(
+      responseCode = "400",
+      description = "the path value is not a UUID",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
       responseCode = "404",
-      description = "no run matches the (tenant_id, runId) the API was asked to read")
-  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+      description = "no run matches the (tenant_id, runId) the API was asked to read",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @GetMapping("/{runId}")
   ResponseEntity<RunDto> getRun(@PathVariable UUID runId) {
     TenantContext tenant = tenant();
@@ -267,9 +312,26 @@ public class WorkflowRunController {
               + "a missing run and is a 404, never a leak.")
   @ApiResponse(responseCode = "200", description = "the attempt history (AttemptRecord[])")
   @ApiResponse(
+      responseCode = "400",
+      description = "the path value is not a UUID",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
       responseCode = "404",
-      description = "no run matches the (tenant_id, runId) the API was asked to read")
-  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+      description = "no run matches the (tenant_id, runId) the API was asked to read",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @GetMapping("/{runId}/attempts")
   ResponseEntity<List<AttemptRecord>> getAttemptHistory(@PathVariable UUID runId) {
     TenantContext tenant = tenant();
@@ -323,21 +385,37 @@ public class WorkflowRunController {
               + "(invariant 1): a run of another tenant is indistinguishable from a missing run "
               + "and is a 404, never a leak.")
   @ApiResponse(responseCode = "200", description = "the page of step records (StepPageDto)")
-  @ApiResponse(responseCode = "400", description = "malformed pagination: page < 0 or size < 1")
+  @ApiResponse(
+      responseCode = "400",
+      description = "malformed pagination: page < 0 or size < 1",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @ApiResponse(
       responseCode = "404",
-      description = "no run matches the (tenant_id, runId) the API was asked to read")
-  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+      description = "no run matches the (tenant_id, runId) the API was asked to read",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @GetMapping("/{runId}/steps")
   ResponseEntity<StepPageDto> getSteps(
       @PathVariable UUID runId,
-      @Parameter(description = "zero-based page index; defaults to 0")
+      @Parameter(description = "zero-based page index; defaults to 0. A page below 0 is a 400.")
           @RequestParam(defaultValue = "0")
           int page,
       @Parameter(
               description =
-                  "page size; defaults to 20 and is clamped to the maximum (100). A page of 0 "
-                      + "and a size of 1..100 are the valid range; anything else is a 400")
+                  "page size; defaults to 20. A size below 1 is a 400; a size above the maximum"
+                      + " (100) is clamped down to 100.")
           @RequestParam(defaultValue = "20")
           int size) {
     TenantContext tenant = tenant();
@@ -387,13 +465,34 @@ public class WorkflowRunController {
               + "a missing run and is a 404, never a leak.")
   @ApiResponse(responseCode = "200", description = "the run's final result (RunResultDto)")
   @ApiResponse(
+      responseCode = "400",
+      description = "the path value is not a UUID",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
       responseCode = "404",
       description =
-          "no run matches the (tenant_id, runId), or the succeeded run produced no result")
+          "no run matches the (tenant_id, runId), or the succeeded run produced no result",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @ApiResponse(
       responseCode = "409",
-      description = "the run has not reached SUCCEEDED yet; no result exists to read")
-  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+      description = "the run has not reached SUCCEEDED yet; no result exists to read",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @GetMapping("/{runId}/result")
   ResponseEntity<RunResultDto> getResult(@PathVariable UUID runId) {
     TenantContext tenant = tenant();
@@ -427,9 +526,26 @@ public class WorkflowRunController {
       responseCode = "202",
       description = "cancellation requested; the run status snapshot")
   @ApiResponse(
+      responseCode = "400",
+      description = "the path value is not a UUID",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
       responseCode = "404",
-      description = "no run matches the (tenant_id, runId) the API was asked to cancel")
-  @ApiResponse(responseCode = "503", description = "no database connection is configured")
+      description = "no run matches the (tenant_id, runId) the API was asked to cancel",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
+  @ApiResponse(
+      responseCode = "503",
+      description = "no database connection is configured",
+      content =
+          @Content(
+              mediaType = "application/problem+json",
+              schema = @Schema(implementation = ProblemDetails.class)))
   @PostMapping("/{runId}/cancel")
   ResponseEntity<RunDto> cancelRun(@PathVariable UUID runId) {
     TenantContext tenant = tenant();

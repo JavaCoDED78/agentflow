@@ -78,9 +78,11 @@ class ArchitectureBoundaryTest {
           Map.entry("identity", Set.of("identity")),
           Map.entry("agentcatalog", Set.of("agentcatalog", "identity")),
           // ADR-026: the HTTP boundary resolves the tenant from the verified context (arrow 25).
+          // ADR-035: the web layer's RFC 9457 error responses reference the shared
+          // `common.error.ProblemDetails` schema type.
           Map.entry(
               "workflowdefinition",
-              Set.of("workflowdefinition", "agentcatalog", "audit", "identity")),
+              Set.of("workflowdefinition", "agentcatalog", "audit", "identity", "common")),
           // ADR-026: the HTTP boundary resolves the tenant from the verified context (arrow 26).
           Map.entry(
               "workflowexecution",
@@ -98,6 +100,8 @@ class ArchitectureBoundaryTest {
           // S10-02E: the document deletion audit writes through `audit.application.AuditService`,
           // so `knowledgebase` compiles-depend on `audit` (arrow 24, ADR-025).
           // ADR-026: the HTTP boundary resolves the tenant from the verified context (arrow 27).
+          // ADR-035: the web layer's RFC 9457 error responses reference the shared
+          // `common.error.ProblemDetails` schema type.
           Map.entry(
               "knowledgebase",
               Set.of(
@@ -107,7 +111,8 @@ class ArchitectureBoundaryTest {
                   "messaging",
                   "storage",
                   "audit",
-                  "identity")),
+                  "identity",
+                  "common")),
           Map.entry("ingestion", Set.of("ingestion", "knowledgebase", "messaging", "ai")),
           // S02-18: storage is the sole owner of object bytes; only knowledgebase (documents) and
           // workflowexecution (large-payload checkpoints) may compile-depend on it (arrows 22–23).

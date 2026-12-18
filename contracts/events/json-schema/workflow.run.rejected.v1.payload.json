@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentflow.local/schemas/workflow.run.rejected.v1.payload.json",
+  "title": "workflow.run.rejected.v1 payload",
+  "description": "The payload object of the workflow.run.rejected.v1 event (topic agentflow.workflow.run-rejected.v1), published through the transactional outbox by ApprovalService when a HUMAN_APPROVAL gate is refused (S11-05) — the run and the gated step failed without the side effect ever executing. The envelope fields are envelope-v1.json's job; this schema describes the payload object only. The field allowlist mirrors the producer builder (ApprovalService.refusedEvent).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "runId",
+    "approvalId",
+    "cause"
+  ],
+  "properties": {
+    "runId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The run whose gated side effect was refused. Equals the envelope aggregateId and is the correlationId of the run chain."
+    },
+    "approvalId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The approval request that was refused or expired."
+    },
+    "cause": {
+      "type": "string",
+      "description": "Why the gate was refused. Closed vocabulary fixed by the two producers (never caller input): REJECTED (a human rejected) or EXPIRED (the approval-expiry sweep)."
+    }
+  }
+}

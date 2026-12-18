@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentflow.local/schemas/document.indexed.v1.payload.json",
+  "title": "document.indexed.v1 payload",
+  "description": "The payload object of the document.indexed.v1 event (topic agentflow.document.indexed.v1), appended to the transactional outbox by IngestionService when an indexing pass completes and the document reaches INDEXED (S10-13). Correlation metadata only — opaque ids, the status, the pipeline version and the chunk count; never a secret, a prompt or a document fragment (invariant 8). The envelope fields are envelope-v1.json's job; this schema describes the payload object only. The field allowlist mirrors the producer builder (IngestionService.indexedPayloadJson).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "documentId",
+    "knowledgeBaseId",
+    "status",
+    "pipelineVersion",
+    "chunkCount"
+  ],
+  "properties": {
+    "documentId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The document that finished ingestion. Equals the envelope aggregateId and is the correlationId of the document chain."
+    },
+    "knowledgeBaseId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "The parent knowledge base the document belongs to."
+    },
+    "status": {
+      "type": "string",
+      "description": "The terminal ingestion status, closed vocabulary fixed by the producer: INDEXED (the only value the producer emits for this event)."
+    },
+    "pipelineVersion": {
+      "type": "string",
+      "description": "The chunking pipeline version that produced the index (the S10-19 reindex trigger), e.g. character-boundary:500:50."
+    },
+    "chunkCount": {
+      "type": "integer",
+      "description": "The number of chunks indexed in the pass."
+    }
+  }
+}

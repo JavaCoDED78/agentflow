@@ -1,5 +1,6 @@
 package com.example.agentflow.knowledgebase.web;
 
+import com.example.agentflow.common.ProblemDetails;
 import com.example.agentflow.identity.application.TenantContext;
 import com.example.agentflow.identity.application.TenantContextResolver;
 import com.example.agentflow.knowledgebase.application.DocumentDto;
@@ -7,6 +8,8 @@ import com.example.agentflow.knowledgebase.application.DocumentService;
 import com.example.agentflow.knowledgebase.application.DocumentUploadValidator;
 import com.example.agentflow.knowledgebase.application.ValidatedUpload;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.media.Content;
+import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import java.io.ByteArrayInputStream;
@@ -105,13 +108,26 @@ public class DocumentUploadController {
             "the upload is accepted and processed asynchronously; the body carries the server-issued id, the parent knowledge base and the current status"),
     @ApiResponse(
         responseCode = "400",
-        description =
-            "validation failure (oversized, unsupported, tampered or unreadable payload)"),
+        description = "validation failure (oversized, unsupported, tampered or unreadable payload)",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
     @ApiResponse(
         responseCode = "404",
         description =
-            "no knowledge base for this tenant (invariant 1 — a cross-tenant id is indistinguishable from a missing one)"),
-    @ApiResponse(responseCode = "503", description = "no database connection is configured")
+            "no knowledge base for this tenant (invariant 1 — a cross-tenant id is indistinguishable from a missing one)",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class))),
+    @ApiResponse(
+        responseCode = "503",
+        description = "no database connection is configured",
+        content =
+            @Content(
+                mediaType = "application/problem+json",
+                schema = @Schema(implementation = ProblemDetails.class)))
   })
   public ResponseEntity<DocumentDto> upload(
       @PathVariable UUID knowledgeBaseId, @RequestPart("file") MultipartFile file) {
