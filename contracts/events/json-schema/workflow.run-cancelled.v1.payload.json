@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentflow.local/schemas/workflow.run-cancelled.v1.payload.json",
+  "title": "workflow.run-cancelled.v1 payload",
+  "description": "The payload object of the workflow.run-cancelled.v1 event (topic agentflow.workflow.run-cancelled.v1). DECLARED SURFACE — no in-app producer in code today (S16-27: the cancel endpoint transitions the DB without enqueueing; correction record, docs/architecture/kafka-topics.md:258-269). The catalog illustrative instance (docs/architecture/events/README.md) is an empty {} — cancellation carries no payload data beyond the envelope (aggregateId = the runId); the cancel endpoint has no reason input (WorkflowRunController.cancelRun takes only the path runId, :549-554). The allowlist is intentionally empty until a producer appears in code; when one does, the allowlist is re-aligned to the producer builder in the same PR (code is truth). The envelope fields are envelope-v1.json's job; this schema describes the payload object only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": []
+}

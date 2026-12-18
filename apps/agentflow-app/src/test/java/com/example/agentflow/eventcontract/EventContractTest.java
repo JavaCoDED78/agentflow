@@ -46,10 +46,14 @@ import tools.jackson.databind.node.ObjectNode;
  * its schema, every required payload field must be enforced, and an undeclared payload field must
  * be rejected ({@code additionalProperties: false}). The canonical envelope fixture's {@code
  * payload} node must additionally validate against the {@code workflow.run.requested.v1} payload
- * schema, tying the two contract families together. The three declared-surface events ({@code
- * workflow.step-ready.v1}, {@code workflow.run-cancelled.v1}, {@code workflow.run-finished.v1})
- * have no code producer (S16-27) and get their payload schemas under the registered follow-up
- * S16-30 &mdash; they are deliberately absent from the payload coverage.
+ * schema, tying the two contract families together. Since S16-30 the three declared-surface events
+ * ({@code workflow.step-ready.v1}, {@code workflow.run-cancelled.v1}, {@code
+ * workflow.run-finished.v1}) are covered the same way — they still have no code producer (S16-27),
+ * so their schemas formalize the catalog instances: every example validates, an undeclared field is
+ * rejected, and the required fields are enforced for {@code workflow.step-ready.v1} ({@code
+ * stepKey}, {@code nodeType}) and {@code workflow.run-finished.v1} ({@code outcome}). {@code
+ * workflow.run-cancelled.v1} contributes no removal probe: its catalog-instance allowlist is empty
+ * ({@code required: []}), so the probe is vacuous for it by design.
  *
  * <p>Because the schema is loaded from disk, a breaking schema change (a removed required field, a
  * changed {@code schemaVersion}, an added property, a changed type) fails the relevant assertion
@@ -71,9 +75,12 @@ class EventContractTest {
   private static final String CONTRACT_DIR = System.getProperty("vent.contract.dir");
 
   /**
-   * The five producer-backed event types with a committed per-event payload schema and example
-   * (S16-10, decision D1). The event-type spellings are exactly the producer literals: dots for the
-   * three workflow events, a hyphen inside {@code ingestion-requested} for the document event.
+   * The event types with a committed per-event payload schema and example: the five producer-backed
+   * events (S16-10, decision D1) plus the three declared-surface events (S16-30 — no code producer
+   * yet, S16-27 marking; the catalog hyphenated spelling wins and the schemas formalize the catalog
+   * instances). The event-type spellings are exactly the catalog literals: dots for the three
+   * dot-spelled workflow events, a hyphen inside {@code ingestion-requested} for the document
+   * event, hyphens inside the declared-surface workflow event names.
    */
   private static final List<String> PAYLOAD_EVENT_TYPES =
       List.of(
@@ -81,7 +88,10 @@ class EventContractTest {
           "workflow.run.resumed.v1",
           "workflow.run.rejected.v1",
           "document.ingestion-requested.v1",
-          "document.indexed.v1");
+          "document.indexed.v1",
+          "workflow.step-ready.v1",
+          "workflow.run-cancelled.v1",
+          "workflow.run-finished.v1");
 
   private EnvelopeContractValidator validator;
   private ObjectNode example;
@@ -245,7 +255,8 @@ class EventContractTest {
   }
 
   /**
-   * @return one argument set per producer-backed event type (S16-10, decision D1).
+   * @return one argument set per event type with a committed payload schema (S16-10; S16-30 adds
+   *     the three declared-surface events).
    */
   private static Stream<String> payloadEventTypes() {
     return PAYLOAD_EVENT_TYPES.stream();

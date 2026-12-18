@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agentflow.local/schemas/workflow.step-ready.v1.payload.json",
+  "title": "workflow.step-ready.v1 payload",
+  "description": "The payload object of the workflow.step-ready.v1 event (topic agentflow.workflow.step-ready.v1). DECLARED SURFACE — no in-app producer in code today (S16-27 correction record, docs/architecture/kafka-topics.md:258-269): this schema formalizes the catalog illustrative instance (docs/architecture/events/README.md); when a producer appears in code, the allowlist is re-aligned to the producer builder in the same PR (code is truth). The envelope fields are envelope-v1.json's job; this schema describes the payload object only. No secret, full prompt or full document in the payload (invariants 7/8).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "stepKey",
+    "nodeType"
+  ],
+  "properties": {
+    "stepKey": {
+      "type": "string",
+      "description": "The step name within the run's graph — the value of workflow_step_runs.step_key (TEXT: the step name, not the step_run UUID; V3_3_22), e.g. llm-plan-1."
+    },
+    "nodeType": {
+      "type": "string",
+      "description": "The graph node type of the step. Closed vocabulary fixed by WorkflowNodeTypeRegistry.KNOWN_TYPES (S05-07, ADR-005): RETRIEVE_CONTEXT, LLM_PLAN, TOOL_CALL, HUMAN_APPROVAL, LLM_EVALUATE, FINALIZE. Adding a type requires a new ADR and a registry entry."
+    }
+  }
+}

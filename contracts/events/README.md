@@ -6,7 +6,7 @@ changing an applied contract in place.
 
 Scaffolded in **S01-03**. Envelope v1 was added in **S06-01**; the topic catalogue followed in
 **S06-02**; the per-event payload schemas for the five producer-backed events were added in
-**S16-10** (the three declared-surface events are pending under **S16-30**).
+**S16-10**; the three declared-surface events followed in **S16-30**.
 
 ## Envelope v1 (S06-01)
 
@@ -67,13 +67,17 @@ retention/partition policy; the envelope every record carries is defined here (`
 The topic names, key strategy (`tenantId:runId` / `tenantId:documentId`), retention and
 consumer owners in that doc are the source the contract tests and the workers agree on.
 
-## Per-event payload schemas (S16-10)
+## Per-event payload schemas (S16-10, S16-30)
 
-One JSON Schema per producer-backed event (draft 2020-12, `additionalProperties: false`,
-explicit field allowlist mirroring the producer builder), plus a payload-only example
-fixture each. The event-type spellings in the file names are exactly the producer
-literals: dots for the workflow events, a hyphen inside `ingestion-requested` for the
-document event.
+One JSON Schema per event with a committed payload contract (draft 2020-12,
+`additionalProperties: false`, explicit field allowlist), plus a payload-only example
+fixture each — five producer-backed events (S16-10; the allowlist mirrors the producer
+builder) and the three declared-surface events (S16-30; no code producer yet — S16-27
+marking — the allowlist formalizes the catalog illustrative instance). The event-type
+spellings in the file names are exactly the catalog literals: dots for the three
+dot-spelled workflow events, a hyphen inside `ingestion-requested` for the document
+event, hyphens inside `step-ready` / `run-cancelled` / `run-finished` for the
+declared-surface events (S16-30 decision D1: the catalog is the vocabulary source).
 
 | Event | Schema | Example |
 |---|---|---|
@@ -82,16 +86,22 @@ document event.
 | `workflow.run.rejected.v1` | [`workflow.run.rejected.v1.payload.json`](json-schema/workflow.run.rejected.v1.payload.json) | [`.payload.example.json`](json-schema/workflow.run.rejected.v1.payload.example.json) |
 | `document.ingestion-requested.v1` | [`document.ingestion-requested.v1.payload.json`](json-schema/document.ingestion-requested.v1.payload.json) | [`.payload.example.json`](json-schema/document.ingestion-requested.v1.payload.example.json) |
 | `document.indexed.v1` | [`document.indexed.v1.payload.json`](json-schema/document.indexed.v1.payload.json) | [`.payload.example.json`](json-schema/document.indexed.v1.payload.example.json) |
+| `workflow.step-ready.v1` | [`workflow.step-ready.v1.payload.json`](json-schema/workflow.step-ready.v1.payload.json) | [`.payload.example.json`](json-schema/workflow.step-ready.v1.payload.example.json) |
+| `workflow.run-cancelled.v1` | [`workflow.run-cancelled.v1.payload.json`](json-schema/workflow.run-cancelled.v1.payload.json) | [`.payload.example.json`](json-schema/workflow.run-cancelled.v1.payload.example.json) |
+| `workflow.run-finished.v1` | [`workflow.run-finished.v1.payload.json`](json-schema/workflow.run-finished.v1.payload.json) | [`.payload.example.json`](json-schema/workflow.run-finished.v1.payload.example.json) |
 
 `EventContractTest` validates every example against its schema, probes the removal of
 every required field (expected: invalid) and the addition of an undeclared field
 (expected: invalid), and cross-checks the canonical envelope fixture's `payload` node
-against the `workflow.run.requested.v1` payload schema.
+against the `workflow.run.requested.v1` payload schema. `workflow.run-cancelled.v1`
+contributes no removal probe: its catalog-instance allowlist is empty (`required: []`),
+so the probe is vacuous for it by design (S16-30).
 
-## Pending (not yet created)
+## Declared-surface events (S16-30)
 
-- **Per-event payload schemas for the three declared-surface events (`workflow.step-ready.v1`,
-  `workflow.run-cancelled.v1`, `workflow.run-finished.v1`):** no code producer exists
-  today (declared surface, S16-27), so their illustrative instances in
-  `docs/architecture/events/README.md` stay as they are; the payload schemas are a
-  registered follow-up (**S16-30**).
+The three declared-surface events (`workflow.step-ready.v1`, `workflow.run-cancelled.v1`,
+`workflow.run-finished.v1`) have committed payload schemas and examples above (S16-30),
+but no code producer exists today (declared surface, S16-27): their instances in
+`docs/architecture/events/README.md` remain illustrative until a producer appears in code.
+When a producer appears, code is truth (the S16-26/27 method) and the allowlists are
+re-aligned to the producer builder in the same PR.
