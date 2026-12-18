@@ -34,6 +34,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * <p>Each test seeds its own run, so the tests are independent. The claim is exercised through the
  * real {@link WorkflowRunRepository} over a real row, passing {@code lease_until} explicitly (the
  * service computes it from the injected {@code Clock} per {@link RunLeaseServiceTest}).
+ *
+ * <p>Since S16-31 the suite also pins the self-owner re-drive fast path: a run THIS worker already
+ * owns with a live lease is claimable (the claim matches, bumps {@code lease_epoch} and refreshes
+ * {@code lease_until}), while a run owned by ANOTHER worker with a live lease stays unclaimable —
+ * the two-workers race is unchanged. Terminal and cross-tenant claims stay empty exactly as before.
  */
 @Testcontainers
 class RunLeaseClaimIT {
@@ -142,12 +147,46 @@ class RunLeaseClaimIT {
           ps.setObject(4, tenant);
         });
 
+    // a DIFFERENT worker id: the self-owner arm (S16-31) matches only THIS worker's id, so
+    // another worker's live lease stays unclaimable (the two-workers race is unchanged)
     Optional<Integer> epoch =
         claim(tenant, run, UUID.randomUUID(), OffsetDateTime.now(ZoneOffset.UTC));
 
     assertThat(epoch).isEmpty();
     // the original owner is untouched
     assertThat(readLease(tenant, run).owner()).isNotNull();
+  }
+
+  // --- the S16-31 self-owner fast path: this worker's own live lease is claimable --------------
+
+  @Test
+  void self_owned_live_lease_run_is_claimable_with_a_bumped_epoch_and_a_refreshed_lease() {
+    UUID tenant = UUID.randomUUID();
+    UUID run = UUID.randomUUID();
+    seedRun(tenant, run, WorkflowRunState.RUNNING);
+    // the run is owned by the claiming worker with a LIVE lease: only the self-owner arm can
+    // match it (the absent-or-expired arm cannot)
+    UUID owner = UUID.randomUUID();
+    jdbc.update(
+        "UPDATE workflow_runs SET lease_owner = ?, lease_until = ?, lease_epoch = 5 WHERE id = ? AND tenant_id = ?",
+        ps -> {
+          ps.setObject(1, owner);
+          ps.setObject(2, until(30));
+          ps.setObject(3, run);
+          ps.setObject(4, tenant);
+        });
+
+    OffsetDateTime refreshed = until(60);
+    Optional<Integer> epoch = claim(tenant, run, owner, refreshed);
+
+    // the fast path: the claim matches, bumps the epoch and refreshes the lease — the recovery
+    // scheduler's same-id re-claim is driven on the next poll, not after the fresh lease expires
+    assertThat(epoch).isPresent();
+    assertThat(epoch.get()).isEqualTo(6); // bumped from 5, exactly like every other claim
+    LeaseState lease = readLease(tenant, run);
+    assertThat(lease.owner()).isEqualTo(owner); // the owner does not move (it is the same worker)
+    assertThat(lease.until()).isEqualTo(refreshed); // the lease was refreshed, not just matched
+    assertThat(lease.epoch()).isEqualTo(6);
   }
 
   // --- a terminal run is never re-claimed -------------------------------------------------------
@@ -170,6 +209,24 @@ class RunLeaseClaimIT {
     Optional<Integer> epoch = claim(tenant, run, UUID.randomUUID(), until(30));
 
     assertThat(epoch).isEmpty();
+  }
+
+  // --- a cross-tenant id is indistinguishable from a missing run ---------------------------------
+
+  @Test
+  void cross_tenant_claim_returns_empty_and_leaves_the_owning_tenant_row_untouched() {
+    UUID tenant = UUID.randomUUID();
+    UUID otherTenant = UUID.randomUUID();
+    UUID run = UUID.randomUUID();
+    seedRun(tenant, run, WorkflowRunState.RUNNING);
+    // the wrong tenant exists but owns no such row: the tenant re-check is part of the claim
+    // WHERE (invariant 1), so the claim matches nothing — and the fast path changes that
+    seedRun(otherTenant, UUID.randomUUID(), WorkflowRunState.QUEUED);
+
+    Optional<Integer> epoch = claim(otherTenant, run, UUID.randomUUID(), until(30));
+
+    assertThat(epoch).isEmpty();
+    assertThat(readLease(tenant, run).owner()).isNull(); // the owning tenant's row is untouched
   }
 
   // --- an expired lease is reclaimed and the epoch is bumped ------------------------------------

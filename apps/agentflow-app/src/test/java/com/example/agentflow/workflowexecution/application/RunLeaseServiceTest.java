@@ -3,6 +3,7 @@ package com.example.agentflow.workflowexecution.application;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -65,12 +66,38 @@ class RunLeaseServiceTest {
     WorkflowRunRepository repository = mock(WorkflowRunRepository.class);
     AgentFlowProperties properties = mock(AgentFlowProperties.class);
     when(properties.getWorker()).thenReturn(workerProperties(30));
-    // zero rows matched: the run is owned by a live worker, terminal, or a cross-tenant id
+    // zero rows matched: the run is owned by ANOTHER worker with a live lease, terminal, or a
+    // cross-tenant id (a self-owned live lease IS claimable — the S16-31 fast path)
     when(repository.claim(any(), any(), any(), any())).thenReturn(Optional.empty());
 
     RunLeaseService service = new RunLeaseService(repository, CLOCK, properties);
 
     assertThat(service.claim(tenant, run)).isEqualTo(-1);
+  }
+
+  @Test
+  void claim_reuses_the_memoized_worker_id_so_the_self_owner_fast_path_matches() {
+    UUID tenant = UUID.randomUUID();
+    UUID run = UUID.randomUUID();
+
+    WorkflowRunRepository repository = mock(WorkflowRunRepository.class);
+    AgentFlowProperties properties = mock(AgentFlowProperties.class);
+    when(properties.getWorker()).thenReturn(workerProperties(30));
+    when(repository.claim(any(), any(), any(), any())).thenReturn(Optional.of(7));
+
+    RunLeaseService service = new RunLeaseService(repository, CLOCK, properties);
+
+    ArgumentCaptor<UUID> workerArg = ArgumentCaptor.forClass(UUID.class);
+    service.claim(tenant, run);
+    service.claim(tenant, run);
+
+    // The self-owner fast path (S16-31) only matches a re-claim when the SAME id is bound every
+    // time: the recovery scheduler re-claims through this same bean with this same worker id, so
+    // a freshly generated id per call would never match the lease the claim stamped.
+    verify(repository, times(2)).claim(any(), any(), workerArg.capture(), any());
+    assertThat(workerArg.getAllValues().get(1))
+        .as("the second claim binds the same memoized worker id")
+        .isEqualTo(workerArg.getAllValues().get(0));
   }
 
   @Test

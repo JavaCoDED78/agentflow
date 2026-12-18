@@ -17,12 +17,15 @@ import java.util.Set;
  *
  * <p>Enforces, at {@code ./gradlew check} time, the compile-time module boundaries of the modular
  * monolith declared in {@code docs/architecture/module-map.md} (the dependency table: arrows 1-13
- * plus the execution {@code StepHandler} SPI arrows 14-16, the DLQ inspection audit edge 21, the
- * storage edges 22-23, the document-deletion audit edge 24 (ADR-025) and the HTTP tenant edges
- * 25-28 (ADR-026)). For every module the rule forbids a compile dependency to any other module that
- * is <em>not</em> in that module's allowed column. External dependencies (Spring, Jackson, jakarta,
- * the database, Kafka, ...) are not module edges and therefore are not forbidden, so they never
- * trip the gate.
+ * plus the execution {@code StepHandler} SPI arrows 14-16 — arrow 17 is runtime-only, never a
+ * compile edge — the knowledgebase-to-messaging edge 18 (S10-06), the ingestion-to-ai edge 19
+ * (S10-12), the approval-decision audit edge 20 (S11-04), the DLQ inspection audit edge 21, the
+ * storage edges 22-23, the document-deletion audit edge 24 (ADR-025), the HTTP tenant edges 25-28
+ * (ADR-026), the workflow-definition audit edge 29 (ADR-010) and the six shared-kernel {@code
+ * common} edges 30-35 (S12-09, ADR-035)). For every module the rule forbids a compile dependency to
+ * any other module that is <em>not</em> in that module's allowed column. External dependencies
+ * (Spring, Jackson, jakarta, the database, Kafka, ...) are not module edges and therefore are not
+ * forbidden, so they never trip the gate.
  *
  * <p>Each module contributes one sub-rule; they are combined into a single {@code @ArchTest} so one
  * introduced violation anywhere fails the build. This is the S02-08 acceptance criterion.
@@ -72,7 +75,7 @@ class ArchitectureBoundaryTest {
           "observability",
           "common");
 
-  /** Allowed compile-time targets per module (module-map.md arrows 1-28, self included). */
+  /** Allowed compile-time targets per module (module-map.md arrows 1-16, 18-35, self included). */
   private static final Map<String, Set<String>> ALLOWED =
       Map.ofEntries(
           Map.entry("identity", Set.of("identity")),
@@ -156,7 +159,6 @@ class ArchitectureBoundaryTest {
   @ArchTest
   static final ArchRule moduleBoundaries =
       CompositeArchRule.of(buildBoundaryRules())
-          .because(
-              "docs/architecture/module-map.md dependency table (compile edges 1-13, 18, 19, 20-28)")
+          .because("docs/architecture/module-map.md dependency table (compile edges 1-16, 18-35)")
           .allowEmptyShould(true);
 }

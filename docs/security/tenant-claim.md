@@ -28,11 +28,18 @@ the security regression suite.
 ## How `tenant_id` reaches the token
 
 `tenant_id` is not a standard OIDC claim. Keycloak injects it with a **Mapped Claim** bound to
-tenant membership (a realm/client role per tenant, or an org membership), so a user who is not a
-member of any tenant simply gets no `tenant_id` claim. The realm import is
+tenant membership, so a user who is not a member of any tenant simply gets no `tenant_id` claim.
+The realm import
 [`infra/compose/keycloak/realm-agentflow.json`](../../infra/compose/keycloak/realm-agentflow.json)
-(currently maps `preferred_username`, `email`, `name`, and the eight `Permission`-catalogue roles); the
-`tenant_id` mapper is added there so the realm stays declarative and reproducible.
+already commits that mapper: the shared `agentflow` client scope carries a protocol mapper named
+`tenant-id` (`oidc-usermodel-attribute-mapper`) that maps the user attribute `tenant_id` to the
+claim `tenant_id` — the hyphenated name is the Keycloak-internal mapper config, the claim name is
+what the application reads — so the realm stays declarative and reproducible. The scope maps the
+user-property mappers (`preferred-username`, `email`), `full-name`, the `tenant-id` attribute
+mapper, the `realm-access-roles` role mapper and the `fixed-audience` audience mapper; the
+`realm-access-roles` mapper carries the eight `Permission`-catalogue roles (realm-level
+definitions, attached onto the token per user); the two issuing clients (`agentflow-web`,
+`agentflow-service`) add the `subject-sub` subject mapper.
 
 ## Behaviour table
 

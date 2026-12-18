@@ -133,7 +133,7 @@ WITH claimed AS (
   SET lease_owner = ?, lease_until = ?, lease_epoch = lease_epoch + 1
   WHERE id = ? AND tenant_id = ?
     AND status NOT IN ('SUCCEEDED', 'FAILED', 'CANCELLED')
-    AND (lease_owner IS NULL OR lease_until < now())
+    AND (lease_owner IS NULL OR lease_until < now() OR lease_owner = ?)
   RETURNING lease_epoch
 ), steps_bumped AS (
   UPDATE workflow_step_runs
@@ -145,19 +145,24 @@ SELECT lease_epoch FROM claimed
 ```
 
 The `WHERE` makes it atomic and **tenant-scoped** (invariant 1): it only matches a run that is
-claimable — not terminal, and whose lease is absent or expired. The `steps_bumped` arm is what
+claimable — not terminal, and whose lease is absent, expired, or owned by this worker. The
+`steps_bumped` arm is what
 lets every later step write be fenced on the same epoch the claim returned (there is no
 per-step claim). Because the conditional update holds the row lock for its duration, two workers
 racing on the same run end up with exactly one winner; the loser re-evaluates against the
 committed owner/epoch and matches zero rows. A zero-row match
-(terminal run, owned by a live worker, or a cross-tenant id) returns `Optional.empty()` at the
-repository and `-1` from `RunLeaseService#claim` — indistinguishable from a missing run. The
+(terminal run, a live lease held by a different worker, or a cross-tenant id) returns
+`Optional.empty()` at the repository and `-1` from `RunLeaseService#claim` — indistinguishable
+from a missing run. The
 caller stores the returned `lease_epoch` as the fence to
 send on every subsequent write; a configured `agentflow.worker.instance-id` (a `UUID`) identifies
 this worker on `lease_owner`, or a generated UUID is used so `lease_owner` is never blank on the
-recovery scan. Note the lease filter has **no self-owner fast path**: a claim on a run this
-worker already holds with a live lease matches zero rows too (relevant to the recovery
-scheduler's re-claim in §4).
+recovery scan. The lease filter carries a **self-owner fast path** (S16-31): a claim on a run
+this worker already holds with a live lease matches too — it bumps `lease_epoch` and refreshes
+`lease_until` (relevant to the recovery scheduler's re-claim in §4). The guarantee holds per
+process identity: two processes sharing one `agentflow.worker.instance-id` could each treat the
+other's live lease as self-owned and steal it — the trade-off the fast path accepts to remove the
+bounded re-drive latency (§4).
 
 ### 3.2 Heartbeat (`RunHeartbeatService`, S07-04)
 
@@ -264,14 +269,18 @@ Recovery latency is bounded by `duration-seconds + recovery-fixed-rate-ms` (in t
 the relationships still bound the worst case. That bound is the **reclaim** bound: the poll loop
 also re-claims an expired lease directly on its next poll (the claim CTE matches
 `lease_until < now()`), so the SLA is normally met without the scheduler. When the scheduler wins
-the race against the poll loop, its re-claim stamps a fresh, un-heartbeated lease and — the claim
-fence having no self-owner fast path (§3.1) — the reclaimed run is claimable again only once that
-lease expires, adding up to `duration-seconds` of re-drive latency.
+the race against the poll loop, its re-claim stamps a fresh, un-heartbeated lease — but the
+scheduler and the poll loop share one worker identity (§3.1), so the claim's self-owner arm lets
+the live loop re-claim that self-owned lease immediately and drive the next step: the bounded
+`duration-seconds` re-drive latency is removed (S16-31). The honest limit is the identity rule
+behind it — the guarantee holds per process identity: two processes sharing one
+`agentflow.worker.instance-id` could steal each other's live lease (the recovery scan only selects
+expired leases, so the scheduler itself never touches a live self-leased run).
 
 A plain-language caption: *worker 1 claims the run and heartbeats it; after it is killed the lease
-expires and the recovery scheduler re-claims it — the epoch bump fences the dead owner. The claim
-fence has no self-owner fast path, so when the scheduler wins the race against the poll loop, the
-live loop can re-claim the run only once the scheduler's fresh lease expires — after which it
+expires and the recovery scheduler re-claims it — the epoch bump fences the dead owner. The
+scheduler and the live poll loop share one worker identity, so the claim's self-owner fast path
+lets the live loop re-claim the scheduler's fresh self-owned lease immediately — after which it
 drives the next step.*
 
 ```mermaid
@@ -287,7 +296,7 @@ sequenceDiagram
     R->>DB: findExpiredLeaseRuns (lease_until < now, lease_owner set, non-terminal)
     R->>DB: claim(run): lease_owner=R-instance, epoch=2, lease_until reset (fresh, un-heartbeated)
     Note over DB: W1's epoch (1) ≠ bumped epoch (2) → W1 fenced
-    Note over DB,W2: no self-owner fast path — the poll loop's claim matches only once R's fresh, un-heartbeated lease expires
+    Note over DB,W2: self-owner fast path — R and W2 share one worker identity, so the poll loop re-claims the fresh self-owned lease immediately
     W2->>DB: pollOnce: claim matches (epoch bumped again), drives next step
 ```
 
