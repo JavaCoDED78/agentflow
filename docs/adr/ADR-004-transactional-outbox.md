@@ -62,10 +62,27 @@ consumer. The outbox therefore enforces `ADR-002` (PostgreSQL source of truth) a
 - **Negative / operational:**
   - Polling adds publication latency and a poll load to budget; measure both (S06-15) and
     define the optional CDC migration gate against real numbers, not before.
-  - The publisher must be highly available (run it in every worker role, or as a dedicated
-    deployment) — a single dead poller stalls publication, which is an operational alert
-    (outbox age), per S13.
+    Verified experimentally (S06-15): `docs/architecture/observability/outbox-polling-benchmark.md`
+    — the recorded baseline (empty poll ~1 ms on a partial-index scan, independent of table
+    size; ~33–37 ms per 50-row batch; 1327 events/sec drain) plus the quantitative CDC gate.
+    Honest scope: the note records evidence and explicitly does NOT decide polling-vs-CDC
+    (its status line), and the numbers are a single-worker local baseline, not a production SLO.
+  - The publisher must be highly available — a single dead poller stalls publication, which is
+    an operational alert (outbox age), per S13. Corrected (2026-12, S16-12): the former
+    "(run it in every worker role, or as a dedicated deployment)" is stale — since `S16-27` a
+    kafka-wired deploy runs exactly ONE publisher, the api role: the worker roles pin the
+    publisher off via `--agentflow.kafka.producer.enabled=false` command-line args, and the
+    poll loop is gated by `agentflow.kafka.producer.enabled` + `agentflow.database.enabled`.
+    The HA requirement itself is unchanged. Evidence: `infra/helm/agentflow/values.yaml` (the
+    roles block), `apps/agentflow-app/src/main/resources/application.yml:109-112`, devlog
+    S16-27 (`docs/devlog/sprint-16-e2e-documentation-release-candidate.md`).
 - **Follow-ups:**
   - S06-07 builds the polling publisher; S06-15 measures its latency and load and defines the
     (optional) CDC migration gate.
-  - The observability alerts (S13-11) cover outbox age and consumer lag.
+  - The observability alerts (S13-11) cover outbox age and consumer lag. Corrected (2026-12,
+    S16-12): the alerts exist and cover both surfaces, but the attribution is imprecise —
+    `S13-11` is the workflow-metrics instrumentation task; the outbox-age and consumer-lag
+    gauges are `S13-12` (Kafka/outbox instrumentation), the app-side alert rules ride the
+    `S13-06`/`S13-17` provisioning, and the broker-side lag rule is `S15-47`
+    (`infra/observability/grafana/provisioning/alerting/agentflow-alerts.yaml`,
+    `infra/observability/grafana/provisioning/alerting/kafka-alerts.yaml`).

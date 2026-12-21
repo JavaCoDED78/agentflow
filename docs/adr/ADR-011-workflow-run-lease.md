@@ -161,10 +161,26 @@ side effect impossible.
   - The recovery scan reads and re-writes `lease_until`/`lease_owner`/`lease_epoch` for every expired
     run, so it must be **bounded** (batched, concurrency-limited, `next_action_at` for retry backoff)
     and idempotent — a duplicate re-claim is a no-op, not a lost run (`ADR-003`).
+    Corrected (2026-12, S16-12): cross-references added — this ADR previously linked neither
+    sibling mechanism the lease area gained after it: the `S16-04` re-claim reconciliation of
+    orphaned in-flight steps ([`ADR-031`](ADR-031-step-reclaim-reconciliation.md)) and the
+    `S16-20` retry backoff re-drive ([`ADR-032`](ADR-032-step-retry-redrive.md) — the retry
+    backoff is materialized at step level, `workflow_step_runs.next_action_at`, migration
+    `V3_3_33`; the run-level `next_action_at` named above stays dead, zero Java writers/readers).
+    Also `S16-31`: the claim self-owner fast path (`WorkflowRunRepository#claim`'s self-owner
+    arm) drives a same-worker recovery re-claim on the next poll instead of after its fresh
+    lease expires. Evidence: `docs/devlog/sprint-16-e2e-documentation-release-candidate.md`
+    (S16-04, S16-20, S16-31 sections); `WorkflowWorker.reconcileOrphanedSteps` /
+    `reconcileDueRetries`.
   - A lease that is too tight fires false reclaims under a slow step or a long GC pause; too loose and
     a dead owner lingers. The defaults (`30 s` / `10 s` / `5 s`) are starting points; they are
     configuration and must be retuned against the measured step-latency distribution (`S16`), not
-    pinned from instinct.
+    pinned from instinct. Corrected (2026-12, S16-12): the `(S16)` retune marker is still open —
+    no step-latency distribution has been measured, so the requirement stays visible and unmet;
+    the nearest record, `S16-31`, explicitly states "No measurement of the removed latency was
+    taken" (its honest-limits record). No numbers are recorded here — none exist. The defaults
+    remain the code defaults: `WorkerLeaseProps` 30 / 10 / 5
+    (`apps/agentflow-app/src/main/java/com/example/agentflow/config/props/WorkerLeaseProps.java`).
   - Recovery latency is bounded by `duration-seconds + recovery-interval-seconds`; the test config
     lowers both so `S07-15`'s "resume ≤ 60 s after expiry" holds. Production may widen the TTL.
 - **Follow-ups:**

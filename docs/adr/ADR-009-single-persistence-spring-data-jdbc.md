@@ -110,6 +110,46 @@ configure a datasource the application still boots without a database.
   optimistic-version column and its 409 mapping (S03-10); cover the real
   PostgreSQL behaviour with a Testcontainers integration suite (S03-15); record
   the per-table mapper pattern in `docs/architecture/database-conventions.md`.
+  Corrected (2026-12, S16-12): the `ColumnMapper` mechanism did not survive Spring
+  Framework 7 — `org.springframework.jdbc.core.ColumnMapper` was removed, so the
+  JSONB round-trip is owned by `WorkflowGraphCodec` with inline parsing at the row
+  mapper (`workflowdefinition/persistence/WorkflowVersionRowMapper.java:20-22`);
+  the optimistic-version column and its 409 mapping landed
+  (`migrations/V3_3_6__create_workflow_runs_and_steps.sql:24,40`;
+  `WorkflowRunRepository.java:27,85`, `WorkflowStepRunRepository.java:37,269`); the
+  Testcontainers suite exists (`apps/agentflow-app/src/integrationTest/`). The
+  per-table mapper pattern is not recorded in `database-conventions.md` — that
+  follow-up remains open.
+- **Clarifications (S16-12 verification pass).**
+  - Corrected (2026-12, S16-12): wiring — what landed is the mechanism the Decision
+    section itself specifies: `spring-boot-starter-jdbc` (plain Spring JDBC —
+    `JdbcTemplate` in 23 main-source classes, 20 `*/persistence/*Repository` files,
+    `SqlRunner` unused) — `apps/agentflow-app/build.gradle.kts:101`. The
+    `org.springframework.data:spring-data-jdbc` artifact is not on the classpath
+    (`apps/agentflow-app/gradle.lockfile:249-251` lists only `spring-data-commons`,
+    `spring-data-keyvalue` and `spring-data-redis`, all transitive from the Redis
+    starter), and the landing commit's body describes the same wiring
+    ("spring-boot-starter-jdbc as the one approach (tenant-filtered SQL via
+    JdbcTemplate, conditional update -> 409, lease/fencing, JSONB/pgvector)",
+    commit `738a71c`). "Spring Data JDBC" is the repo-wide label for this single
+    explicit-SQL approach (frozen surfaces: the ADR register, `AGENTS.md`,
+    `README.md`); the Decision's substance — one approach, plain SQL, no ORM — is
+    unchanged and verified.
+  - Corrected (2026-12, S16-12): repository gating — all 20 repositories and the
+    `DataSource`/`PlatformTransactionManager` beans register under
+    `@ConditionalOnProperty(prefix = "agentflow.database", name = "enabled",
+    havingValue = "true")` (`config/DatabaseConfiguration.java:51,59-60,221-223`),
+    not `@ConditionalOnBean(DataSource.class)`. The Decision's stated outcome
+    holds: with the property off (the default) no repository bean registers and the
+    application boots without a database.
+  - pgvector cosine/FTS search is a first-class SQL feature of the single persistence approach (ADR-009); index naming in database-conventions.md; retrieval pipeline in rag/pipeline.md
+    Verified against the tree: `migrations/V3_3_20__enable_pgvector.sql:26`
+    (`embedding vector(768)`), `V3_3_21__add_document_chunks_full_text_search.sql:8-15`
+    (generated `tsvector` column + GIN index
+    `document_chunks_search_vector_fts_idx`),
+    `knowledgebase/persistence/DocumentChunkRepository.java:47,78-83,98-103`
+    (tenant predicate inside the vector and FTS queries; cosine `<=>` ordering;
+    `ts_rank`/`plainto_tsquery`).
 
 ## Mapping rules (how the invariants surface at the repository)
 

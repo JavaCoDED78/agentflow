@@ -63,3 +63,23 @@ run. A run recorded in PostgreSQL is recoverable after any worker, Kafka, or Red
     path (cache miss ⇒ recompute, never treat as a missing run).
   - Kafka outage during create-run is handled in S06: the outbox commits first, and the
     publisher delivers later after Kafka returns.
+- **Delivery-model clarification (S16-12 verification pass).**
+  Corrected (2026-12, S16-12): the Decision's "Kafka delivers notifications and
+  commands" overstates the implemented delivery model; this note clarifies the
+  wording without changing the Decision (PostgreSQL remains the single source of
+  truth; Kafka and Redis remain non-dependencies for correctness). The run journey
+  is DB-polling driven: the workflow worker advances run/step state from
+  `workflow_runs` through its poll loop
+  (`workflowexecution/worker/WorkerLifecycle.java:50,95-102`, gated by
+  `agentflow.worker.loop-enabled`), and the run's `run-requested` event is produced
+  through the transactional outbox (ADR-004;
+  `workflowexecution/application/RunService.java:561-587`). `step-ready`,
+  `run-cancelled` and `run-finished` are declared contract surface with no producer
+  in code (S16-27/S16-30), and none of the run-journey topics has an in-app
+  consumer — no `@KafkaListener` exists anywhere in `apps/agentflow-app/src`
+  (S16-26; the consumer tables in `docs/architecture/kafka-topics.md`). The only
+  in-app Kafka consumption is the ingestion journey
+  (`ingestion/worker/DocumentIndexingWorker.java:80,103-105`, bare client,
+  `ingestion-worker` role, S10-13; enabled by
+  `infra/helm/agentflow/values.yaml:97-104`). Evidence: the S16-26 section of
+  `docs/devlog/sprint-16-e2e-documentation-release-candidate.md:303-319`.

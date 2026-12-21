@@ -147,8 +147,21 @@ Consequences:
   constraint) is `<table>_<cols>_uniq`.
 - **Full-text / vector (pgvector):** `<table>_<col>_fts_idx`,
   `<table>_<col>_ivfflat_idx` / `<table>_<col>_hnsw_idx` — named by the indexed
-  column and the method (these are `S03-07` / `S08` scope; only the naming
-  convention lives here).
+  column and the method; only the naming convention lives here. The FTS form is
+  exercised by `document_chunks_search_vector_fts_idx` (`S10-15`, migration
+  `V3_3_21__add_document_chunks_full_text_search.sql`); the pgvector extension and
+  the `embedding vector(768)` column landed in `S10-11`
+  (`V3_3_20__enable_pgvector.sql`). No HNSW/IVFFlat index exists yet — vector
+  search is a sequential `<=>` scan (`S10-11` / `S10-14`) — so the vector-index
+  forms stay a forward-looking naming convention. Corrected (2026-12, S16-12):
+  the scope note "`S03-07` / `S08` scope" was stale — neither task created a
+  vector/FTS surface (S03-07 verified the Sprint-3 lookup indexes; S08 is
+  `toolexecution`); evidence:
+  `apps/agentflow-app/src/main/resources/migrations/V3_3_20__enable_pgvector.sql`
+  and `V3_3_21__add_document_chunks_full_text_search.sql`. pgvector cosine/FTS
+  search is a first-class SQL feature of the single persistence approach
+  (ADR-009); index naming in database-conventions.md; retrieval pipeline in
+  rag/pipeline.md.
 
 ## Verified index set (`S03-07`)
 

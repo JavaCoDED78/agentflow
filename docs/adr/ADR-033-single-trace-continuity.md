@@ -1,8 +1,6 @@
 # ADR-033. Single-trace continuity across the worker boundary (persist the run's request traceparent; the worker step span rejoins the run-create trace)
 
-- **Status:** Proposed (drafted 2026-12-14; the user is the reviewer — flip to `Accepted` after
-  review, [`ADR-032`](ADR-032-step-retry-redrive.md) precedent. Per the orchestration rule the
-  parent surfaces this draft for the user's review before task `S16-21` counts as settled.)
+- **Status:** Accepted (decision gate answered 2026-12-21; the user is the reviewer)
 - **Date:** 2026-12-14
 - **Task:** S16-21 (Sprint 16 — E2E, documentation and release candidate: true single-trace
   continuity across the worker boundary)
@@ -179,13 +177,25 @@ anchor.
   - Acceptance clause 2 is an E2E criterion: `scripts/e2e-trace.sh` phase 5 was rewritten to the
     in-trace assertion (worker spans found INSIDE the run-create trace by trace ID); the live
     green run against the stack is the separate, orchestrator-owned verification phase.
+    Verified experimentally (S16-21): the live run landed green — `scripts/e2e-trace.sh` exit 0,
+    phase 5 found the worker step/tool spans inside the run-create trace (devlog §S16-21 in
+    `docs/devlog/sprint-16-e2e-documentation-release-candidate.md`); the seven
+    `WorkflowWorkerTraceContinuityIT` scenarios prove the same on real PostgreSQL.
 - **Follow-ups:**
   - Flip this ADR's status to `Accepted` after the user's review (the orchestration rule; the
     `ADR-032` precedent) — the register row in [`README.md`](README.md) follows the same flip.
-  - `S16-26` (`kafka-topics.md` consumer-group table vs DB-polling code) stays open — Option A
-    deliberately does not change the drive model.
-  - `S16-22` (persistence spans), `S16-23` (scheduler span noise), `S16-24` (Idempotency-Key 400)
-    and `S16-25` (failure-log identifiers) stay separate follow-ups — not absorbed here.
+  - `S16-26` (`kafka-topics.md` consumer-group table vs DB-polling code) — Option A deliberately
+    does not change the drive model. Corrected (2026-12, S16-12): the original "stays open" note
+    is stale — `S16-26` landed; the consumer-groups table now matches the code (the
+    `agentflow.workflow-worker` row: "no in-app consumer — the run journey is DB-polling driven"
+    in `docs/architecture/kafka-topics.md`; devlog §S16-26).
+  - `S16-22` (persistence spans), `S16-23` (scheduler span noise), `S16-24` (`Idempotency-Key` 400)
+    and `S16-25` (failure-log identifiers) stayed separate follow-ups — not absorbed here.
+    Corrected (2026-12, S16-12): all four have since landed, so the "stay separate follow-ups"
+    pending reading is stale — evidence: `docs/observability/standards.md` (the S16-22 JDBC-span
+    decision record, the S16-23 scheduler-suppression record, the S16-25 message-body-ids
+    sentence) and devlog §§S16-22/S16-23/S16-24/S16-25 in
+    `docs/devlog/sprint-16-e2e-documentation-release-candidate.md`.
 
 ## Related
 

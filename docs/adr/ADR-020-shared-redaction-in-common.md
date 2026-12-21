@@ -91,6 +91,12 @@ They never touch `common`'s error handler beans or each other.
   - `SecretRedactor` is a static utility with no constructor — tests call it directly (`S12-09`).
 - **Follow-ups:**
   - `S13-09` refines the masking once correlation and tracing are wired (S13); it edits
-    `SecretRedactor`, not a per-module copy.
+    `SecretRedactor`, not a per-module copy. Corrected (2026-12, S16-12): `S13-09` landed as the
+    standardized-JSON-logs task (`StructuredJsonLogstashEncoder` + the five-key MDC whitelist +
+    `CorrelationIdFilter`, commit `e5e6be2`) and kept masking on the wire path unchanged — it did
+    not edit `SecretRedactor` or the masker; the rule edits since `S12-09` were `S12-18`'s redis
+    `containsSecret` guard and `S14-19`'s bare-JWT pattern. The single-source-of-truth principle
+    stands: `SecretRedactingValueMasker` still delegates to `SecretRedactor.redact` (registered in
+    `logback-spring.xml`) and no per-module copy exists.
   - The audit/DLQ redaction is belt-and-braces on top of the documented "redacted metadata /
     redacted error" contract; the contract stays in force.

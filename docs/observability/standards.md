@@ -28,7 +28,12 @@ the local stack runs 100% head sampling (`management.tracing.sampling.probabilit
 collector-side sampling processor, so every span the app emits is stored and searchable —
 Tempo's `compactor` retention (7 days, matching the dedicated Prometheus and Loki) is a
 storage-side bound, not a sampling decision. The kubernetes profile (S15) is the only place the
-rate is lowered.
+rate is lowered. Corrected (2026-12, S16-12): clarification — the kubernetes profile currently
+carries no sampling override (`application-kubernetes.yml` sets no `management.tracing.sampling`
+key, so the base `application.yml` 1.0 applies to every profile); the sentence describes the
+documented capability, not an active setting — the lowering exists for "when the volume demands
+it" (the `application.yml` tracing comment; the `infra/observability/README.md` sampling-policy
+note).
 
 Scheduled-task observations are **suppressed by default** (S16-23, 2026-12-16): the base
 `application.yml` sets `management.observations.enable.tasks.scheduled.execution: false`
@@ -70,11 +75,14 @@ agentflow.<domain>.<what>.<unit>
 - Counters never carry an id: `agentflow.workflowexecution.run.total{state="succeeded"}` is a
   counter over a *bounded* state label, not a per-run counter.
 
-**Traces** name spans by operation (`POST /api/v1/workflows`, `OutboxPublisherService#pollOnce`,
-`ToolExecutor.execute`, `KafkaMessageDeliverer#deliver`, `DocumentIndexingWorker#handle`,
+**Traces** name spans by operation (`POST /api/v1/workflows`, `ResilientChatModel#chat`,
+`ResilientEmbeddingModel#embed`, `KafkaMessageDeliverer#deliver`, `DocumentIndexingWorker#handle`,
 `WorkflowWorker#executeStep`, `BoundedToolExecutor#execute`) with the standard
 OTel semantic-convention attributes plus the `agentflow.*` extensions below. Span names follow the service's own operation vocabulary, not a literal
-HTTP path with ids embedded.
+HTTP path with ids embedded. Corrected (2026-12, S16-12): the two method-style examples now name
+real members of the closed `TelemetryCatalogue.ALLOWED_SPAN_NAMES` set — the earlier
+`OutboxPublisherService#pollOnce` / `ToolExecutor.execute` names are not in it, and the gate
+checks every started span against that closed set.
 
 **Logs** carry the pinned line contract of `StructuredJsonLogstashEncoder` (S13-09): `@timestamp`,
 `severity`, `service`, `environment`, `correlationId`, `message`, `logger_name`, `thread_name` and — when

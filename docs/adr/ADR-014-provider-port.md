@@ -82,9 +82,25 @@ on the way out. None of this is provider behaviour — it is the invariant-safe 
   `ai` module stays a skeleton until the adapter is wired, so ADR-006 is in force by *doc* only until
   then. A `ChatResponse.content` of `null` (a refusal / empty completion) is handled as malformed
   output by the failure policy (S09-08), not treated as a valid plan.
-- **Guard.** `AiProviderPortArchitecturalTest` imports the `ai` module and asserts that none of its
-  classes depend on a provider SDK package (`org.springframework.ai` and the provider clients), so a
-  future adapter that leaks a provider DTO into the contract is caught by `./gradlew check`.
+  Corrected (2026-12, S16-12): clarification — the bounded "until" period has passed: the concrete
+  adapters are in place and opt-in (`ai/provider/OpenAiChatModelConfiguration.java`,
+  `OpenAiEmbeddingModelConfiguration.java`), so this consequence no longer describes the current
+  state; the null-content handling is unchanged and verified
+  (`ai/application/PlannerService.java:258-263` throws `PlannerPlanParseException` with
+  `PlannerFailure.PROVIDER_REFUSAL`).
+- **Guard.** `AiProviderPortArchitecturalTest` imports the `ai` module's contract package
+  (`com.example.agentflow.ai.application`) and asserts that none of its classes depend on a provider
+  SDK package (`org.springframework.ai` and the provider clients); the sibling `provider` package is
+  excluded on purpose — the adapter is the only code allowed to import the SDK — so a future adapter
+  that leaks a provider DTO into the contract is caught by `./gradlew check`. Corrected (2026-12,
+  S16-12): the asserted scope restated — the test imports only the `application` contract package,
+  `ai.provider` excluded by design (
+  `apps/agentflow-app/src/test/java/com/example/agentflow/architecture/AiProviderPortArchitecturalTest.java:34,45`
+  + its class javadoc); the decision is unchanged.
 - **Follow-ups.** Wire the concrete Spring AI adapter behind the ports (S09-02, opt-in, keys from
   secrets); define the Planner's response schema (S09-05) and the `PlannerService` (S09-06), which
-  consume `ChatModelPort`; version the prompts (S09-04).
+  consume `ChatModelPort`; version the prompts (S09-04). Corrected (2026-12, S16-12): all three
+  follow-ups have landed — the opt-in Spring AI adapters (above), the Planner schema with
+  `PlannerPlanParser` + `PlannerService` (`ai/application/PlannerPlanParser.java`,
+  `ai/application/PlannerService.java`), and prompt versioning (`ai/application/PromptVersion.java`,
+  `ai/prompt/PromptCatalogue.java`).

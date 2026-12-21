@@ -78,3 +78,15 @@ Supported by `docs/adr/ADR-002` (PostgreSQL source of truth) and `ADR-003`/`ADR-
 - **Follow-ups:** author the first module migrations (e.g. the tenants table) in
   S03-03, wire the migration job into Helm in S05-01, and record the `migrations/`
   location rules in the planned `docs/architecture/database.md`.
+  Corrected (2026-12, S16-12): all three follow-ups are fulfilled, with two
+  reference corrections — the tenants migration exists
+  (`migrations/V3_3_0__create_tenants.sql`); the Helm migration Job landed under
+  the chart work (S15-10), not `S05-01` (which is the plan's run-states task) —
+  `infra/helm/agentflow/templates/job.yaml:57,78`,
+  `infra/helm/agentflow/values.yaml:20,386`; and the `migrations/` location rules
+  were recorded in the database docs that exist —
+  `docs/architecture/database-migrations.md:40` (forward-only under
+  `classpath:migrations`), with `database-conventions.md`,
+  `database-configuration.md` and `database-transactions.md` as companion
+  surfaces — the planned `docs/architecture/database.md` was never authored.
+  Decision text unchanged.
