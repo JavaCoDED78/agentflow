@@ -19,7 +19,7 @@ not), and how a single failure is investigated without temporary instrumentation
 - **Reproducible gate:** `bash scripts/e2e-trace.sh` — see [§2 Running it](#2-running-it).
 - **Update (S16-21, 2026-12-14):** true single-trace continuity has since **landed** — the worker
   leg now joins the run-create trace under one trace ID
-  ([`ADR-033`](../adr/ADR-033-single-trace-continuity.md), Proposed pending user review); the D5
+  ([`ADR-033`](../adr/ADR-033-single-trace-continuity.md), Accepted at the 2026-12-21 user gate); the D5
   attribute-linked model is superseded and survives only as the NULL-traceparent fallback. The
   S16-06 evidence base below is kept as history; every section that described the worker leg as
   attribute-linked now states the current single-trace model.
@@ -351,7 +351,7 @@ Registered in [`AGENTFLOW_ARCHITECTURE_AND_PLAN.md`](../../AGENTFLOW_ARCHITECTUR
 
 | Id | Priority | Follow-up | Source |
 |---|---|---|---|
-| `S16-21` | P1 | **LANDED (S16-21, 2026-12-14):** true single-trace continuity across the worker boundary — the run persists its effective request traceparent (`workflow_runs.request_traceparent`, migration `V3_3_34`) and the worker restores it as the step-span parent via `MessagingTracing.parentContext` ([`ADR-033`](../adr/ADR-033-single-trace-continuity.md), Proposed pending user review). D5 attribute-linking covered WS1 only and now survives as the NULL-traceparent fallback | spike G4 / plan §11 |
+| `S16-21` | P1 | **LANDED (S16-21, 2026-12-14):** true single-trace continuity across the worker boundary — the run persists its effective request traceparent (`workflow_runs.request_traceparent`, migration `V3_3_34`) and the worker restores it as the step-span parent via `MessagingTracing.parentContext` ([`ADR-033`](../adr/ADR-033-single-trace-continuity.md), Accepted at the 2026-12-21 user gate). D5 attribute-linking covered WS1 only and now survives as the NULL-traceparent fallback | spike G4 / plan §11 |
 | `S16-22` | P2 | **DECIDED (S16-22, 2026-12-15):** document the absence — no JDBC instrumentation is adopted; the decision record lives in [standards.md §Trace attributes](standards.md#trace-attributes); the adopt-JDBC-spans branch stays on record as the revisit path | spike G5 / plan §11 |
 | `S16-23` | P1 | **LANDED (S16-23, 2026-12-16):** scheduled-task observations suppressed by default — `management.observations.enable.tasks.scheduled.execution: false` in the base `application.yml` (all profiles, config-as-code); one observation name covers all four `@Scheduled` schedulers; window searches no longer flooded by scheduler ticks (P3: task-root share 54.0% → 0%); diagnostics re-enable with `=true` | spike F1 / §6 |
 | `S16-24` | P1 | **LANDED (S16-24, 2026-12-16):** a malformed (non-UUID) `Idempotency-Key` header on create-run renders 400 Problem Details (`error_class: validation`, `retryable: false`) instead of an unclassified 500 — guarded parse in `WorkflowRunController.resolveKey`; a blank header stays absent (body-key fallback); the valid UUID path is unchanged (live probes: 400 / 202 / 202) | spike F3 / §4 |

@@ -224,8 +224,9 @@ the SDK — never the shared bounded-retry client; `StorageClientConfiguration` 
 - The fragment text of a `ChunkDto` is **untrusted content** (invariant 7): it is fed to a model only
   as `USER` content and is never logged, hashed or written to metrics/traces (invariant 8).
 - `knowledgebase.application.config.RetrievalConfiguration` wires the service; both repositories are
-  `@ConditionalOnBean(DataSource.class)` and the port is opt-in, so a default boot has neither and the
-  service fails loudly at call time (S01-02).
+  registered only when the database is enabled (`@ConditionalOnProperty(prefix = "agentflow.database",
+  name = "enabled", havingValue = "true")`, off by default) and the port is opt-in, so a default boot
+  has neither and the service fails loudly at call time (S01-02).
 
 ## Knowledge-base creation (`S16-02`)
 

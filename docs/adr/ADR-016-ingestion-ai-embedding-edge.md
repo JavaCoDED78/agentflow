@@ -93,6 +93,15 @@ The split of responsibilities between the two modules is deliberate:
     `agentflow.ai.retry.*`) is a separate change; the port and its resilient wrapper are in place.
   - `S10-13` wires the service into the indexing worker and persists the vectors; `S10-14` adds the
     tenant/ACL-filtered retrieval that consumes them.
+  - Corrected (2026-12, S16-12): both follow-ups have landed. The concrete embedding adapter is
+    `ai/provider/OpenAiEmbeddingModelAdapter.java`, wired by
+    `ai/provider/OpenAiEmbeddingModelConfiguration.java` under
+    `agentflow.ai.provider.openai.embedding.enabled=true` — a sibling gate to the chat provider
+    (`agentflow.ai.provider=openai`), not the anticipated same property — reusing
+    `agentflow.ai.retry.*` and wrapping the adapter in `ResilientEmbeddingModel`. `S10-13` is
+    implemented (`ingestion/worker/DocumentIndexingWorker.java` → `IngestionService` →
+    `ChunkIndexingService`) and `S10-14` is implemented
+    (`knowledgebase/application/RetrievalService.java`).
 
 ## When to write an ADR
 

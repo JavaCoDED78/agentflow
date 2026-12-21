@@ -5,8 +5,10 @@ answer is grounded in a tenant's own indexed documents instead of the model's tr
 separates what the code does today from what the plan fixes later, so a reader never mistakes a
 planned step for an implemented one.
 
-The shared terms live in [`domain-glossary.md`](../domain-glossary.md) (§8: *Retrieval*, *Citation*,
-*Embedding*); the module boundaries that own each step live in
+The shared terms live in [`domain-glossary.md`](../domain-glossary.md) (§8: *Retrieval*, *Citation*;
+§11: *Embedding* — Corrected (2026-12, S16-12): attributions re-derived against
+docs/domain-glossary.md:182,221,239; the reference at the bottom of this document was fixed
+likewise); the module boundaries that own each step live in
 [`architecture/module-map.md`](../architecture/module-map.md) and
 [`architecture/module-api.md`](../architecture/module-api.md).
 
@@ -239,7 +241,7 @@ response-field set. It is implemented on top of the hybrid fusion (`S10-16`); th
 
 - **Implemented (`S10-11`).** The storage + query primitive is covered by the integration test
   `apps/agentflow-app/src/integrationTest/java/com/example/agentflow/knowledgebase/persistence/DocumentChunkRepositoryIT.java`
-  (4 tests) and by `MigrationsTest` (the pgvector extension and the `embedding vector(768)` column)
+  (10 tests) and by `MigrationsTest` (the pgvector extension and the `embedding vector(768)` column)
   on `pgvector/pgvector:0.8.6-pg18` — the exact image Compose and Testcontainers use, never `H2`
   (`AGENTS.md`). `:apps:agentflow-app:check` is green (unit + architecture + formatting + OpenAPI).
 - **Implemented (`S10-13`).** The indexing path is covered by
@@ -249,7 +251,7 @@ response-field set. It is implemented on top of the hybrid fusion (`S10-16`); th
   transient provider fault leaves the document requeued with the event held.
 - **Implemented (`S10-14`).** The vector retrieval layer is covered by
   `apps/agentflow-app/src/integrationTest/java/com/example/agentflow/knowledgebase/application/RetrievalServiceIT.java`
-  (7 tests) and the reworked
+  (11 tests) and the reworked
   `apps/agentflow-app/src/integrationTest/java/com/example/agentflow/knowledgebase/persistence/DocumentChunkRepositoryIT.java`
   (10 tests: the S10-14 collection/scope/threshold/top-k/NULL-embedding probes plus the S10-15
   lexical probes) on the same image, driving the real service, repositories and Flyway-migrated
@@ -295,6 +297,14 @@ response-field set. It is implemented on top of the hybrid fusion (`S10-16`); th
   `S10-18` reports it as `InsufficientEvidence` — distinct steps, both implemented.
   `RetrievalServiceIT` (11) / `RetrievalServiceTest` (30) are JUnit-XML-verified
   (`failures="0"` `errors="0"` `skipped="0"`); `:apps:agentflow-app:check` green.
+  Corrected (2026-12, S16-12): the test counts in this section were re-derived against the tree at
+  HEAD `7566aff` (standalone `@Test` method annotations, excluding the `@Testcontainers` annotation): `DocumentChunkRepositoryIT` 10 (was cited 4 at `S10-11` and
+  10 at `S10-14`), `IngestionIndexingIT` 8 (was 8), `RetrievalServiceIT` 11 (was 7 at `S10-14` and
+  11 at `S10-18`); `RetrievalServiceTest` 30 and the `CitationDtoTest` / `CitationBuilderTest` /
+  `ChunkDtoTest` / `SearchResultTest` (4 each) / `GroundedAnswerTest` (7) / `GroundingPolicyTest`
+  (7) counts are unchanged. The per-task "now N" increments above are landing-time statements and
+  stay as recorded. The JUnit-XML results were not re-run for this correction (docs-only change, no
+  Gradle invocation); the counts are static re-derivations.
 
 ## Ownership and references
 
@@ -310,8 +320,8 @@ response-field set. It is implemented on top of the hybrid fusion (`S10-16`); th
 | Citation value object | `toolexecution` | `Citation` (`S08-06`) |
 | Citations + no-evidence policy | `knowledgebase` | `module-api.md`, glossary §8 |
 
-- [`domain-glossary.md`](../domain-glossary.md) §8 — *Retrieval*, *Citation*, *Embedding* (shared
-  terms, one concept — one name).
+- [`domain-glossary.md`](../domain-glossary.md) §8 — *Retrieval*, *Citation*; §11 — *Embedding*
+  (shared terms, one concept — one name).
 - [`architecture/module-map.md`](../architecture/module-map.md) — bounded contexts and owners.
 - [`architecture/module-api.md`](../architecture/module-api.md) — the public API per module,
   including the citation types (`CitationDto`, `CitationBuilder`) and the no-evidence types

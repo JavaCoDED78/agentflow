@@ -1,6 +1,6 @@
 # ADR-035. Shared error-taxonomy compile edges for API contract annotations
 
-- **Status:** Proposed
+- **Status:** Accepted (decision gate answered 2026-12-21; the user is the reviewer)
 - **Date:** 2026-12-17
 - **Task:** S16-10 (Sprint 16 — finalize API/event contracts)
 - **Supersedes:** none

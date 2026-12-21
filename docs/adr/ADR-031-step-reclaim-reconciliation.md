@@ -169,10 +169,17 @@ the transition-table change is code-only, forward-only-migration-safe, and needs
     `step.requeued` event already make the recovery observable; invariant 9 forbids id labels).
   - `RETRY_WAIT` steps whose backoff elapsed are still not re-driven — a separate pre-existing
     gap, deliberately out of scope here (the task requires the fix not to depend on that path).
-    Registered as a follow-up, not fixed silently.
+    Registered as a follow-up, not fixed silently. Corrected (2026-12, S16-12): the registered
+    follow-up has since landed — `S16-20` implemented the re-drive
+    ([`ADR-032`](ADR-032-step-retry-redrive.md), the `reconcileDueRetries` drive-loop pass), so
+    elapsed-backoff steps ARE re-driven now; this ADR's fix never depended on that path
+    (unchanged). Evidence: `WorkflowWorker.reconcileDueRetries`, migration `V3_3_33`.
 - **Follow-ups:**
   - The `RETRY_WAIT` elapsed-backoff re-drive (separate gap; needs its own decision on where the
-    re-drive is triggered) — tracked as plan task `S16-20`.
+    re-drive is triggered) — tracked as plan task `S16-20`. Corrected (2026-12, S16-12): done —
+    `S16-20` landed; the trigger decision (drive-loop trigger) and the implementation are
+    [`ADR-032`](ADR-032-step-retry-redrive.md); evidence: `WorkflowWorker.reconcileDueRetries`
+    + migration `V3_3_33`.
   - The live recovery demo (`scripts/e2e-recovery.sh`) — **done 2026-12-13**: the live green run
     was observed against the local stack (two valid passes — kill mid-step, re-claim, the
     `INCOMPLETE` history row, the run reaching `SUCCEEDED`); the `S16-04` devlog section records it.
