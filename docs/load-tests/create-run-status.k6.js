@@ -48,8 +48,8 @@ if (!WORKFLOW_ID) {
   throw new Error(
     'WORKFLOW_ID is required — the scenario pins one active workflow owned by the local tenant. ' +
       'See docs/load-tests/README.md for the prerequisite (an active workflow must exist in the ' +
-      'database; the HTTP API has no version-create endpoint, so seed it via the service layer or ' +
-      'an integration test).'
+      'database; seed it via the API: POST /api/v1/workflows, then POST .../{workflowId}/versions, ' +
+      'then POST .../versions/{versionId}/activate).'
   );
 }
 

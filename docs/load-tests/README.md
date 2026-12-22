@@ -10,7 +10,7 @@ measure this scenario and record the results. `S14-13` (baseline environment) is
 create-run bottleneck — hypothesis, fix, before/after) is done — see
 [`s14-15-create-run-burst.md`](s14-15-create-run-burst.md); `S14-16` (the SLO
 assessment — the section 12.3 targets walked against the measured results) is
-recorded — all five targets PASS — see [`s14-16-slo-assessment.md`](s14-16-slo-assessment.md); and `S14-18` (the `GET /runs/{id}` cache decision) is recorded — **the cache is not needed** (the uncached read path meets the target with ~6.3× headroom; the "warm cache" caveat was removed from section 12.3) — see [`s14-18-cache-decision.md`](s14-18-cache-decision.md). The evidence is the swept
+recorded — all five targets PASS — see [`s14-16-slo-assessment.md`](s14-16-slo-assessment.md); and `S14-18` (the `GET /runs/{id}` cache decision) is recorded — **the cache is not needed** (the uncached read path meets the target with ~6.3× headroom; the "warm cache" caveat was removed from section 12.3) — see [`s14-18-cache-decision.md`](s14-18-cache-decision.md). `S16-14` (the final benchmark/SLO report — the fresh 40/60 VU confirmation run on the current tree, the frozen S14 dataset as labeled history, the formal SLO definitions, and the reproducible command set) is recorded — see [`final-report.md`](final-report.md). The evidence is the swept
 export under `docs/load-tests/results/`. This
 directory is the source of truth for **where the scenarios live and how to run
 them**, not for any performance claim beyond those reports' recorded numbers.
@@ -90,10 +90,11 @@ would all fail — that is the documented failure shape, not a pass.
 - **k6** installed (`k6 version`; the scenario was verified against k6 v2.2.0).
 - **The API running** with the `local` profile — see the root `README.md`
   (`./gradlew :apps:agentflow-app:bootRun --args='--spring.profiles.active=local'`).
-- **An active workflow in the local database.** The HTTP API has no
-  version-create endpoint (only `POST /api/v1/workflows` for definitions and
-  `POST .../versions/{versionId}/activate` for activation) — a draft version is
-  created through the service layer or an integration test. Without an active
+- **An active workflow in the local database.** The API supports the full seed
+  pattern — `POST /api/v1/workflows` creates the definition,
+  `POST /api/v1/workflows/{workflowId}/versions` creates a draft version (`201`,
+  `WORKFLOW_WRITE`), and `POST .../versions/{versionId}/activate` activates it
+  (`scripts/e2e-happy-path.sh` phase 3 exercises exactly this path). Without an active
   workflow every create is a `404 not_found` (counted as a rejected create), so
   the scenario is not evidence of the happy path.
 
