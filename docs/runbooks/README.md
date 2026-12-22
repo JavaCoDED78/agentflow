@@ -61,3 +61,9 @@ the Kafka cluster operations runbook (`kafka-operations.md`) in **S15-47**, exte
 the Kafka disaster-recovery runbook (`kafka-recovery.md`) in **S15-50**;
 the Kafka upgrade runbook (`kafka-upgrade.md`) in **S15-51**;
 the stuck-`UPLOADED`-documents runbook (`stuck-uploaded-documents.md`) in **S16-02** (follow-up round 2); the Kubernetes clean-room runbook (`kubernetes-clean-room.md`) in **S16-08**.
+
+The eight operational runbooks verified in **S16-13** (`kafka-lag.md`, `outbox-age.md`,
+`workflow-recovery.md`, `expired-leases.md`, `provider-failures.md`, `dlq-redrive.md`,
+`db-saturation.md`, `deployment.md`) each carry a `## Verification` section recording
+which procedures are verified with evidence pointers and which are explicitly marked
+unverified with the reason.
