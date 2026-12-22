@@ -64,8 +64,8 @@ Content-Type: application/json
 ```
 
 Requires the `ops:dlq` permission — an ordinary `tenant:*` principal is denied `403`. The `tenant`
-and `actor` are read from configuration (the trusted security context), **never** from the request
-(invariant 1).
+and `actor` are resolved from the verified security context per request, **never** from the request
+body or headers (invariant 1).
 
 ## 4. What the response means
 
@@ -81,26 +81,37 @@ and `actor` are read from configuration (the trusted security context), **never*
 
 ## 5. Confirm the redrive took effect
 
-1. **The re-published envelope is in the outbox** (fresh event id, same tenant/payload):
+1. **The re-published envelope is in the outbox** (fresh event id, same tenant/payload). Query
+   `outbox_events` by the fresh `event_id` from the `200` body — the table has **no** `consumer_name`
+   or `requeued_event_id` column (the consumer name lives on `dlq_messages`, the id linkage on
+   `dlq_redrive_attempts`); the re-publish carries the **original** envelope's tenant / aggregate /
+   topic / payload, so scope by it:
    ```sql
-   SELECT event_id, consumer_name, topic, tenant_id, created_at
+   SELECT event_id, tenant_id, topic, status, publish_attempts, created_at, published_at
    FROM   outbox_events
-   WHERE  requeued_event_id IS NOT NULL          -- see dlq_redrive_attempts.event_id → requeued_event_id
-     AND  event_id = '<requeuedEventId from the 200 body>';
+   WHERE  event_id  = '<requeuedEventId from the 200 body>'
+     AND  tenant_id = '<tenant of the re-published envelope>';
    ```
-   Or, directly via the linkage row:
+   `status` walks the publish lifecycle (`PENDING` → `CLAIMED` → `SENT` → `PUBLISHED`, or `FAILED`
+   with a bounded-retry `next_attempt_at`); `published_at` stays `NULL` until delivery.
+   The linkage row (original event → fresh id, operator, reason) lives in `dlq_redrive_attempts`:
    ```sql
-   SELECT event_id, requeued_event_id, operator, created_at
+   SELECT event_id, requeued_event_id, reason, operator, created_at
    FROM   dlq_redrive_attempts
-   WHERE  dlq_id = '<dlqId>';
+   WHERE  dlq_id    = '<dlqId>'
+     AND  tenant_id = '<operator tenantId>';   -- the linkage row records the operator's tenant
    ```
 2. **The consumer delivered it.** Confirm the business side effect happened (the downstream system,
    or the consumer's own success log), not just that the envelope was published.
-3. **The audit trail recorded it** — one `READ` / `DLQ` row for the operator action, tenant-scoped:
+3. **The audit trail recorded it.** The redrive appends a `READ` / `DLQ` row (each inspection does
+   too — the trail is append-only). The actor column is `actor_subject`, not `actor`:
    ```sql
-   SELECT actor, resource_type, resource_id, created_at
+   SELECT actor_subject, resource_type, resource_id, outcome, created_at
    FROM   audit_events
-   WHERE  action = 'READ' AND resource_type = 'DLQ' AND resource_id = '<dlqId>';
+   WHERE  action        = 'READ'
+     AND  resource_type = 'DLQ'
+     AND  resource_id   = '<dlqId>'
+     AND  tenant_id     = '<operator tenantId>';
    ```
 
 ## 6. When to escalate
@@ -116,7 +127,7 @@ and `actor` are read from configuration (the trusted security context), **never*
 
 | Concept | Identifier / where it lives |
 |---|---|
-| Redrive API | `POST /api/v1/ops/dlq/{dlqId}/redrive` → `200 DlqRedriveResult {dlqId, originalEventId, requeuedEventId, topic, consumerName, reason, operator, createdAt}` |
+| Redrive API | `POST /api/v1/ops/dlq/{dlqId}/redrive` → `200 DlqRedriveResult {dlqId, originalEventId, requeuedEventId, topic, consumerName, reason, operator, requeuedAt}` |
 | Inspection API | `GET /api/v1/ops/dlq/{dlqId}` → `200 DlqMessageDetailDto` |
 | Permission | `ops:dlq` — `Permission.OPS_DLQ`, `AccessMatrix` |
 | Held message store | `dlq_messages` (owner: `messaging`) |
@@ -125,3 +136,24 @@ and `actor` are read from configuration (the trusted security context), **never*
 | Audit record | `audit_events` — `action = 'READ'`, `resource_type = 'DLQ'`, tenant-scoped |
 | Inbox source of truth | `inbox_messages` (status `PROCESSED`/`PENDING` refuses `409`) |
 | Metric label hygiene | No `tenantId`/`runId`/`dlqId` in metric labels (invariant 9) — identify by id in traces/logs/tables only |
+
+## Verification
+
+Statically verified claim-by-claim against code / migrations / recorded test evidence (no live
+drills for this pass — Docker is off). Status is `verified — <pointer>` or `unverified — <reason>`;
+pointers are `file:line`, migration version + column, devlog section, or test method name.
+
+| Step / claim | Status | Evidence / reason |
+|---|---|---|
+| §1–§2 redrive re-publishes the original envelope under a fresh id; the attempt row, re-publish and audit row commit in one transaction | verified — `DlqRedriveService.java:193-224` (fresh `requeuedEventId`, `OutboxEvent.pending`, `redriveAttempts.insert`, `auditService.record`); `DlqRedriveServiceIT#redrive_writes_the_attempt_the_republish_and_the_audit_row_atomically` (:114); devlog `sprint-12-usage-metering-cost.md` §S12-12 (:240; IT evidence :304-307) |
+| §1 `409` when the inbox row is `PROCESSED` or `PENDING` | verified — `DlqRedriveService.java:182,186`; `DlqRedriveServiceIT#redrive_is_refused_when_the_inbox_already_committed_the_change` (:146) |
+| §1 idempotent: `dlq_redrive_attempts` `dlq_id` PRIMARY KEY; a second redrive returns the same requeued id (`200`) | verified — `V3_3_31__create_dlq_redrive_attempts.sql:33`; `DlqRedriveService.java:150-160` (existing attempt → `DlqRedriveResult.redriven`); `DlqRedriveServiceIT#a_second_redrive_returns_the_original_requeued_event_without_a_second_publish` (:170) |
+| §2 re-published envelope carries the original tenant / aggregate / topic / payload | verified — `DlqRedriveService.java:195-204` (`original.tenantId()`, `original.aggregateType()`, `original.aggregateId()`, `original.topic()`, `original.payloadJson()`) |
+| §3 `POST /api/v1/ops/dlq/{dlqId}/redrive` requires `ops:dlq`; an ordinary `tenant:*` principal is denied `403` | verified — `DlqInspectionController.java:52,249` (mapping), `:219` (`403` response code); `AccessMatrix.java:116` (`POST /ops/dlq/*/redrive` → `Permission.OPS_DLQ`) |
+| §3 tenant / actor resolved from the verified security context, never from the request | verified — `DlqInspectionController.java:48` (javadoc), `:73` (`tenantContextResolver.resolveFromAuthentication`) |
+| §4 response codes `200` / `400` / `403` / `404` / `409` / `503` | verified — `DlqRedriveService.java:132,144,170,182,186,248`; `DlqInspectionController.java:208-242` (`@ApiResponse` codes on the redrive mapping) |
+| The redrive route is also throttled under the OPS rate-limit group (`429` on exhaustion) — not enumerated in the §4 table | verified — `EndpointGroupResolver.java:63` (`POST /api/v1/ops/dlq/*/redrive` → `RateLimitGroup.OPS`); devlog `sprint-12-redis.md:263` (`429 api_rate_limited` with `correlation_id` + `Retry-After`), `:235` (`OpsRateLimitEndToEndTest`) |
+| §5 confirmation queries target the real schema (rewritten in this pass) | verified — `V3_3_8__create_outbox_events.sql:63-78` + `V3_3_11` (`outbox_events` columns; no `consumer_name` / `requeued_event_id` there); `V3_3_12__create_dlq_messages.sql:43` (`consumer_name` lives on `dlq_messages`); `V3_3_31:32-40` (`dlq_redrive_attempts` columns); `V3_3_5__create_audit_events.sql:18` (`actor_subject`, not `actor`) |
+| §5 audit literals `action = 'READ'` / `resource_type = 'DLQ'` | verified — `DlqRedriveService.java:221-222` and `DlqInspectionService.java:108` (`AuditAction.READ`, `AuditResourceType.DLQ`); `AuditRepository.java:52-53` (persisted via `.name()`) |
+| §7 `DlqRedriveResult` field list | verified — `DlqRedriveResult.java:14-23` (the timestamp field is `requeuedAt`; §7 corrected from `createdAt` in this pass) |
+| End-to-end live API drill of a redrive against a running stack | unverified — service-level integration evidence only (`DlqRedriveServiceIT`, 4 tests on real `pgvector/pgvector:0.8.6-pg18`; devlog `sprint-12-usage-metering-cost.md:304-307`); no API-level live drill is recorded in the devlogs and Docker is off for this pass. What would verify it: a live `POST /api/v1/ops/dlq/{dlqId}/redrive` on the local stack after dead-lettering a message |

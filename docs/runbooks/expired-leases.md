@@ -72,3 +72,27 @@ live state is visible via `GET /api/prometheus/grafana/api/v1/rules`).
 Escalate to the platform/on-call owner when the scan load does not clear after a
 worker restart, when a run loops through recovery repeatedly, or when the worker
 is healthy but candidates are not being re-claimed — do not force-claim by hand.
+
+---
+
+## Verification
+
+Statically verified claim-by-claim against code, configuration and provisioning
+(task `S16-13`, decision D1 — no live drills; Docker off). Pointers are `file:line`
+anchors resolved on 2026-12-21 on branch `feat/s16-13-runbooks-verification`.
+
+| Step / claim | Status | Evidence / reason |
+|---|---|---|
+| Alert identity — uid `agentflow-expired-leases`, title "AgentFlow expired leases (stuck runs)", severity `warning` | verified — `agentflow-alerts.yaml:382-383,446` | The header matches the provisioned rule exactly. |
+| Fire condition — `rate(agentflow_workflowexecution_lease_expired_total[5m]) > 0`, sustained `for: 5m` | verified — `agentflow-alerts.yaml:394` (expr), `:417-420` (evaluator `gt`, params `[0]`), `:440` (`for: 5m`), `:443` (description) | Threshold and guard match. |
+| Scan-load semantics — the counter measures candidates scanned, not only re-claims | verified — `agentflow-alerts.yaml:443`; `WorkflowRecoveryScheduler.java:75,106-111` ("one increment per candidate"), `:137` | The instrumentation description matches the runbook. |
+| Metric names — `agentflow_workflowexecution_lease_expired_total`, `agentflow_workflow_recoveries` | verified — `WorkflowRecoveryScheduler.java:69,75` (Micrometer names `agentflow.workflow.recoveries`, `agentflow.workflowexecution.lease.expired.total`); `TelemetryCatalogue.java:101` | Dots map to underscores; the runbook's verbatim-name note (Diagnostics 2) covers the rendering hedge. |
+| Worker-only emission — a local API boot is silent (`noDataState: OK`) | verified — `WorkflowRecoveryScheduler.java:64-65` (`@ConditionalOnProperty agentflow.worker.recovery-enabled=true`); `WorkerProps.java:53` (default false); `agentflow-alerts.yaml:438` | The scheduler exists only in the worker role with recovery enabled. |
+| Dashboard panels rise — "AgentFlow / Workflow & Kafka" retries / lease-recovery panels | verified — `agentflow-workflow-kafka.json` (title "AgentFlow / Workflow & Kafka (S13-15)"; panels "Lease recovery: expired leases scanned (rate/s)", "Lease recovery: re-claims (rate/s)", "Step retries (rate/s)") | Panel titles match the symptom description. |
+| Diagnostics — localhost:9090 Prometheus HTTP API, URL-encoded queries | verified — `docker-compose.yml:662` (`PROMETHEUS_PORT:-9090`); metric names per the row above | The curl commands are consistent with the provisioned stack. |
+| `agentflow.worker.recovery-enabled` config key | verified — `WorkerProps.java:53`; `WorkflowRecoveryScheduler.java:64` | Key exists, default false. |
+| "~35 s" automatic re-claim bound | verified — `WorkerLeaseProps.java:21-23` (lease 30 s); `WorkerProps.java:72-74` (scan 5 s) | Lease + scan interval; same model as `workflow-recovery.md` §1. |
+| Idempotency — `lease_epoch` fence; state transition in one transaction with `workflow_events` | verified — `durable-execution.md`; `RunStateMachineService.java:642,692` (the event rides the same transaction); `WorkflowRunRepository.java:152-157` (fenced release) | Invariants 3–5. |
+| Recovery criterion — live rule state via `GET /api/prometheus/grafana/api/v1/rules` | verified — devlog sprint-13 `:350,383,395` | The endpoint and its usage are recorded. |
+| Worker logs — `service_name="agentflow-app"` | verified — `application.yml:19` (`spring.application.name: agentflow-app`), `:340-341` (the OTel resource maps service.name from the application name) | Matches. |
+| Live firing of this alert (stuck-worker scenario) | unverified — the scenario was never exercised live | devlog sprint-13 `:262` (honest acceptance note: the injected stuck-worker scenario requires the role-enabled profile — out of scope there), `:266` (drill deferred). The underlying recovery procedure is covered by `WorkflowWorkerCrashRecoveryIT` + `scripts/e2e-recovery.sh` (devlog sprint-16 `:586` — live green run, two valid passes), but the alert itself has no recorded firing. |
