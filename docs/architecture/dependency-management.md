@@ -38,7 +38,7 @@ Verified against the published artifacts (Gradle `dependencies` resolution):
 | `org.springframework` (core/context/beans/aop/web/webmvc/expression) | `7.0.11` | Boot BOM | Uniform across the tree — no conflict |
 | `tools.jackson.core` (databind/core) | `3.1.8` | Spring AI BOM | Jackson 3.x group (ADR-027: bumped from 3.1.5 to fix HIGH findings CVE-2026-89407 / -89425 / -68497 / -91776 / -91777) |
 | `com.fasterxml.jackson.core:jackson-annotations` | `2.21` | Boot BOM | Retained for binary compatibility |
-| `org.apache.tomcat.embed` | `11.0.27` | Boot BOM | (ADR-027: bumped from 11.0.24 to fix HIGH findings CVE-2026-65182 / -65637 / -65905 / -68525) |
+| `org.apache.tomcat.embed` | `11.0.29` | constraint (Boot BOM pins 11.0.27) | (CVE-2026-118028 follow-up: constrained 11.0.27 → 11.0.29 for the CRITICAL finding; the ADR-027 pass bumped 11.0.24 → 11.0.27 for CVE-2026-65182 / -65637 / -65905 / -68525; drop the constraint when the Boot BOM carries the fix) |
 | `org.yaml:snakeyaml` | `2.6` | Boot BOM | |
 | `jakarta.annotation:jakarta.annotation-api` | `3.0.0` | Boot BOM | |
 | `software.amazon.awssdk:s3` | `2.59.6` | AWS SDK v2 BOM (`software.amazon.awssdk:bom`) | Added in `S07-06A`; pinned via `gradle/libs.versions.toml`, `platform(...)` import |
@@ -81,6 +81,13 @@ stays empty by design — findings are fixed, not waived):
   `spring-ai-openai` — it is the same package as the jakarta artifact, splits
   `io.swagger.v3.oas.annotations.*`, and silently shadows the jakarta jar at
   runtime (NoSuchMethodError on `Schema.$dynamicRef()`).
+
+Follow-up (2026-12-22, CVE-2026-118028): the Tomcat embed line (`tomcat-embed-core` /
+`-el` / `-websocket`) is constrained to `11.0.29` in **both** `apps/agentflow-app/build.gradle.kts`
+and `apps/agentflow-mcp-lab/build.gradle.kts` — the Boot 4.1.3 BOM pins `11.0.27`, which carries
+the CRITICAL finding CVE-2026-118028 (fixed in 11.0.29; the Boot-side upgrade is tracked in
+spring-boot#52970). Same ADR-027 idiom (explicit, reviewable constraint; no waiver — the registry
+stays untouched); drop the constraints in the PR that first consumes a Boot BOM carrying 11.0.29+.
 
 See `docs/adr/ADR-027-dependency-cve-fixes.md` for the full decision. Regenerate the locks after any
 change: `./gradlew --write-locks generateLockFiles` and review the diff.

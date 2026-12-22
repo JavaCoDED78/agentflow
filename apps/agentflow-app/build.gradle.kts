@@ -201,6 +201,15 @@ dependencies {
       implementation("org.bouncycastle:bcjmail-jdk18on:1.85")
       implementation("org.bouncycastle:bcpkix-jdk18on:1.85")
       implementation("org.bouncycastle:bcutil-jdk18on:1.85")
+      // CVE fix for the Tomcat embed line (CVE-2026-118028, ADR-027 idiom): the Boot 4.1.3 BOM
+      // manages tomcat-embed-core/el/websocket at 11.0.27, which carries the CRITICAL finding
+      // CVE-2026-118028 (fixed in 11.0.29; the Boot-side upgrade is tracked upstream in
+      // spring-boot#52970 for 4.1.4, unreleased here). Constrain all three artifacts to the
+      // 11.0.29 release so the whole line sits at the same fixed release; drop these constraints
+      // in the PR that first consumes a Boot BOM carrying 11.0.29+.
+      implementation("org.apache.tomcat.embed:tomcat-embed-core:11.0.29")
+      implementation("org.apache.tomcat.embed:tomcat-embed-el:11.0.29")
+      implementation("org.apache.tomcat.embed:tomcat-embed-websocket:11.0.29")
     }
 }
 

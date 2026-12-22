@@ -18,7 +18,8 @@ plugins {
 }
 
 dependencies {
-    // Spring Boot BOM pins every managed transitive version; nothing re-pinned.
+    // Spring Boot BOM pins every managed transitive version; the Tomcat embed CVE constraints
+    // below are the single reviewed exception (CVE-2026-118028, ADR-027 idiom).
     implementation(platform(libs.spring.boot.bom))
     // Spring AI BOM (S01-08): manages the MCP server starter and its SDK chain at 2.0.1
     // (ADR-019 — client/server compatibility is derived from this single BOM line).
@@ -33,6 +34,17 @@ dependencies {
     // JUnit Platform launcher is required on the test runtime classpath; the version is
     // managed by the Spring Boot BOM.
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+
+    // CVE fix for the Tomcat embed line (CVE-2026-118028, ADR-027 idiom): the Boot 4.1.3 BOM pins
+    // tomcat-embed-core/el/websocket at 11.0.27, which carries the CRITICAL finding CVE-2026-118028
+    // (fixed in 11.0.29; the Boot-side upgrade is tracked upstream in spring-boot#52970 for 4.1.4,
+    // unreleased here). Constrain all three artifacts to the fixed release so this lockfile clears
+    // the gate like the monolith's; drop in the PR that first consumes a Boot BOM carrying 11.0.29+.
+    constraints {
+        implementation("org.apache.tomcat.embed:tomcat-embed-core:11.0.29")
+        implementation("org.apache.tomcat.embed:tomcat-embed-el:11.0.29")
+        implementation("org.apache.tomcat.embed:tomcat-embed-websocket:11.0.29")
+    }
 }
 
 // The application plugin provides `run` / `bootRun`; the Boot plugin makes `bootRun` use
