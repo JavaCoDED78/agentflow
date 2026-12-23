@@ -29,6 +29,7 @@ docs/
 ├── README.md                          ← you are here (this index)
 ├── AGENTS.md                          ← documentation rules & conventions
 ├── product-scope.md                   ← MVP boundaries, v1 persona, in/out of scope
+├── roadmap-v2.md                      ← v2 backlog: deferred optional work, priority + hypothesis (S16-17)
 ├── domain-glossary.md                 ← shared terms, one concept one name
 ├── usage-and-costs.md                   — tokens, prices, cost budgets, reservation lifecycle, DLQ inspection/redrive (S12-15)
 ├── adr/                               ← architecture decision records
@@ -135,6 +136,7 @@ documentation, `contracts/` holds machine-readable integration contracts.
 | Project entry point, quickstart, ports, build/run | root `README.md` | `../README.md` |
 | Documentation & code-authoring conventions | `docs/AGENTS.md` | `docs/AGENTS.md` |
 | Product scope / MVP boundaries | `docs/product-scope.md` | `docs/product-scope.md` |
+| Roadmap v2 (deferred optional-work backlog — priority bands, hypotheses, entry criteria) | `docs/roadmap-v2.md` | `docs/roadmap-v2.md` (S16-17) |
 | Shared domain terms | `docs/domain-glossary.md` | `docs/domain-glossary.md` |
 | Architecture decision records | `docs/adr/` | `docs/adr/README.md` |
 | Architecture internals (modules, events, DB, etc.) | `docs/architecture/` | this index |

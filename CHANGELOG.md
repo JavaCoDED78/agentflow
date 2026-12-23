@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+### Added
+
+- **S16-17 — Roadmap v2: the deferred optional-work backlog lands as docs/roadmap-v2.md — ten full entries (the seven named by the task — Debezium CDC, Qdrant comparison, reranker/eval expansion, multi-model routing, semantic cache, workflow UI, advanced autoscaling — plus the decided GET /runs/{id} cache per S14-18, multi-agent negotiation and multi-region), each with a priority band, a falsifiable hypothesis, entry criteria and a P0 non-impact statement — the optional enhancements do not block the P0 MVP** — [detailed](docs/devlog/sprint-16-e2e-documentation-release-candidate.md#s16-17--roadmap-v2-the-deferred-optional-work-backlog-lands-as-docsroadmap-v2md--ten-full-entries-the-seven-named-by-the-task--debezium-cdc-qdrant-comparison-rerankereval-expansion-multi-model-routing-semantic-cache-workflow-ui-advanced-autoscaling--plus-the-decided-get-runsid-cache-per-s14-18-multi-agent-negotiation-and-multi-region-each-with-a-priority-band-a-falsifiable-hypothesis-entry-criteria-and-a-p0-non-impact-statement--the-optional-enhancements-do-not-block-the-p0-mvp-p1p2)
+
 ## [v0.9.4-rc.1] - 2026-12-23
 
 ### Added

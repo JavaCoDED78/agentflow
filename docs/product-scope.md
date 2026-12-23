@@ -145,6 +145,8 @@ an ADR.
 This table is the primary acceptance aid for `S01-01`: anything in the **v2**
 column is a valid future idea but must not be built into v1.
 
+The table stays the boundary summary; the prioritized v2 backlog — each idea with a priority band, hypothesis and entry criteria — lives in [roadmap-v2.md](roadmap-v2.md) (S16-17).
+
 | Area | v1 (MVP, must-have) | v2 (explicitly later) |
 |---|---|---|
 | Persona | Single analyst persona | Data engineers, operators, batch jobs |
