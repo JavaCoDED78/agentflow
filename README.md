@@ -9,6 +9,9 @@ This file is the entry point and project map. Detailed documentation lives in
 [`docs/`](docs/) and the full architecture and 16-week backlog in
 [`AGENTFLOW_ARCHITECTURE_AND_PLAN.md`](AGENTFLOW_ARCHITECTURE_AND_PLAN.md).
 
+Start with **Setup**, then **Demo** — together they walk from a clean
+checkout to a verified end-to-end run.
+
 ## Repository layout
 
 | Path | Contents |
@@ -19,6 +22,56 @@ This file is the entry point and project map. Detailed documentation lives in
 | [`docs/`](docs/) | Architecture, ADRs, runbooks, threat model |
 | [`scripts/`](scripts/) | Local smoke and helper scripts |
 
+## Stack
+
+The stack is fixed by the plan ([`AGENTFLOW_ARCHITECTURE_AND_PLAN.md`](AGENTFLOW_ARCHITECTURE_AND_PLAN.md) §2); versions change only through a PR, and Compose/Kubernetes manifests never carry `latest` tags. The local-stack pins below are cross-checked against [`infra/compose/docker-compose.yml`](infra/compose/docker-compose.yml) — the same images the integration tests run.
+
+| Area | Fixed choice |
+|---|---|
+| Language / build | Java 25 LTS (the build pins the toolchain); Gradle Wrapper 9.8.1, Kotlin DSL, version catalog, dependency locking |
+| Application | Spring Boot 4.1.x · Spring AI 2.0.x (via the official BOM) · Spring Modulith 2.1.x (ArchUnit enforces the module boundaries today; Modulith lands per plan §2 after the compatibility smoke-test) |
+| Source of truth | PostgreSQL 18 + pgvector + full-text search (Compose pin `pgvector/pgvector:0.8.6-pg18`) |
+| Events | Apache Kafka 4.x, KRaft (Compose pin `apache/kafka:4.3.1`) — at-least-once delivery + idempotency, never exactly-once |
+| Cache | Redis 8 (Compose pin `redis:8.10.2`) — cache/rate-limit state only; losing Redis never loses a run |
+| Object storage | Garage, S3 API (Compose pin `dxflrs/garage:v2.4.1`) — large payloads; the DB keeps ref + checksum |
+| Identity | Keycloak 26.x, OIDC (Compose pin `quay.io/keycloak/keycloak:26.8.2`) |
+| AI / document parsing | One cloud model provider + Ollama as the local option (Compose pin `ollama/ollama:0.40.6`); Apache Tika + PDFBox |
+| Observability | Micrometer + OpenTelemetry (OTLP) → OTel Collector → Prometheus / Grafana / Loki / Tempo |
+| Testing | JUnit 6 (BOM-managed), AssertJ, Mockito, Testcontainers 2.x, ArchUnit / Spring Modulith gates; k6 for load |
+| Security | gitleaks + Trivy scans as a blocking gate; dependency locking |
+| Runtime / deploy | Docker Compose for local development; Kubernetes via kind (or k3d) for the local production-like profile; Helm 4 + Argo CD GitOps; CloudNativePG for the Kubernetes PostgreSQL lifecycle |
+| Contracts | OpenAPI (HTTP) · JSON Schema / AsyncAPI (events) |
+
+The plan §2 records the baseline patches (Spring Boot 4.1.1, Spring AI 2.0.1, PostgreSQL 18.6, Apache Kafka 4.3.x, Redis 8.10.x, Testcontainers 2.0.5); the table shows the version families plus the Compose image pins.
+
+## Diagrams
+
+Two small orientation diagrams. The full set lives in [`docs/architecture/`](docs/architecture/) — the context diagram in full is [`system-context.md`](docs/architecture/system-context.md); the module map (bounded contexts, data ownership, dependency rules) is [`module-map.md`](docs/architecture/module-map.md).
+
+A plain-language caption: *a client authenticates against Keycloak — the only trusted source of tenant and permission scopes — and calls AgentFlow over HTTPS. AgentFlow calls a cost-capped cloud model (an untrusted planner that never changes permissions), stores document originals and large-payload checkpoints in object storage, and invokes allowlisted external tools; every output that crosses the trusted boundary is treated as untrusted.*
+
+```mermaid
+flowchart LR
+    client["Client — browser / CLI"] -->|"HTTPS / REST<br/>tenant from the JWT only"| api["AgentFlow<br/>API + workflow / ingestion workers"]
+    client -.->|"OIDC login"| kc["Keycloak — IdP / OIDC"]
+    kc -.->|"JWT: tenant + permission scopes"| api
+    api -->|"typed plan request, cost-capped"| model["Model provider<br/>(untrusted planner)"]
+    api -->|"object bytes, tenant-scoped key + SHA-256"| s3["Garage / S3<br/>documents + checkpoints"]
+    api -->|"allowlisted tool calls,<br/>approval-gated side effects"| tools["External tools + MCP servers"]
+```
+
+A plain-language caption: *the run journey is database-driven, not event-driven: the API writes the run row and its outbox row in ONE PostgreSQL transaction and answers `202`; the workflow-worker claims runs by DB polling under a lease (fenced by `lease_epoch`), advances the state machine and records `workflow_events` + `outbox_events` in the same transaction; the outbox publisher polls `outbox_events` and publishes to Kafka idempotently by `event_id`. PostgreSQL is the source of truth — the workflow Kafka topics are a declared surface with no in-app consumer ([`kafka-topics.md`](docs/architecture/kafka-topics.md)).*
+
+```mermaid
+flowchart LR
+    client["Client"] -->|"POST /api/v1/runs,<br/>Idempotency-Key → 202"| api["API role"]
+    api -->|"run row + outbox row,<br/>ONE transaction"| pg[("PostgreSQL<br/>source of truth")]
+    worker["workflow-worker role<br/>(DB poll: findClaimableRuns)"] -->|"claims under lease + fencing"| pg
+    worker -->|"transitions + workflow_events<br/>+ outbox_events, ONE transaction"| pg
+    publisher["outbox publisher"] -->|"polls outbox_events"| pg
+    publisher -->|"publishes, idempotent by event_id"| kafka["Kafka<br/>declared event surface"]
+```
+
 ## Prerequisites
 
 - **JDK 25.** The build pins the Java 25 toolchain for every module; the build
@@ -26,6 +79,32 @@ This file is the entry point and project map. Detailed documentation lives in
   plan task `S01-05`).
 - **Gradle 9.8.1** via the wrapper. Always run `./gradlew`; do not rely on a
   system Gradle.
+
+- **Docker Desktop / Docker Engine with Compose** — the local stack runs through `docker compose --file infra/compose/docker-compose.yml ...`, and the integration tests run on the same pinned images (Testcontainers).
+- **python3** — the helper scripts run on it (`scripts/create-test-users.py`, `scripts/get-user-token.py`).
+- **curl** — the smoke/E2E scripts drive HTTP with it.
+- **k6** — only for the load-testing scenario below.
+- **kind v0.33.0** (pinned) — only for the local Kubernetes cluster path (Setup step 4).
+
+**One-time install of `kind`** — it is not bundled with the repository (the script fails loudly and points here if it is missing). On Windows (PowerShell):
+
+```powershell
+curl.exe -Lo kind.exe https://kind.sigs.k8s.io/dl/v0.33.0/kind-windows-amd64
+Move-Item .\kind.exe $env:USERPROFILE\bin\kind.exe
+```
+
+On macOS/Linux: `curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-<platform>-<arch>` (`chmod +x`, move into `$PATH`).
+
+**⚠️ Host prerequisite — cgroup v2.** kind's node image requires cgroup v2. If Docker Desktop reports `Cgroup Version: 1` (check `docker info | grep -i cgroup`), the kubelet refuses to start and cluster creation fails with an unhealthy-kubelet error. The documented remedy is a cgroup v2 WSL2 kernel command line — create `~/.wslconfig` (Windows: `%USERPROFILE%\.wslconfig`) with:
+
+```ini
+[wsl2]
+kernelCommandLine="cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1"
+```
+
+then run `wsl --shutdown` and start Docker Desktop again (`docker desktop start`). This stops every container in the Docker VM and restarts WSL — schedule it accordingly. After the change, `docker info` reports `Cgroup Version: 2`. (Same as `minikube`/`k3d` — any modern local kind node requires cgroup v2.)
+
+**Minimal resources.** The kind node is a plain Docker container with no hard resource cap — it takes host resources; the application pod budgets are per-role in `infra/helm/agentflow/values.yaml` (`S15-07` — see [`infra/helm/README.md`](infra/helm/README.md)). The local cluster is a demo environment, not HA. A single-node demo cluster needs at least **≥ 2 vCPU**, **≥ 4 GiB of free RAM** and **≥ 10 GiB of disk** on the host (the node image pull plus the demo workload); running the core Compose stack alongside it (PostgreSQL + Redis + Garage, ~1.5 GiB RAM, ~0.5 vCPU) wants **≥ 4 vCPU** and **≥ 8 GiB of free RAM**.
 
 ## Build
 
@@ -59,12 +138,17 @@ spacing and import order — and combined with
 final newline) it standardizes indentation, imports, whitespace and line
 endings. The target is every Java source under `src/` (main + test).
 
-## Quickstart
+## Setup
 
 Copy `.env.example` to `.env` for local development. `.env` is ignored by Git;
 this file contains only `CHANGEME` placeholders and localhost defaults, and real
 secrets are read from the environment or a secret store — never from Git
 (`S01-11`).
+
+A **second git-ignored file** feeds the Compose side: `infra/compose/.env` carries the
+`KAFKA_CLUSTER_ID` and the port overrides. The two files feed two different readers — the
+app vs Compose interpolation — so keep them apart (full reference:
+[`infra/compose/README.md`](infra/compose/README.md), "Local env files").
 
 ```bash
 cp .env.example .env
@@ -81,9 +165,10 @@ docker compose --file infra/compose/docker-compose.yml --profile core up -d
 
 Tear it down with `docker compose --file infra/compose/docker-compose.yml --profile core down`
 (add `-v` to drop the volumes). The `full` profile (`--profile full`) starts every
-service — Kafka, Keycloak, Ollama and the observability stack too. The `messaging`
-profile needs a one-time `KAFKA_CLUSTER_ID`; the local `infra/compose/.env`
-provides it, so `messaging`/`full` work out of the box. Per-service detail and the
+service — Kafka, Keycloak, Ollama and the observability stack too. The `messaging` profile needs a one-time `KAFKA_CLUSTER_ID`; the local
+`infra/compose/.env` provides it on a configured host — the file is git-ignored
+with no committed template, so a fresh checkout generates it first (the
+one-liner is in Troubleshooting). Per-service detail and the
 remaining profiles are in [`infra/compose/README.md`](infra/compose/README.md).
 
 ### 2. Verify with the smoke test
@@ -101,13 +186,7 @@ bash scripts/smoke-local.sh --keep                # leave the stack running
 bash scripts/smoke-local.sh --help
 ```
 
-The container lifecycle test — the SIGTERM / graceful-shutdown gate for the hardened runtime image (API and workflow-worker roles) — is a separate, image-level check:
-
-```bash
-bash scripts/smoke-shutdown.sh                      # build + test both roles
-bash scripts/smoke-shutdown.sh --image agentflow:s15-03   # reuse an image
-bash scripts/smoke-shutdown.sh --help
-```
+The container lifecycle test — the SIGTERM / graceful-shutdown gate for the hardened runtime image (API and workflow-worker roles) — is a separate, image-level check: [`scripts/smoke-shutdown.sh`](scripts/smoke-shutdown.sh) (`S15-03`); its commands and behavior are in [`scripts/README.md`](scripts/README.md).
 
 ### 3. Run the API
 
@@ -123,7 +202,7 @@ profile for `DEBUG` logging:
 
 ### 4. Local Kubernetes cluster (kind)
 
-[`kind`](https://kind.sigs.k8s.io/) (v0.33.0, pinned) is the local Kubernetes tool (`S15-04`) — the smallest option that runs on the existing Docker Desktop / Docker Engine, with no driver plumbing (`minikube` is the heavier alternative, `k3d` the other valid one). The cluster is a single control-plane node — Kubernetes 1.37.0, digest-pinned to `kindest/node:v1.37.0` — named `agentflow-local`, and is created and deleted entirely by the script; there are no imperative commands:
+[`kind`](https://kind.sigs.k8s.io/) (v0.33.0, pinned) is the local Kubernetes tool (`S15-04`) — the smallest option that runs on the existing Docker Desktop / Docker Engine, with no driver plumbing (`minikube` is the heavier alternative, `k3d` the other valid one). The cluster is a single control-plane node — Kubernetes 1.37.0, digest-pinned to `kindest/node:v1.37.0` — named `agentflow-local`, and is created and deleted entirely by the script; there are no imperative commands: The host prerequisites (one-time `kind` install, cgroup v2, minimal resources) are in **Prerequisites** above.
 
 **Deploying and configuring.** The deployment guide — Compose profiles, the one image, the API / workflow-worker / ingestion-worker roles, the secret references, the migration Job, probes, resource budgets, rollout/rollback and local URLs — is [`docs/deployment/README.md`](docs/deployment/README.md); the per-key configuration reference is [`docs/deployment/configuration.md`](docs/deployment/configuration.md). The operator procedure (image update, migration ordering, rollback limitations) is the [deployment/upgrade runbook](docs/runbooks/deployment.md) (S15-18). The database connection contract — the read-write Service, the CA mount and TLS verification, the pool budget vs `max_connections`, the liveness/readiness split, and the pool-vs-secrets reference — is the [PostgreSQL deployment section](docs/deployment/postgresql.md) (S15-30).
 
@@ -135,101 +214,9 @@ bash scripts/kind-cluster.sh down     # delete the cluster (idempotent)
 
 `up` is idempotent: an existing cluster is left untouched and the command exits 0 (recreate it by running `down` first, then `up`). `down` is idempotent: a missing cluster exits 0. Either way the script does not delete anything it did not create.
 
-**Minimal resources.** The kind node is a plain Docker container with no hard resource cap — it takes host resources; the application pod budgets are per-role in `infra/helm/agentflow/values.yaml` (`S15-07`, see the Helm chart paragraph below). The local cluster is a demo environment, not HA. A single-node demo cluster needs at least **≥ 2 vCPU**, **≥ 4 GiB of free RAM** and **≥ 10 GiB of disk** on the host (the node image pull plus the demo workload); running the core Compose stack alongside it (PostgreSQL + Redis + Garage, ~1.5 GiB RAM, ~0.5 vCPU) wants **≥ 4 vCPU** and **≥ 8 GiB of free RAM**.
-
-**⚠️ Host prerequisite — cgroup v2.** kind's node image requires cgroup v2. If Docker Desktop reports `Cgroup Version: 1` (check `docker info | grep -i cgroup`), the kubelet refuses to start and cluster creation fails with an unhealthy-kubelet error. The documented remedy is a cgroup v2 WSL2 kernel command line — create `~/.wslconfig` (Windows: `%USERPROFILE%\.wslconfig`) with:
-
-```ini
-[wsl2]
-kernelCommandLine="cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1"
-```
-
-then run `wsl --shutdown` and start Docker Desktop again (`docker desktop start`). This stops every container in the Docker VM and restarts WSL — schedule it accordingly. After the change, `docker info` reports `Cgroup Version: 2`. (Same as `minikube`/`k3d` — any modern local kind node requires cgroup v2.)
-
 **Local cluster only — no public ingress.** The chart renders the Ingress (`S15-11`), but the local kind cluster carries no ingress controller and the local overlay disables it — the API is reached through `kubectl` / port-forward. The API is published through ingress only in a prod-like profile (a placeholder host in the default render). There are no extra worker nodes — the API and the workers deploy from the one application image (`S15-06`).
 
-**One-time install of `kind`** — it is not bundled with the repository (the script fails loudly and points here if it is missing). On Windows (PowerShell):
-
-```powershell
-curl.exe -Lo kind.exe https://kind.sigs.k8s.io/dl/v0.33.0/kind-windows-amd64
-Move-Item .\kind.exe $env:USERPROFILE\bin\kind.exe
-```
-
-On macOS/Linux: `curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.33.0/kind-<platform>-<arch>` (`chmod +x`, move into `$PATH`).
-
-**Helm chart — `infra/helm/agentflow/` (S15-05 + S15-06 + S15-09 + S15-10 + S15-11 + S15-12 + S15-13), rendered by Helm v4.3.2 (Argo CD 3.6.x).** The chart renders the three role workloads — `api`, `workflow-worker` and `ingestion-worker` — from ONE image (non-root image, `readOnlyRootFilesystem` + emptyDir `/app/tmp`, startup/readiness/liveness probes on the actuator health groups), one ClusterIP Service for the API only, one ConfigMap (non-secret config only), one least-privilege ServiceAccount per role with the token never auto-mounted (S15-12 — never shared, no RBAC, no cluster-admin), one NetworkPolicy per workload (S15-13 — fail-closed deny-all ingress, bounded namespace+port egress to CoreDNS/postgres/redis/Kafka/Keycloak, no ipBlock/host/external), one controlled migration Job and the API-only Ingress. The roles carry the app's `@ConditionalOnProperty` flags as container env; the API role carries none (it never consumes worker topics), `workflow-worker` sets the `AGENTFLOW_WORKER_LOOP_ENABLED` + `AGENTFLOW_WORKER_RECOVERY_ENABLED` flags, and `ingestion-worker` sets the `AGENTFLOW_WORKER_INGESTION_LOOP_ENABLED` flag. Roles scale independently (`--set roles.<role>.replicaCount=N`). Secrets never live in the chart — only per-role `envFrom` `secretRef` entries by **name**, pointing at a pre-created Secret; the values files, the rendered manifests, the packaged release artifact and `.env.example` carry no credential material (the S15-09 gate — `bash scripts/check-helm-secrets.sh` — enforces this, including the artifact and the placeholders convention). Values are validated by `values.schema.json` (`helm lint` fails on a missing/extra/mistyped key); the local overlay (`values-local.yaml`) renders the same chart with a `local` image tag and one name-only secretRef per role, disabling the Ingress and the migration Job.
-
-Every role carries a **resource budget** (`resources.{requests,limits}`, `S15-07`) — the api and workflow-worker roles share one measured envelope (`250m / 512Mi` request, `1000m / 1Gi` limit; S14-14: heap ≤ 80 MB used, ~200 MB committed, CPU ≤ 8 %), while the ingestion-worker carries deliberate headroom (`250m / 768Mi` request, `1000m / 1.5Gi` limit) until Tika/PDFBox is measured. The schema makes `resources` required and validates the shape. The heap sizing is the image's contract, not the chart's: `infra/docker/Dockerfile` pins `-XX:MaxRAMPercentage=50.0`, so the JVM sizes its heap from the container's memory limit (never the host's) — a 1 Gi limit yields a 512 MiB heap max, the remaining headroom covering the JDK, Tomcat, off-heap buffers, threads and `/app/tmp`. These are starting envelopes, not SLOs — re-tune from a measured build once a live database-backed deployment exists.
-
-**Redis chart — `infra/helm/redis/` (S15-20), rendered by the same Helm.** The local demo cluster carries its own internal Redis — an independently rendered Helm chart at `infra/helm/redis` (pinned `redis:8.10.2` image, non-root Pod `runAsUser: 999`, `readOnlyRootFilesystem`, `drop: ["ALL"]` capabilities, `no-priv-escalation`, a `command` overriding the entrypoint to pass a Secret-mounted `/etc/redis/redis.conf` (mode 0640)), 1 `ClusterIP` Service (never LoadBalancer/NodePort), one least-privilege ServiceAccount whose token is never auto-mounted (the Pod dials nothing out — no RBAC), 1 non-critical `livenessProbe`, and one NetworkPolicy (ingress-only from the API/worker pods on port 6379, deny-all egress). No PVC — the demo cache is stateless by design (a run never depends on Redis — ADR-021). Credentials are referenced **by name only** (`secretRef.name` + `secretRef.key`) — a pre-created Secret carries the `redis.conf`; the credentials never live in `values.yaml`, `values.schema.json` or Git. Two API replicas share one Redis (the shared rate limiter — Redis is the backing store of the `RateLimiter`), and the app's `/actuator/health/readiness` stays process-level (redis outage ⇒ readiness stays UP, the limiter fails open). Honest limitation: the local kind cluster's `kindnet` CNI does **not** enforce NetworkPolicy at the packet level — the ingress rules are rendered and applied but not enforced by kindnet (verified: a pod with a different identity still reaches the Service). The NetworkPolicy is the correct contract for the local demo and any managed cluster with a policy-enforcing CNI; migrating to one is out of scope for this task.
-
-**Probes** (`S15-08`): startup, readiness and liveness are all **process-level** — the startup and liveness probes hit `/actuator/health/liveness`, readiness hits `/actuator/health/readiness`, and both are backed by the app's availability-probes auto-configuration (the process-level `livenessState`/`readinessState` indicators), never by an external provider. A transient provider outage therefore never fails a probe and never restarts an otherwise healthy pod; the bare `/actuator/health` aggregate and the non-critical `/actuator/health/cache` group are operator observations (they report DOWN while the probes stay UP). The app ships the probes explicitly (`management.endpoint.health.probes.enabled=true`, `add-additional-paths=false`) rather than via a hand-rolled `health.group.<name>.include: []` — Boot treats an empty include set as "all indicators", which would fail the probes on a down provider.
-
-```bash
-helm lint infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
-helm template agentflow infra/helm/agentflow -f infra/helm/agentflow/values-local.yaml
-
-# The secret-safe gate (S15-09): values files, rendered manifests, the packaged
-# release artifact, .env.example and the tracked .env files carry no credential
-# material (placeholders and the pinned sha256 digest only).
-bash scripts/check-helm-secrets.sh
-
-# The redis chart gate (S15-20): schema negatives (out-of-range port, secret-bearing
-# unknown key, missing required key), one Service/Deployment/ServiceAccount/NetworkPolicy of
-# the expected shape, no credential material in the render, no external exposure, and
-# self-tests proving the gate fails on a planted LoadBalancer Service and a planted
-# credential material.
-bash scripts/check-helm-redis.sh
-
-# The service-account policy gate (S15-12): lint, one SA per role + the migration Job,
-# own SA per workload, token never auto-mounted, zero RBAC and no cluster-admin, the
-# local overlay renders no migrations Job/SA, and self-tests prove the gate fails on a
-# planted ClusterRoleBinding and a planted automountServiceAccountToken: true.
-bash scripts/check-helm-service-accounts.sh
-
-# The ingress-exposure gate (S15-11): lint, one Ingress routed to the API Service only
-# (one host, one path, no worker Service, no infra host), the prod-like TLS render
-# carries the tls block with the named Secret (and a missing secretRef fails loudly),
-# the local overlay renders no Ingress, and a self-test proves the gate fails on a
-# planted Keycloak admin host.
-bash scripts/check-helm-ingress.sh
-
-# The network-policies gate (S15-13): lint, one NetworkPolicy per workload + the
-# migration Job, deny-all ingress by default, bounded namespace+port egress (no ipBlock,
-# no host, no external), the prod-like allowedFrom render carries exactly ONE api ingress
-# rule (workers stay deny-all), the local overlay stays deny-all, and self-tests prove
-# the gate fails on a planted ipBlock rule and a planted worker ingress rule.
-bash scripts/check-helm-network-policies.sh
-
-# The GitOps (Argo CD) gate (S15-14): manifest shape, the pinned source SHA (a full
-# 40-hex commit that resolves in the repo), the sync-safety contract (selfHeal on,
-# prune/allowEmpty explicitly off, CreateNamespace only), the whitelist coverage
-# (every kind the chart renders in both overlays is whitelisted, and nothing outside
-# the stateless set is), the pinned versions (Argo CD v3.6.4 + Helm v4.3.2), no
-# secrets rendered anywhere, and self-tests prove the gate fails on a planted
-# prune: true, a planted branch targetRevision and a planted stateful whitelist kind.
-bash scripts/check-argocd-gitops.sh
-
-# The container-level resource-budget probe (S15-07):
-# builds the image, boots the api + workflow-worker roles under their declared
-# limits and asserts bounded memory, no OOM and a clean exit.
-bash scripts/smoke-resources.sh
-
-# The container-level probe-robustness proof (S15-08):
-# builds the image, boots the api container with Redis enabled, stops Redis for a
-# bounded outage window, asserts the probes stay 200 while the aggregate reports
-# the outage (503), the container stays up, and the aggregate recovers to 200.
-bash scripts/smoke-probes.sh
-
-# The live Kubernetes release smoke gate (S15-17):
-# verifies a deployed release (helm status, every role Deployment Ready, API
-# probes, the secured chain, worker startup markers, the migration Job when
-# present, DB access and a deterministic workflow when the environment carries
-# a database + bearer token). Fails with the failing workload's pod logs/events.
-bash scripts/smoke-k8s.sh
-```
-
-The chart renders the **three roles** (the API pods carry no consumer env — they never consume worker topics, which is what the `api` role enforces at the render side) **and the migration Job** (S15-10 — one controlled `pre-install,pre-upgrade` step: the in-repo `FlywayMigrate` entry point over `classpath:migrations`, never on application startup, never per-replica) **and the API-only Ingress** (S15-11 — one host, one path, routed to the API Service only; the local overlay disables it) **and the NetworkPolicies** (S15-13 — one per workload, fail-closed deny-all ingress, bounded namespace+port egress). Scale-out of the worker role is verified live on the kind cluster (S15-16 — pod scale-out, restart tolerance and the fencing/inbox/uniqueness suite); autoscaling remains a separate task and is not described as done. The live release smoke gate (S15-17 — `scripts/smoke-k8s.sh`) proves a deployed release actually works — API/role readiness, probes, the secured chain, worker startup markers, the migration Job, DB access and a deterministic workflow — and blocks the release with diagnostics when it does not; the DB access and deterministic-workflow checks are skipped honestly in the local demo cluster (no database by design) and activate with `AGENTFLOW_SMOKE_TOKEN` + `AGENTFLOW_SMOKE_WORKFLOW_ID`. The live rollout/rollback procedure — image update, migration ordering, rollback limitations and forward fixes — is the deployment/upgrade runbook, [`docs/runbooks/deployment.md`](docs/runbooks/deployment.md) (S15-18 — verified on a live test rollout: baseline → tag bump → rollback). S15-12 (per-role least-privilege ServiceAccounts, no RBAC, no cluster-admin), S15-13 (fail-closed network restrictions, bounded namespace+port egress, no ipBlock/host/external) and S15-14 (Argo CD GitOps — the least-privilege project, the pinned Application, the sync-safety contract) are landed as manifests, statically gated — see [`infra/helm/README.md`](infra/helm/README.md) for the role table, the resource budgets, the probe contract, the render gate, the secret gate, the ingress gate, the service-account gate and the network-policies gate, and [`infra/argocd/README.md`](infra/argocd/README.md) for the GitOps manifests, the version pins and the apply order.
+**Helm charts and gates.** The application chart (`infra/helm/agentflow/`) and the sibling charts (`redis/`, `keycloak/`, `garage/`), the render gates (`helm lint` / `helm template`, `scripts/check-helm-*.sh`, `scripts/check-argocd-gitops.sh`) and the container-level smoke gates (`scripts/smoke-resources.sh`, `scripts/smoke-probes.sh`, `scripts/smoke-k8s.sh`) are documented at their owners: [`infra/helm/README.md`](infra/helm/README.md) (role table, probes, resource budgets, NetworkPolicies, the gate gallery) and [`docs/deployment/README.md`](docs/deployment/README.md) (the deployment path).
 
 ### Ports
 
@@ -244,6 +231,7 @@ The chart renders the **three roles** (the API pods carry no consumer env — th
 | Observability (Grafana) | 3000 | observability |
 | Observability (Prometheus) | 9090 | observability |
 | Observability (Loki) | 3100 | observability |
+| Observability (Tempo HTTP API) | 3200 | observability |
 | Observability (OTLP gRPC / HTTP, otel-collector ingress) | 4317 / 4318 | observability |
 | Observability (collector health check) | 13133 | observability |
 
@@ -265,7 +253,141 @@ format + TTL, failure policy, config and metrics — in
 [`docs/architecture/redis-usage.md`](docs/architecture/redis-usage.md) and its
 operational runbook in [`docs/runbooks/redis-outage.md`](docs/runbooks/redis-outage.md).
 
-### Troubleshooting
+## Demo
+
+The documented demo path is the E2E happy-path gate against the live local stack: the three
+synthetic demo PDFs are uploaded, the ingestion pipeline (extract → chunk → embed → index,
+Ollama embeddings) brings them to `INDEXED`, a demo workflow is activated, a run is started
+and driven to `SUCCEEDED`, and the tenant-isolation probes run — all over real HTTP with real
+Keycloak tokens. The dataset and the expected answers per question are in
+[`docs/demo/README.md`](docs/demo/README.md) and
+[`docs/demo/expected-results.md`](docs/demo/expected-results.md); the demo accounts are in
+[`docs/demo/test-accounts.md`](docs/demo/test-accounts.md).
+
+The prerequisite chain — the exact commands and the full notes are in the header of
+[`scripts/e2e-happy-path.sh`](scripts/e2e-happy-path.sh):
+
+1. **The compose stack up** — profiles `core + messaging + identity + ai-local`; the local
+   Kafka EXTERNAL listener must be reachable at `localhost:10092`:
+
+```bash
+docker compose --file infra/compose/docker-compose.yml \
+  --profile core --profile messaging --profile identity --profile ai-local up -d
+```
+
+2. **The database schema** — Flyway is an explicit step, never on startup
+   (`spring.flyway.enabled=false` by design), so on a fresh stack apply the migrations before
+   the test-user seeding (`create-test-users.py` fails with `relation "tenants" does not
+   exist` on an unmigrated database). Idempotent — a clean no-op once the schema exists:
+
+```bash
+./gradlew flywayMigrate
+```
+
+3. **The local realm test users and the two demo tenants** — idempotent; also seeds the
+   `tenants`-table rows the tenant gate verifies (local bootstrap only, never a Flyway seed):
+
+```bash
+python3 scripts/create-test-users.py
+```
+
+   `KEYCLOAK_TEST_PASSWORD` must be set in the git-ignored repo-root `.env` (PROPERTIES-style
+   line; the script parses it, it never sources the file and never prints the password).
+
+4. **The app running with the S16-02 demo property set**, from the repo root (the app port is
+   8080; override with `APP_BASE_URL` if needed). The booting shell also needs the service
+   endpoints from the git-ignored root `.env` exported as environment variables — the parsing
+   recipe is in the script header:
+
+```bash
+./gradlew :apps:agentflow-app:bootRun --args='--spring.profiles.active=local \
+  --agentflow.worker.loop-enabled=true \
+  --agentflow.worker.ingestion-loop-enabled=true \
+  --agentflow.worker.recovery-enabled=true \
+  --agentflow.worker.tenants=11111111-1111-4111-8111-111111111111 \
+  --agentflow.storage.enabled=true \
+  --agentflow.kafka.producer.bootstrap-servers=localhost:10092 \
+  --agentflow.ai.provider.openai.embedding.enabled=true \
+  --agentflow.ai.provider.openai.embedding.base-url=http://localhost:11434/v1 \
+  --agentflow.ai.provider.openai.embedding.model=nomic-embed-text \
+  --agentflow.ai.provider.openai.embedding.api-key=ollama'
+```
+
+   Ingestion needs the `nomic-embed-text` embedding model in the Ollama container; after a
+   volume wipe it must be pulled again — internet-bound, one-time per wipe (the command is in
+   [`infra/compose/README.md`](infra/compose/README.md), "Ollama model (ai-local profile)";
+   see **Troubleshooting**).
+
+5. **The happy path itself** (the stack + app must already be up):
+
+```bash
+bash scripts/e2e-happy-path.sh
+```
+
+**Expected result** — the S16-07 clean-room run-3 record
+([`docs/devlog/sprint-16-e2e-documentation-release-candidate.md`](docs/devlog/sprint-16-e2e-documentation-release-candidate.md)):
+3 documents `INDEXED`, the workflow `ACTIVATED`, the run `SUCCEEDED` with the calculator
+result **4200** and grounded retrieve citations, and the tenant-isolation probes `PASS`. The
+phase-by-phase expectations live in [`scripts/README.md`](scripts/README.md)
+(§`e2e-happy-path.sh`, S16-02).
+
+The sibling E2E gates — `scripts/e2e-approval.sh` (S16-03), `scripts/e2e-recovery.sh`
+(S16-04), `scripts/e2e-tenant-isolation.sh` (S16-05) and `scripts/e2e-trace.sh` (S16-06) —
+cover the approval lifecycle, recovery, tenant isolation and the trace journey (see
+**Tests** below).
+
+## Tests
+
+The [`docs/testing/README.md`](docs/testing/README.md) is the test strategy: the levels
+(unit / module / contract / Testcontainers / E2E / failure / security / load), the gate commands,
+the fixture rules and the fake provider — the map, anchored to what runs today.
+
+- `./gradlew check` — unit tests, the module-boundary and no-cycles architecture gates, the formatting gate (`spotlessCheck`) and the OpenAPI contract gate. Runs without Docker.
+- `./gradlew integrationTest` — Testcontainers suites on the real PostgreSQL/pgvector, Kafka, Redis, Keycloak and Garage images (the same images the Compose profiles pin) — the Garage suite (`GarageS3AdapterIT`) runs the §9-equivalent contract suite against the pinned Garage image. The identity security suite is two tiers: `SecurityFilterChainTest` (fast, `src/test`, locally-signed JWT) proves the HTTP boundary, while `KeycloakRealmContractTest` and `RealJwtDecoderTest` (`src/integrationTest`, real Keycloak) prove the realm contract and the production JWT decoder — see `docs/security/authentication-authorization.md`.
+
+The unit/integration split is explicit: `integrationTest` runs a separate source set (`src/integrationTest`), and the fast `test` gate additionally excludes `*IT` classes so a test class is one tier and never both. The integration tier is designed for stability, not first-minute luck:
+
+- **Per-class containers** — every integration-test class declares its own container (via `@Container` + `@Testcontainers`, or a manual `@BeforeAll`/`@AfterAll` pair), so no class shares a container lifecycle with another.
+- **Per-test isolation, no flat sleeps** — tests seed only the rows/keys they need: rows tagged by per-test random UUIDs, or (benchmarks, Redis suites) rows/keys that are deleted or flushed in `@AfterEach`/`@AfterAll`; pool connections are closed in `@AfterEach` rather than steered through a key-scoped reset.
+- **Readiness over sleeps** — waiting for an asynchronous condition is expressed as an explicit poll with a deadline and a real assertion (a bounded loop that fails with the state it saw), not a flat sleep with a hoped-for wait.
+- **Data isolation** — Kafka topics are freshly created per test (or per class) and message/outbox assertions are made against freshly seeded identifiers, never against a shared broker state.
+
+The E2E gates run against the live local stack (the prerequisite chain is in **Demo** above): `scripts/e2e-happy-path.sh` (S16-02 — the documented demo path), `scripts/e2e-approval.sh` (S16-03), `scripts/e2e-recovery.sh` (S16-04), `scripts/e2e-tenant-isolation.sh` (S16-05) and `scripts/e2e-trace.sh` (S16-06) — phase structure and prerequisites in [`scripts/README.md`](scripts/README.md). The clean-room gates reproduce the stack from a wiped state: `scripts/clean-room-compose.sh` (S16-07 — report [`docs/testing/compose-clean-room-report.md`](docs/testing/compose-clean-room-report.md)) and `scripts/clean-room-k8s.sh` (S16-08 — report [`docs/testing/kubernetes-clean-room-report.md`](docs/testing/kubernetes-clean-room-report.md)).
+
+## API
+
+The `/api/v1` REST API is documented in full in
+[`docs/architecture/api-conventions.md`](docs/architecture/api-conventions.md):
+endpoints, pagination, RFC 9457 Problem Details, optimistic locking, the
+tenant-scoped lookup policy and the procedure for changing the contract. The
+machine-readable contract is generated deterministically and checked in CI — see
+[`contracts/openapi/README.md`](contracts/openapi/README.md).
+
+## Observability
+
+The observability stack runs under the `observability` Compose profile (the `full` profile
+includes it too):
+
+```bash
+docker compose --file infra/compose/docker-compose.yml --profile observability up -d
+```
+
+The app exports telemetry to the OTLP endpoint (the local default is
+`http://localhost:4318`). With the stack up, the local URLs are:
+
+- **Grafana UI:** `http://localhost:3000` (admin / local default GF_ADMIN_PASSWORD, default "admin")
+- **Prometheus UI:** `http://localhost:9090/targets`
+- **Loki:** `http://localhost:3100`
+- **Tempo HTTP API:** `localhost:3200` (search: `GET localhost:3200/api/search?tags=service.name=agentflow-smoke`)
+- **OTel Collector health:** `localhost:13133` (`GET localhost:13133/ready`)
+- **OTLP endpoints:** `4317` (gRPC) / `4318` (HTTP) — the collector ingress
+
+These are a subset of the **Ports** table in Setup. The full reference — the metric catalogue,
+the dashboards and alert rules, the SLOs and the stack-recovery check order — is
+[`docs/observability/README.md`](docs/observability/README.md); the clean-start proof is
+`bash scripts/observability-clean-start-test.sh`.
+
+## Troubleshooting
 
 - **`docker compose config` fails** — pin Compose images to immutable tags (never
   `latest`) and check for an unmerged change; the smoke test validates the file.
@@ -280,17 +402,44 @@ operational runbook in [`docs/runbooks/redis-outage.md`](docs/runbooks/redis-out
   JSON, secrets masked).
 - **`kind-cluster.sh up` fails with an unhealthy-kubelet error** — the Docker
   daemon exposes cgroup v1 (`docker info | grep -i cgroup` → `Cgroup Version: 1`);
-  modern kind nodes require cgroup v2 — apply the remedy in §4. Local Kubernetes
-  cluster (kind). See also the same `.wslconfig` note for `minikube`/`k3d`.
+  modern kind nodes require cgroup v2 — apply the remedy in **Prerequisites** (host
+  prerequisite — cgroup v2). See also the same `.wslconfig` note for `minikube`/`k3d`.
 
-## API
+- **Ingestion fails at `INDEXED` with a misleading error** — the `nomic-embed-text` model is
+  missing from the Ollama container: the pull is internet-bound (~274 MB after EVERY wipe of
+  the `agentflow-ollama` volume) and a missing model fails the happy path at INDEXED. Pull it
+  once per wipe:
+  ```bash
+  docker exec agentflow-ollama ollama list                    # presence check
+  docker exec agentflow-ollama ollama pull nomic-embed-text  # ~274 MB, once per wipe
+  ```
+- **A Compose port is taken (Windows)** — 9092/9090 can be Hyper-V/WSL-reserved; the
+  clean-room runner's phase-0 preflight cross-checks `netsh interface ipv4 show excludedportrange protocol=tcp`
+  and the free-port state before the wipe (a port fight discovered after wiping wastes the
+  run). Host-specific overrides live in the git-ignored `infra/compose/.env` — this verification host
+  runs `KAFKA_PORT=10091` with the EXTERNAL listener at `10092`
+  (the port the E2E scripts expect).
+- **The two env files get confused** — the root `.env` carries the app keys;
+  `infra/compose/.env` carries the compose side (`KAFKA_CLUSTER_ID` + port overrides). A
+  custom `AGENTFLOW_SERVICE_CLIENT_SECRET` must be set in BOTH files (the dual-read is
+  clarified in `.env.example`). Reference: [`infra/compose/README.md`](infra/compose/README.md)
+  "Local env files".
+- **The smoke step tears down the stack the next steps need** — when chaining the smoke test
+  into a manual bring-up (or the clean-room runner), pass `--keep` to `smoke-local.sh`; the
+  default smoke teardown removes the stack (the runner's phase 3 runs the core-profile smoke
+  with `--keep`).
+- **The Prometheus `agentflow-api` target shows down (scrape returns 401)** — the
+  `/actuator/prometheus` endpoint sits behind the default-deny secured chain, so the scrape
+  must carry a short-lived bearer token. Mint one, then wait one scrape interval (15 s) for
+  `up{job="agentflow-api"} = 1`:
+  ```bash
+  bash scripts/mint-scrape-token.sh   # one token (~5 min of scraping); --watch refreshes it
+  ```
+  The minted token file is git-ignored — never commit it. Details: the stack-recovery
+  section of [`docs/observability/README.md`](docs/observability/README.md).
 
-The `/api/v1` REST API is documented in full in
-[`docs/architecture/api-conventions.md`](docs/architecture/api-conventions.md):
-endpoints, pagination, RFC 9457 Problem Details, optimistic locking, the
-tenant-scoped lookup policy and the procedure for changing the contract. The
-machine-readable contract is generated deterministically and checked in CI — see
-[`contracts/openapi/README.md`](contracts/openapi/README.md).
+The from-wipe procedure and its recorded caveats: [`scripts/clean-room-compose.sh`](scripts/clean-room-compose.sh)
+(S16-07) and the report [`docs/testing/compose-clean-room-report.md`](docs/testing/compose-clean-room-report.md).
 
 ## Database
 
@@ -320,190 +469,37 @@ module per migration) are in
 
 ## Object storage
 
-Large document payloads and artifacts are stored in the S3-compatible Garage
-bucket and addressed by a server-generated, tenant-scoped `object_key`
+Large document payloads and artifacts are stored in the S3-compatible Garage bucket and
+addressed by a server-generated, tenant-scoped `object_key`
 (`documents/<tenantId>/<documentId>[.<ext>]`; checkpoints use
-`checkpoints/<tenantId>/<runId>/<stepRunId>[.<ext>]`, `S07-07`). The key is
-generated from the server-issued identifiers by
-`com.example.agentflow.knowledgebase.domain.DocumentObjectKey` — never from the
-client filename, and always namespaced by tenant. The bucket is **private**
-(`S10-02`): an object is addressed only through the app, which owns the S3
-credentials and re-checks the tenant on every access (invariants 1 and 8).
+`checkpoints/<tenantId>/<runId>/<stepRunId>[.<ext>]`) — generated from the server-issued
+identifiers, never from the client filename. The bucket is **private**: an object is addressed
+only through the app, which owns the S3 credentials and re-checks the tenant on every access.
 Two consumers share this one contract: `knowledgebase` (document originals) and
-`workflowexecution` (large-payload checkpoints) — both go through the
-provider-neutral `ObjectStoragePort`, never the adapter (see
-[`docs/architecture/object-storage.md`](docs/architecture/object-storage.md)).
-[`docs/storage/garage-s3.md`](docs/storage/garage-s3.md) is the operator/developer
-guide — local run, configuration, the contract in practice, stream ownership,
-error/retry mapping, integration tests and troubleshooting.
+`workflowexecution` (large-payload checkpoints) — both go through the provider-neutral
+`ObjectStoragePort`, never the adapter. Upload is object-then-metadata-row (the row is
+committed, with the outbox record, only after the object is stored and verified); delete is
+object-then-terminal; orphan objects are reconciled by a scheduled operator-visible sweep,
+never blind deletion, and retention is consumer-owned.
+
+The rules every object flow obeys are fixed in
+[`ADR-024`](docs/adr/ADR-024-object-storage.md); the contract, the adapter's operation
+semantics and the failure taxonomy are in
+[`docs/architecture/object-storage.md`](docs/architecture/object-storage.md); the
+operator/developer guide — local run, configuration, stream ownership, error/retry mapping,
+integration tests and troubleshooting — is [`docs/storage/garage-s3.md`](docs/storage/garage-s3.md).
 The bucket is provisioned idempotently by
-[`scripts/garage-provision-bucket.sh`](scripts/garage-provision-bucket.sh) (`S10-02A`):
-create-or-verify through the container-local admin path (never the app's runtime
-credential), refuse a public bucket with a non-zero exit, re-runnable at any time
-— and the storage integration suite (`GarageS3AdapterIT`) pre-checks the bucket's
-existence and privacy before any test runs.
-
-The document-originals upload path is in code (`S10-02B`):
-`com.example.agentflow.knowledgebase.application.DocumentObjectStorageService` — the storage
-service on top of the contract. It takes the verified tenant, the server-issued `documentId`, the
-optimistic-lock `version` of the `documents` row and the streamed payload (never a bucket, key or
-client filename), validates the inputs, generates the tenant-scoped key through the
-`DocumentObjectKey` builder, transfers the stream to the `ObjectStoragePort` (never the adapter)
-and returns the verified `ObjectReference` — bucket, key, content type, size and the computed
-SHA-256 of the stored bytes. The declared checksum is verified against that computed digest before
-the reference is returned; stream ownership stays caller-owned; failures propagate as the typed
-`ObjectStorageException` taxonomy.
-The contract is in code (`S07-06B`): `ObjectStoragePort` and the value types
-(`ObjectReference`, `ObjectMetadata`, `CreateObjectRequest`, `OpenedObject`,
-`ObjectListPage`, `DeleteResult`) plus the `ObjectStorageException` +
-`ObjectStorageErrorCode` failure taxonomy, in `com.example.agentflow.storage`;
-the Garage adapter's `put`, `get`, `head`, `list` and `delete` paths are in code
-(`S07-06C`/`S07-06D`/`S07-06E`): `GarageS3Adapter` (`com.example.agentflow.storage.adapter`, bound to
-the configured bucket) streams the caller's stream through a bounded, checksum-verified reader,
-carries the computed `sha256` + actual size in the returned reference and stamps the declared
-checksum on the object as `checksum-sha256` metadata, deterministically overwriting the
-same key on repeat `put`; `get` hands the SDK's lazy body stream to the caller (never buffers it),
-builds the metadata from the eagerly-parsed headers — requiring the stored `checksum-sha256` — and
-releases the stream on success/failure/cancellation; `head` reports presence without throwing
-(a missing key yields `Optional.empty()`) with the same stored-checksum anchor; `list` pages over a
-server-side prefix (1–100 per page, cursor passed through to the provider) with one `listObjectsV2`
-call plus one bounded per-item `headObject` — the only honest source of the reference's
-`contentType`/`sha256` — and requires a strictly ascending page; `delete` is idempotent
-(`DELETED` on a present object, `ALREADY_ABSENT` on a missing one, never a failure, never opens
-content). Every operation classifies failures through one shared `mapFailure` mapper (`S07-06F`) —
-a deterministic rejection, a typed miss, an SDK timeout, a throttling/`429`/`5xx`, a `401`/`403`,
-a model-level `400`, a `408`/`504` or a transport fault; only `UNAVAILABLE`/`TIMEOUT` are retryable
-(the retry loop itself lives in the bounded wired client, `StandardRetryStrategy` with
-`max-retry-attempts + 1` attempts, bounded connect/socket timeouts — never in the adapter) and the
-provider's request/correlation id, when supplied, is preserved on the exception
-(`ObjectStorageException.requestId()`), never fabricated. The §9-equivalent
-integration/contract suite is in code (`S07-06H`): `GarageS3AdapterIT` runs the
-full contract scenario set — put/get/head/list/delete paths, streaming, metadata, a
-missing object, repeat operations, different-content replace, stream-ownership on
-success and failure, invalid credentials (never a canary that leaks), the
-network-timeout classification — against the real pinned Garage image (the same one
-the Compose stack runs), with a best-effort sweep of every `it/` prefix after the
-run.
-
-The observability wiring lands with `S07-06I`:
-
-- `GarageS3Adapter` wraps every contract operation in a bounded metering
-  wrapper — `agentflow.storage.operation.total` (counter, `operation` closed set +
-  `result` closed set), `agentflow.storage.operation.errors.total` (counter,
-  `operation`) and `agentflow.storage.operation.latency.seconds` (timer,
-  `operation` + `result`, percentiles-histogram opt-in via `application.yml`) —
-  registered on the shared meter registry, with bounded labels only (no tenant /
-  key / filename / identifier, never a secret). A missing object (`head` →
-  `Optional.empty()`, `delete` → `ALREADY_ABSENT`) is a successful outcome — it
-  never increments the errors counter. A `null` registry (the no-observability /
-  standby path) makes the metering a silent no-op.
-- `StorageHealthIndicator` probes the Garage endpoint with a bounded single-key
-  list request (`maxKeys=1`, no prefix, no content read) and reports `UP` / `DOWN`
-  with a fixed safe detail (never the endpoint, bucket, request id or exception
-  class). Like the Redis `cache` group, it is deliberately excluded from the
-  readiness/liveness probes — a down Garage is an operator observation on
-  `/health`, never a pod re-routing signal. Both sides of the wiring are gated on
-  the same opt-in condition as the adapter (`agentflow.storage.enabled=true`) and
-  carry no credential field.
-- **Runtime roles that reach Garage:** the API deployment (document catalog/metadata
-  over `/api/v1`), the ingestion-worker deployment (document payloads via the
-  `DocumentPayloadStore` path) and the workflow-worker deployment (checkpoint
-  payloads) — all three drive consumers of `storage` (`knowledgebase → storage`,
-  `workflowexecution → storage`). The `agentflow-mcp-lab` service never reaches
-  Garage (read-only fixture, no JDBC/driver), and this is the same set the `S15-25`
-  NetworkPolicy gates.
-
-The rules every object flow obeys (fixed in
-[`ADR-024`](docs/adr/ADR-024-object-storage.md)):
-
-- **Key generation is server-side.** Keys are generated from server-issued
-  identifiers (`documents/<tenantId>/<documentId>[.<ext>]`,
-  `checkpoints/<tenantId>/<runId>/<stepRunId>[.<ext>]`); the extension is a
-  content-type hint from a closed whitelist, never a path segment; a
-  client-supplied key is a contract violation.
-- **Tenant authorization stays in the owning module.** `storage` never derives
-  or checks tenant scope — the consuming application service authorizes against
-  its PostgreSQL row (`(tenantId, resourceId)`) before the port is called; the
-  adapter only moves bytes. The adapter is not a tenant-authorization mechanism —
-  it never sees or checks `tenantId`.
-- **Credentials and public access.** The runtime credential
-  (`AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `_SECRET_KEY`) is least-privilege —
-  read/write/head/list/delete on the configured bucket only — and is never used
-  for administrative operations (bucket/key creation, rotation, policies —
-  those are operator-driven, out of the app). It never reaches object metadata,
-  logs, traces or Kafka; no public-access knob exists in the config, so public
-  access can never be opted in. See
-  [`docs/architecture/object-storage.md`](docs/architecture/object-storage.md) §11.2 and
-  [ADR-024](docs/adr/ADR-024-object-storage.md) rule 4/5.
-- **Checksum verification.** Every `put` verifies the declared `sha256` and
-  `contentLength` against the actual bytes (`INVALID_REQUEST` on mismatch); a
-  consumer re-verifies the checksum at read before trusting the content. The
-  checksum + size live in the metadata row, never in the object.
-- **Streaming, never heap.** `put` consumes a caller stream (bounded chunks,
-  never `readAllBytes()`); `get` returns a caller-owned stream; `head`/`list`/
-  `delete` never open content. Bounded-memory is a contract requirement.
-- **Never logged.** Credentials, object content, document text, prompts and
-  unrestricted keys are forbidden in logs, metrics, traces and responses —
-  logs/metrics stay on bounded labels (no `tenantId`, `documentId`, object key).
-
-Upload is object-then-metadata-row (the row is committed, with the outbox
-record, only after the object is stored and verified) and delete is
-object-then-terminal (`DELETED` is entered only after a successful object
-delete) — see [`ADR-024`](docs/adr/ADR-024-object-storage.md) for the full
-consistency/security/lifecycle policy. Orphan objects are reconciled by a
-scheduled operator-visible sweep (`S10-02F`), never blind deletion;
-retention is consumer-owned.
-
-The configuration is the typed `agentflow.storage.*` group — `@Validated`
-`@ConfigurationProperties` in `StorageProps` (bound at startup):
-
-- `enabled` — default `false`. The client is **opt-in**: with the storage profile
- /role disabled, nothing in the group is required and no S3 client is wired.
-- `endpoint` — environment-specific; supplied per profile (local / kubernetes),
-  never hardcoded. Required **only when enabled**; the S3 client (built in
-  `S07-06A`, wired as a singleton by `StorageClientConfiguration`) is created
-  from this group.
-- `bucket` — default `agentflow`, matching the Garage bucket in `infra/compose`.
-- `region` — default `garage` (Garage serves on region `garage`).
-- `path-style-addressing` — default `true` (path-style SigV4, the Garage default).
-- `connection-timeout-seconds` / `request-timeout-seconds` — default 5 / 30,
-  both `>= 1`.
-- `max-retry-attempts` — default 3, `>= 0`.
-- Public access is not configurable — the group carries no public-access
-  knob; the bucket is private and an object is never addressable through a
-  public or anonymous URL (an unknown `agentflow.storage.*` key is ignored,
-  so the bucket stays private).
-
-The S3 credentials (`AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` /
-`AGENTFLOW_OBJECT_STORAGE_SECRET_KEY`) come from the environment only, never
-from configuration, properties or source (invariant 8); nothing in the typed
-group carries a credential field, so a secret can never be bound into config,
-logged or dumped by a properties export. A missing credential while the profile
-is enabled fails startup with a clear `IllegalStateException` (never a silent
-run). The git-ignored local `.env` provides the localhost defaults — see
-[`.env.example`](.env.example).
-
-## Tests
-
-The [`docs/testing/README.md`](docs/testing/README.md) is the test strategy: the levels
-(unit / module / contract / Testcontainers / E2E / failure / security / load), the gate commands,
-the fixture rules and the fake provider — the map, anchored to what runs today.
-
-- `./gradlew check` — unit tests, the module-boundary and no-cycles architecture gates, the formatting gate (`spotlessCheck`) and the OpenAPI contract gate. Runs without Docker.
-- `./gradlew integrationTest` — Testcontainers suites on the real PostgreSQL/pgvector, Kafka, Redis, Keycloak and Garage images (the same images the Compose profiles pin) — the Garage suite (`GarageS3AdapterIT`) runs the §9-equivalent contract suite against the pinned Garage image. The identity security suite is two tiers: `SecurityFilterChainTest` (fast, `src/test`, locally-signed JWT) proves the HTTP boundary, while `KeycloakRealmContractTest` and `RealJwtDecoderTest` (`src/integrationTest`, real Keycloak) prove the realm contract and the production JWT decoder — see `docs/security/authentication-authorization.md`.
-
-The unit/integration split is explicit: `integrationTest` runs a separate source set (`src/integrationTest`), and the fast `test` gate additionally excludes `*IT` classes so a test class is one tier and never both. The integration tier is designed for stability, not first-minute luck:
-
-- **Per-class containers** — every integration-test class declares its own container (via `@Container` + `@Testcontainers`, or a manual `@BeforeAll`/`@AfterAll` pair), so no class shares a container lifecycle with another.
-- **Per-test isolation, no flat sleeps** — tests seed only the rows/keys they need: rows tagged by per-test random UUIDs, or (benchmarks, Redis suites) rows/keys that are deleted or flushed in `@AfterEach`/`@AfterAll`; pool connections are closed in `@AfterEach` rather than steered through a key-scoped reset.
-- **Readiness over sleeps** — waiting for an asynchronous condition is expressed as an explicit poll with a deadline and a real assertion (a bounded loop that fails with the state it saw), not a flat sleep with a hoped-for wait.
-- **Data isolation** — Kafka topics are freshly created per test (or per class) and message/outbox assertions are made against freshly seeded identifiers, never against a shared broker state.
+[`scripts/garage-provision-bucket.sh`](scripts/garage-provision-bucket.sh) (`S10-02A`).
+Configuration is the typed `agentflow.storage.*` group — **opt-in** (`enabled` defaults to
+`false`; nothing in the group is required while disabled); the S3 credentials
+(`AGENTFLOW_OBJECT_STORAGE_ACCESS_KEY` / `AGENTFLOW_OBJECT_STORAGE_SECRET_KEY`) come from the
+environment only, never from configuration, properties or source.
 
 ## Load testing
 
 The create-run/status-polling k6 scenario (`S14-12`) measures the API path — `POST /api/v1/runs` (202) and `GET /api/v1/runs/{runId}` (200) until a run reaches a terminal state or the polling horizon elapses — with a fixed dataset (one pinned workflow id, a fixed payload, unique per-run idempotency keys) and a machine-readable `--summary-export` JSON. It calls no LLM.
 
-Prerequisite: the API running (`./gradlew :apps:agentflow-app:bootRun --args='--spring.profiles.active=local'`) with an **active workflow** in the local database (the HTTP API has no version-create endpoint — a draft is created through the service layer or an integration test) and a local `tenant-a-member` token (local dev is authenticated; the token is minted with `scripts/get-user-token.py` and passed through the environment — see [`docs/load-tests/README.md`](docs/load-tests/README.md) "Get a token").
+Prerequisite: the API running (`./gradlew :apps:agentflow-app:bootRun --args='--spring.profiles.active=local'`) with an **active workflow** in the local database (the shipped seed pattern: `POST /api/v1/workflows` → `POST .../{workflowId}/versions` → `POST .../versions/{versionId}/activate` — `scripts/e2e-happy-path.sh` phase 3 exercises exactly this path) and a local `tenant-a-member` token (local dev is authenticated; the token is minted with `scripts/get-user-token.py` and passed through the environment — see [`docs/load-tests/README.md`](docs/load-tests/README.md) "Get a token").
 
 ```bash
 mkdir -p docs/load-tests/results
