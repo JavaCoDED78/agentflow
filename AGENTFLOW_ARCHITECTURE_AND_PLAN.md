@@ -2724,6 +2724,21 @@ agentflow/
 Результат: каждая находка исправлена в изменении своего модуля-владельца либо получила явное решение с обоснованием (devlog + документация модуля-владельца); тихих остатков нет.
 Приёмка: все пять находок закрыты или явно отложены с причиной; изменения вне docs/ проходят `./gradlew check --rerun-tasks`; docs/CHANGELOG обновлены в том же изменении.
 
+### S16-32 — AccessMatrix coverage: GET /api/v1/documents/{documentId} (P2)
+Действия: зарегистрировано по итогам S16-09 (отсрочено до release-gate triage S16-18 по D3=1): endpoint `GET /api/v1/documents/{documentId}` (`DocumentStatusController`) не имеет правила в AccessMatrix и попадает под `anyRequest().authenticated()` — аутентифицирован + tenant-scoped на уровне репозитория, не bypass; нюанс покрытия матрицы (docs/security/dev-bypass-audit.md, секция Registered follow-ups / optional candidates). Добавить endpoint в AccessMatrix (код + docs/security/authentication-authorization.md) либо зафиксировать явное решение, почему endpoint остаётся вне матрицы, с тест-пином решения.
+Результат: каталог AccessMatrix и инвентарь endpoint'ов описывают одну реальность; решение задокументировано.
+Приёмка: строка матрицы существует (или явное решение об исключении с причиной); тихих разрывов между инвентарём endpoint'ов и матрицей нет; `./gradlew check` зелёный; docs обновлены в том же изменении.
+
+### S16-33 — Helm values-local tag hygiene: image.tag "local" против комментария о пиннинге (P2)
+Действия: зарегистрировано по итогам S16-09 (отсрочено до release-gate triage S16-18 по D3=1): дефолтный render Helm несёт `image.tag: "local"` против комментария «pinned at the release tag / digest» (`infra/helm/agentflow/values.yaml:26-30`) — гигиена деплоймента, не security bypass (optional candidate аудита). Привести дефолтный render в соответствие с комментарием либо исправить комментарий + задокументировать local-only намерение; путь пиннинга на release-tag не менять.
+Результат: values.yaml и его комментарий описывают одну реальность; clean-room/helm-гейты зелёные.
+Приёмка: `scripts/check-helm-*.sh` проходят; rendered tag соответствует задокументированному намерению; docs обновлены в том же изменении.
+
+### S16-34 — check-dev-bypasses.sh: проверка непустого scope проверяемых файлов (P2)
+Действия: зарегистрировано по итогам S16-09 (отсрочено до release-gate triage S16-18 по D3=1): правила 1/2/4 не проверяют непустой scope проверяемых файлов — сломанный pathspec мог бы тихо обнулить правило, пока explicit-path self-test проходит (сегодня митигация: per-rule file counts печатаются на каждом прогоне; правило 3 падает на отсутствующем compose-файле) — optional candidate аудита. Добавить assert непустого scope на правило (нулевое число проверенных файлов = fail) + planted empty-pathspec probe в `--self-test`.
+Результат: тихо обнулённое правило невозможен; self-test гейта пиннит assert.
+Приёмка: `scripts/check-dev-bypasses.sh --self-test` детектит planted empty-scope probe; zero-file прогон падает; CI-гейт зелёный.
+
 **Release gate Sprint 16:** другой разработчик запускает проект с чистого состояния, воспроизводит сценарий, проверяет security/recovery и видит end-to-end trace.
 
 ---
