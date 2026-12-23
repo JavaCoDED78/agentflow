@@ -1,0 +1,31 @@
+{
+  "status": "pending-build",
+  "tag": "v0.9.4-rc.1",
+  "commit": null,
+  "image": "agentflow:v0.9.4-rc.1",
+  "image_config_digest": null,
+  "oci_labels": {
+    "revision": null,
+    "version": null,
+    "created": null
+  },
+  "jar_sha256": null,
+  "sbom_files": [
+    {
+      "path": "release/v0.9.4-rc.1/sbom-fs.cdx.json",
+      "target": "fs",
+      "sha256": null,
+      "size_bytes": null
+    },
+    {
+      "path": "release/v0.9.4-rc.1/sbom-image.cdx.json",
+      "target": "image",
+      "sha256": null,
+      "size_bytes": null
+    }
+  ],
+  "trivy_version": "0.76.2",
+  "build_command": null,
+  "created_utc": null,
+  "generated_by": "scripts/build-release-image.sh"
+}

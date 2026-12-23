@@ -139,5 +139,6 @@ non-jakarta `swagger-annotations` excluded) rather than waived — see
 appears later, the same rule holds: fix it, or record a justified, unexpired, human-approved waiver.
 An agent never adds a waiver. The container scan is live with the `S15-01` image (the job always runs;
 the dormant-until-Dockerfile guard was removed as GitHub does not support
-`hashFiles` in a job-level `if`). SBOM (CycloneDX) is
-not in this task's scope.
+`hashFiles` in a job-level `if`). SBOM (CycloneDX) is not part of the CI scan gate; the
+release build produces it (`scripts/build-release-image.sh`, S16-16 — the procedure is
+documented in `docs/deployment/release.md`).

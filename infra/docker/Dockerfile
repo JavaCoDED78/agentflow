@@ -43,8 +43,22 @@ RUN ./gradlew :apps:agentflow-app:bootJar --no-daemon
 # Runtime stage: the JRE plus the single executable jar, run as a non-root user.
 FROM eclipse-temurin:25-jre@sha256:4ed132f6832e9804b123e89a849a7b4502756ae64a4ee08ebab939d9d5d0a9fa
 
+# Release identity (S16-16): scripts/build-release-image.sh injects the commit
+# SHA, the release tag and the build timestamp through these stage-scoped build
+# args, so a release image carries its own image <-> commit correspondence as
+# OCI labels. The empty defaults keep every non-release build (CI's
+# agentflow:ci, local builds, clean-room scripts) building with the SAME
+# command — the LABEL line itself changes, so a one-time layer-cache
+# invalidation for this stage is expected; the build COMMAND stays compatible.
+ARG VCS_REVISION=""
+ARG VCS_VERSION=""
+ARG VCS_CREATED=""
+
 LABEL org.opencontainers.image.title="agentflow-app" \
       org.opencontainers.image.description="AgentFlow modular monolith: api / workflow-worker / ingestion-worker roles from one image" \
+      org.opencontainers.image.revision="${VCS_REVISION}" \
+      org.opencontainers.image.version="${VCS_VERSION}" \
+      org.opencontainers.image.created="${VCS_CREATED}" \
       org.opencontainers.image.source="https://github.com/JavaCoDED78/agentflow"
 
 # Temporary CVE remediation (CVE-2026-136270, HIGH): the digest-pinned Temurin
