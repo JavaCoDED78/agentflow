@@ -2138,3 +2138,32 @@ and the real tree green (`--self-test`); 1 — a violation (normal mode prints
 file:line + the rule + a one-line remediation hint; self-test mode prints the
 failed expectation); 2 — usage error. The same gate runs in the CI
 `dev-bypass-gate` job (`.github/workflows/security.yml`).
+
+## `build-release-image.sh` (S16-16)
+
+The release image build + SBOM + manifest record — the S16-16 release tooling. It builds
+`agentflow:<TAG>` from a **clean checkout at the tag** (the clean-tree guard plus the recorded
+commit SHA are the "image <-> commit" acceptance guarantee), stamps the image with the OCI
+release identity labels (`revision`/`version`/`created` via the Dockerfile's stage-scoped build
+args — empty defaults keep every other build command unchanged), reads the labels back with
+`docker inspect` inside the script (the readback is the acceptance evidence, not the build's
+exit code), and records the publication manifest + two CycloneDX SBOMs under `release/<TAG>/`:
+
+```bash
+bash scripts/build-release-image.sh v0.9.4-rc.1
+```
+
+Prerequisites: the Docker daemon up; a clean git checkout at the target tag (a worktree at the
+tag — detached HEAD fine, no branch name assumed); no trivy installation required — the binary
+is resolved from `$TRIVY_BIN`, then PATH, then a pinned download
+(`trivy_0.76.2_windows-64bit.zip` into `$LOCALAPPDATA/trivy`, the downloaded version must equal
+the pin — the pin is the contract).
+
+What it produces: the labeled image `agentflow:<TAG>`; `release/<TAG>/manifest.json` (commit,
+image **config** digest — no registry push exists, so there is no registry manifest digest —
+jar sha256, per-SBOM sha256 + size, build command, timestamps); `sbom-fs.cdx.json` +
+`sbom-image.cdx.json`. An SBOM over ~10 MB is recorded with its size + a follow-up warning,
+never a failure. The script performs no git write, no push, no tag creation, no registry push,
+and writes no log file (the orchestrator captures stdout/stderr). The full procedure —
+publication order, immutability rules, the manifest schema — is
+[docs/deployment/release.md](../docs/deployment/release.md).

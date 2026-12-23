@@ -26,7 +26,7 @@ apiVersion: v2
 name: agentflow
 version: 0.9.0
 # Application version the chart targets; bump with the app, never floats on `latest`.
-appVersion: "0.1.0"
+appVersion: "0.9.4-rc.1"
 description: AgentFlow — one image, three role Deployments + a controlled migration Job + an API-only Ingress + fail-closed NetworkPolicies (api / workflow-worker / ingestion-worker), one least-privilege ServiceAccount per role.
 keywords:
   - agentflow

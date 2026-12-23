@@ -418,6 +418,7 @@ record is `docs/testing/kubernetes-clean-room-report.md`. The Compose-side count
 
 - [`../runbooks/deployment.md`](../runbooks/deployment.md) — the deployment/upgrade runbook (S15-18): image update, migration ordering, rollback limitations, forward fixes, never-do list
 - [`configuration.md`](configuration.md) — the full configuration reference: required keys, defaults, secret fields, Helm values surface
+- [`release.md`](release.md) — the release-tag procedure (S16-16): tag, immutable image build, pinned-trivy SBOM, the manifest record, the build-after-merge sequencing
 - [`infra/helm/README.md`](../../infra/helm/README.md) — the chart contract: roles, budgets, probes, secrets, ingress, service accounts, network policies, the migration Job
 - [`infra/helm/keycloak/README.md`](../../infra/helm/keycloak/README.md) — the demo-cluster Keycloak chart contract (S15-21): the realm import, the Secret surface, the NetworkPolicy, the prod-like escape hatch
 - [`infra/helm/garage/README.md`](../../infra/helm/garage/README.md) — the demo-cluster Garage chart contract (S15-22): the single-node profile, the PVC envelopes, the probes, the Secret-name-only reference, the NetworkPolicy
