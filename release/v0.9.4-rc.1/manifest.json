@@ -1,31 +1,31 @@
 {
-  "status": "pending-build",
+  "status": "built",
   "tag": "v0.9.4-rc.1",
-  "commit": null,
+  "commit": "0a09df7d0d472f3b0bb956e054d0a562aad4aa3d",
   "image": "agentflow:v0.9.4-rc.1",
-  "image_config_digest": null,
+  "image_config_digest": "sha256:4ca352acf620cd0bf75641d5a980e1a2afaacd4e3f1da8c081d1deeaebefb032",
   "oci_labels": {
-    "revision": null,
-    "version": null,
-    "created": null
+    "revision": "0a09df7d0d472f3b0bb956e054d0a562aad4aa3d",
+    "version": "v0.9.4-rc.1",
+    "created": "2026-12-23T07:55:08Z"
   },
-  "jar_sha256": null,
+  "jar_sha256": "84c74c0a2b30325796eddb161dd91c3642b8c8123436794066cf19311493b0f3",
   "sbom_files": [
     {
       "path": "release/v0.9.4-rc.1/sbom-fs.cdx.json",
       "target": "fs",
-      "sha256": null,
-      "size_bytes": null
+      "sha256": "746d752690c33c1fb571646fb3f23698fcce8701a30d5cf3b6d5a88f476f8f06",
+      "size_bytes": 242947
     },
     {
       "path": "release/v0.9.4-rc.1/sbom-image.cdx.json",
       "target": "image",
-      "sha256": null,
-      "size_bytes": null
+      "sha256": "9538863d989e539146c95b829f01d628536378dc1754984463fd40bee2420fd4",
+      "size_bytes": 513618
     }
   ],
   "trivy_version": "0.76.2",
-  "build_command": null,
-  "created_utc": null,
+  "build_command": "docker build -t agentflow:v0.9.4-rc.1 -f infra/docker/Dockerfile --build-arg VCS_REVISION=0a09df7d0d472f3b0bb956e054d0a562aad4aa3d --build-arg VCS_VERSION=v0.9.4-rc.1 --build-arg VCS_CREATED=2026-12-23T07:55:08Z .",
+  "created_utc": "2026-12-23T07:55:08Z",
   "generated_by": "scripts/build-release-image.sh"
 }
