@@ -2739,6 +2739,12 @@ agentflow/
 Результат: тихо обнулённое правило невозможен; self-test гейта пиннит assert.
 Приёмка: `scripts/check-dev-bypasses.sh --self-test` детектит planted empty-scope probe; zero-file прогон падает; CI-гейт зелёный.
 
+### S16-35 — AccessMatrix coverage: four uncovered endpoints (P2)
+Контекст: инвентарь S16-32 (20 endpoint'ов, 16 покрыто) доказал, что четыре endpoint'а молча падают на `anyRequest().authenticated()` без permission-gate: у них нет правила в AccessMatrix, а ближайшие `/*`-правила их не спасают, потому что `*` в `PathPatternRequestMatcher` (Spring Security 7.1.3) соответствует ровно одному сегменту (только `GET /runs/{id}/attempts` формально «затенён» `GET /runs/*`; у остальных нет wildcard-правила на свой метод вообще): `POST /api/v1/runs` (WorkflowRunController), `POST /api/v1/workflows/{workflowId}/validate` (WorkflowDefinitionController), `GET /api/v1/runs/{runId}/attempts` (WorkflowRunController), `POST /api/v1/runs/{runId}/cancel` (WorkflowRunController).
+Действия: решить permission-mapping для каждого (например `RUN_EXECUTE` / `WORKFLOW_WRITE` против `WORKFLOW_READ` — policy-решение, не механика), добавить правила в AccessMatrix + denial-пины в AccessMatrixTest и SecurityFilterChainTest, добавить completeness-guard (статический gate-скрипт или test-time enumeration), чтобы новые endpoint'ы не попадали в матрицу молча.
+Результат: AccessMatrix, тесты, docs/security/permissions.md.
+Приёмка: каждый endpoint инвентаря имеет явное правило AccessMatrix или зафиксированное исключение; guard падает в CI на unmapped endpoint.
+
 **Release gate Sprint 16:** другой разработчик запускает проект с чистого состояния, воспроизводит сценарий, проверяет security/recovery и видит end-to-end trace.
 
 ---
