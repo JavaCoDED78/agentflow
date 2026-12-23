@@ -415,3 +415,11 @@ allowlist entry documents WHY the hit is not a violation.
   but does not create it.
 - The S16-08 registered limitations stay registered there; this audit names
   them as context only.
+
+## Correction (S16-32, 2026-12-23)
+
+The candidate-2 claim above was incorrect at writing time — the rule existed
+since `6b0568d` (2026-12-11, S16-02) and was present at the audit commit
+`d6fb4e1`; verified fresh by S16-32 (`AccessMatrix.java:106`;
+`SecurityFilterChainTest:542`). The original candidate text is preserved
+verbatim above; this note corrects the claim, not the record.
