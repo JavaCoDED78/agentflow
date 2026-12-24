@@ -22,7 +22,7 @@ env; the API role carries **no** consumer flag, so it never starts a worker. Sec
 
 ```text
 Chart.yaml          chart metadata (apiVersion v2)
-values.yaml         defaults — per-role flags/replicas/resources/secretRefs, no secrets
+values.yaml         defaults — per-role flags/replicas/resources/secretRefs, no secrets; the default image tag is the local-dev "local" — a real deploy pins it via --set image.tag / image.digest
 values-local.yaml   local kind-cluster overlay (image tag local, one name-only secretRef per role, ingress disabled and migration Job enabled)
                      networkPolicies stay enabled — the local kind cluster carries no ingress controller, so the
                      policies render deny-all ingress exactly like the default render

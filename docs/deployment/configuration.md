@@ -87,7 +87,7 @@ runtime check: the chart knows nothing about your values at `helm lint` time.
 | Value | Required | Default | What it does |
 |---|---|---|---|
 | `image.repository` | **required** | — | The OCI image (the one AgentFlow artifact — no per-role image) |
-| `image.tag` | **required** | — | The image tag — pin it or **the digest** (`image.digest` — wins over the tag), never `latest` |
+| `image.tag` | **required** | — | The image tag — pin it or **the digest** (`image.digest` — wins over the tag), never `latest`. The chart default is the local-dev tag `local`; override it for any real deployment |
 | `image.digest` | optional | `""` | sha256 pin — preferred for production |
 | `image.pullPolicy` | optional | `IfNotPresent` | never `Always` in production (no extra pulls per rollout) |
 | `image.pullSecrets` | optional | `[]` | e.g. private-registry credentials — **names only, never bodies** |
