@@ -20,7 +20,7 @@ The "with cache" side of the comparison **cannot be measured honestly**: no cach
 
 Same scenario (`create-run-status.k6.js`, `constant-vus`, default tick, fixed dataset, unique idempotency key, no LLM, `api`-only profile with no worker), same frozen environment (Windows 11 `10.0.26300`, 12 threads, ≈32 GiB RAM, Temurin JDK 25.0.4.1+1, Spring Boot 4.1.1, bootRun, HikariCP default 10, Redis up but **0 keys** — the endpoint is uncached), same methodology (S14-13/S14-14). Numbers are read directly from the exports — the console line of a run is never the evidence.
 
-**Post-fix exports (S14-15, the current code — the tree's `HEAD`):** [`s14-15-final-5/40/60.summary.json`](results/s14-15-final-5.summary.json)
+**Post-fix exports (S14-15, the current code — the tree's `HEAD`):** `s14-15-final-5/40/60.summary.json` (local-only exports — the `results/` directory is gitignored)
 
 | VU count | poll med | poll avg | poll p95 | poll max |
 |---|---|---|---|---|
@@ -28,7 +28,7 @@ Same scenario (`create-run-status.k6.js`, `constant-vus`, default tick, fixed da
 | 40 VUs | 10.3 ms | 12.7 ms | **29.0 ms** | 96.1 ms |
 | 60 VUs | 11.1 ms | 14.0 ms | **39.7 ms** | 158.6 ms |
 
-**Pre-fix sweep exports (S14-14, 8 runs):** [`s14-14-sweep-*.summary.json`](results/) — the p99 evidence
+**Pre-fix sweep exports (S14-14, 8 runs):** `s14-14-sweep-*.summary.json` — the p99 evidence
 
 | Run | VUs | poll p95 | poll p99 | poll max |
 |---|---|---|---|---|
