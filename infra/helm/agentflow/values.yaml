@@ -23,8 +23,8 @@
 # --from-literal=AGENTFLOW_REDIS_PASSWORD=...). The keys are documented in
 # infra/helm/README.md; the render gate (helm lint + helm template) never requires them.
 
-# The one application image (infra/docker/Dockerfile). `tag` is pinned at the release tag /
-# digest; the local render fixture (values-local.yaml) uses "local". Never floats on `latest`.
+# The one application image (infra/docker/Dockerfile). The default `tag` ("local") is the local-dev
+# tag; real deploys pin at deploy time via --set image.tag / image.digest. Never floats on `latest`.
 image:
   repository: agentflow
   tag: "local"
