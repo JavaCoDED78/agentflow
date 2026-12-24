@@ -769,6 +769,27 @@ jobs:
         # see scripts/check-dev-bypasses.sh.
         run: bash scripts/check-dev-bypasses.sh
 
+  access-matrix-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. The gate is read-only over the checkout (bash +
+    # find + grep + sed; no helm, no python, no network, no Gradle).
+    name: access matrix completeness gate (S16-35)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Access matrix completeness gate
+        # The S16-35 completeness guard (D2=1, D3=1): every controller
+        # mapping under apps/agentflow-app/src/main/java must have a
+        # matching AccessMatrix rule, and every AccessMatrix rule must
+        # match a controller mapping — both directions, with the
+        # exception allowlist expected EMPTY. A new endpoint without a
+        # rule (or a stale rule) fails here instead of silently falling
+        # through to anyRequest().authenticated(). The gate's
+        # --self-test mode plants unmapped, stale-rule and empty-scope
+        # fixtures in a scratch dir and proves the gate fails on them.
+        # See scripts/check-access-matrix.sh.
+        run: bash scripts/check-access-matrix.sh
+
   dependency-scan:
     name: dependency vuln scan (trivy fs)
     runs-on: ubuntu-latest

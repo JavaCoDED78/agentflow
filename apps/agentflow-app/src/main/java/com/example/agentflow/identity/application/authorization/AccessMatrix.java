@@ -92,6 +92,28 @@ public final class AccessMatrix {
             // permission is introduced — D1). Cross-tenant reads stay masked 404 at the
             // application layer (invariant 1); the matrix gates the capability only.
             new EndpointRule("GET", API_V1 + "/runs/*/approvals", Permission.RUN_EXECUTE),
+            // S16-35: starting a run is the "create runs" half of the catalogue's
+            // run:execute permission — the same capability as the run-read family
+            // (no new permission is introduced). Cross-tenant masking stays at the
+            // application layer (invariant 1); the matrix gates the capability only.
+            new EndpointRule("POST", API_V1 + "/runs", Permission.RUN_EXECUTE),
+            // S16-35: reading a run's attempts is the read half of the catalogue's
+            // run:execute permission — the same run-scoped read capability as
+            // status/steps/result (no new permission is introduced). Cross-tenant
+            // reads stay masked 404 at the application layer (invariant 1); the
+            // matrix gates the capability only.
+            new EndpointRule("GET", API_V1 + "/runs/*/attempts", Permission.RUN_EXECUTE),
+            // S16-35: cancelling a run is the "cancel" half of the catalogue's
+            // run:execute permission — the same run capability as starting and
+            // reading a run (no new permission is introduced). Cross-tenant masking
+            // stays at the application layer (invariant 1); the matrix gates the
+            // capability only.
+            new EndpointRule("POST", API_V1 + "/runs/*/cancel", Permission.RUN_EXECUTE),
+            // S16-35: validating a workflow definition is a read-only preview —
+            // GraphValidationService writes nothing — so it is the catalogue's
+            // workflow:read permission, the same read capability as listing and
+            // reading definitions (no new permission is introduced).
+            new EndpointRule("POST", API_V1 + "/workflows/*/validate", Permission.WORKFLOW_READ),
             // S16-02: knowledge-base creation is a document write — the only KB-adjacent write
             // permission in the catalogue (no new permission is introduced for it).
             new EndpointRule("POST", API_V1 + "/knowledge-bases", Permission.DOCUMENT_WRITE),

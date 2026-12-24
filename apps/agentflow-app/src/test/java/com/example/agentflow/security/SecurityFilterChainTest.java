@@ -131,6 +131,9 @@ class SecurityFilterChainTest {
   private static final UUID KNOWLEDGE_BASE_ID =
       UUID.fromString("abcd1234-1234-5678-1234-567812345678");
 
+  /** The workflow id every workflow-validation request in this test carries (the path variable). */
+  private static final UUID WORKFLOW_ID = UUID.fromString("87654321-4321-8765-4321-876543214321");
+
   private String issuer;
 
   private String audience;
@@ -337,6 +340,69 @@ class SecurityFilterChainTest {
         baseUrl() + "/api/v1/ops/dlq/" + dlqId + "/redrive",
         HttpMethod.POST,
         new HttpEntity<>("{\"reason\": \"the security-boundary check\"}", headers),
+        String.class);
+  }
+
+  /**
+   * Sends a POST to {@code /api/v1/runs} (the create-run endpoint) with the given bearer token and
+   * a minimal JSON body carrying a workflow id, so the S16-35 run:execute permission check can be
+   * exercised through the HTTP boundary. Uses {@code exchange} so the {@code Authorization} header
+   * is actually transmitted.
+   */
+  private ResponseEntity<String> authorizedPostRun(String token) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    headers.setContentType(MediaType.APPLICATION_JSON);
+    return rest.exchange(
+        baseUrl() + "/api/v1/runs",
+        HttpMethod.POST,
+        new HttpEntity<>("{\"workflowId\": \"" + WORKFLOW_ID + "\"}", headers),
+        String.class);
+  }
+
+  /**
+   * Sends a GET to {@code /api/v1/runs/{runId}/attempts} (the attempt-history endpoint) with the
+   * given bearer token, so the S16-35 run:execute permission check can be exercised through the
+   * HTTP boundary. Uses {@code exchange} so the {@code Authorization} header is actually
+   * transmitted.
+   */
+  private ResponseEntity<String> authorizedGetRunAttempts(String token, UUID runId) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    return rest.exchange(
+        baseUrl() + "/api/v1/runs/" + runId + "/attempts",
+        HttpMethod.GET,
+        new HttpEntity<>(headers),
+        String.class);
+  }
+
+  /**
+   * Sends a POST to {@code /api/v1/runs/{runId}/cancel} (the cancel endpoint) with the given bearer
+   * token and an empty JSON body, so the S16-35 run:execute permission check can be exercised
+   * through the HTTP boundary. Uses {@code exchange} so the {@code Authorization} header is
+   * actually transmitted.
+   */
+  private ResponseEntity<String> authorizedPostCancelRun(String token, UUID runId) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    headers.setContentType(MediaType.APPLICATION_JSON);
+    return rest.exchange(
+        baseUrl() + "/api/v1/runs/" + runId + "/cancel",
+        HttpMethod.POST,
+        new HttpEntity<>("{}", headers),
+        String.class);
+  }
+
+  /**
+   * Sends a POST to {@code /api/v1/workflows/{workflowId}/validate} (the graph-validation endpoint)
+   * with the given bearer token and a minimal JSON body, so the S16-35 workflow:read permission
+   * check can be exercised through the HTTP boundary. Uses {@code exchange} so the {@code
+   * Authorization} header is actually transmitted.
+   */
+  private ResponseEntity<String> authorizedPostValidateWorkflow(String token, UUID workflowId) {
+    HttpHeaders headers = token == null ? new HttpHeaders() : bearer(token);
+    headers.setContentType(MediaType.APPLICATION_JSON);
+    return rest.exchange(
+        baseUrl() + "/api/v1/workflows/" + workflowId + "/validate",
+        HttpMethod.POST,
+        new HttpEntity<>("{}", headers),
         String.class);
   }
 
@@ -747,6 +813,116 @@ class SecurityFilterChainTest {
         authorizedRedrive(
             signWithRoles(testKey, issuer, audience, inFiveMinutes(), "ops:dlq"),
             UUID.randomUUID());
+
+    assertThat(response.getStatusCode())
+        .isNotEqualTo(HttpStatus.UNAUTHORIZED)
+        .isNotEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  // --- S16-35: the four endpoints that previously fell through to
+  // anyRequest().authenticated() are gated by matrix rules (run:execute for the three run
+  // endpoints, workflow:read for the read-only validate preview) ---
+
+  @Test
+  void run_execute_permission_is_required_for_create_run() throws Exception {
+    // S16-35: a token that holds only workflow:read is denied (403) on POST /api/v1/runs — before
+    // the fix any authenticated caller could create a run (no AccessMatrix rule, no wildcard
+    // rescue).
+    ResponseEntity<String> response =
+        authorizedPostRun(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:read"));
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void run_execute_permission_passes_the_security_layer_for_create_run() throws Exception {
+    // A token holding run:execute passes the security layer and reaches the controller (the
+    // database-free skeleton boot answers 503 from RunService — the repository is absent, S01-02);
+    // never a 401/403 at the secured chain.
+    ResponseEntity<String> response =
+        authorizedPostRun(signWithRoles(testKey, issuer, audience, inFiveMinutes(), "run:execute"));
+
+    assertThat(response.getStatusCode())
+        .isNotEqualTo(HttpStatus.UNAUTHORIZED)
+        .isNotEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void run_execute_permission_is_required_for_run_attempts() throws Exception {
+    // S16-35: a token that holds only workflow:read is denied (403) on
+    // GET /api/v1/runs/{runId}/attempts — the single-segment GET /runs/* rule never matched the
+    // two-segment path, so the attempt history was ungated.
+    ResponseEntity<String> response =
+        authorizedGetRunAttempts(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:read"), RUN_ID);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void run_execute_permission_passes_the_security_layer_for_run_attempts() throws Exception {
+    // A token holding run:execute passes the security layer and reaches the controller (the
+    // database-free skeleton boot answers 503 from RunService); never a 401/403 at the secured
+    // chain.
+    ResponseEntity<String> response =
+        authorizedGetRunAttempts(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "run:execute"), RUN_ID);
+
+    assertThat(response.getStatusCode())
+        .isNotEqualTo(HttpStatus.UNAUTHORIZED)
+        .isNotEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void run_execute_permission_is_required_for_run_cancel() throws Exception {
+    // S16-35: a token that holds only workflow:read is denied (403) on
+    // POST /api/v1/runs/{runId}/cancel — before the fix any authenticated caller could cancel a
+    // run.
+    ResponseEntity<String> response =
+        authorizedPostCancelRun(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:read"), RUN_ID);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void run_execute_permission_passes_the_security_layer_for_run_cancel() throws Exception {
+    // A token holding run:execute passes the security layer and reaches the controller (the
+    // database-free skeleton boot answers 503 from RunService); never a 401/403 at the secured
+    // chain.
+    ResponseEntity<String> response =
+        authorizedPostCancelRun(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "run:execute"), RUN_ID);
+
+    assertThat(response.getStatusCode())
+        .isNotEqualTo(HttpStatus.UNAUTHORIZED)
+        .isNotEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void workflow_read_permission_is_required_for_validate() throws Exception {
+    // S16-35: a token that holds only workflow:write is denied (403) on
+    // POST /api/v1/workflows/{workflowId}/validate — the validate preview is gated on
+    // workflow:read (D1=1, read-only preview), mirroring the sibling read pins.
+    ResponseEntity<String> response =
+        authorizedPostValidateWorkflow(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:write"),
+            WORKFLOW_ID);
+
+    assertThat(response.getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
+  }
+
+  @Test
+  void workflow_read_permission_passes_the_security_layer_for_validate() throws Exception {
+    // A token holding workflow:read passes the security layer and reaches the controller (the
+    // database-free skeleton boot answers 503 from GraphValidationService — the definition
+    // repository is absent, S01-02); never a 401/403 at the secured chain. No mock is needed: the
+    // real service guards on isWired() and answers 503 before any database access.
+    ResponseEntity<String> response =
+        authorizedPostValidateWorkflow(
+            signWithRoles(testKey, issuer, audience, inFiveMinutes(), "workflow:read"),
+            WORKFLOW_ID);
 
     assertThat(response.getStatusCode())
         .isNotEqualTo(HttpStatus.UNAUTHORIZED)

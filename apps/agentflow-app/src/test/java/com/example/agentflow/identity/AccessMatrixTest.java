@@ -197,6 +197,65 @@ class AccessMatrixTest {
     }
   }
 
+  @Test
+  void creating_a_run_requires_run_execute() {
+    // S16-35: starting a run (POST /api/v1/runs) is the "create runs" half of the
+    // catalogue's run:execute permission — no new permission is introduced.
+    // Cross-tenant masking stays at the application layer (invariant 1); the
+    // matrix gates the capability only.
+    AccessMatrix matrix = new AccessMatrix();
+
+    assertThat(find(matrix, "POST", "/api/v1/runs").requiredPermission())
+        .isEqualTo(Permission.RUN_EXECUTE);
+  }
+
+  @Test
+  void reading_a_runs_attempts_requires_run_execute() {
+    // S16-35: reading a run's attempts (GET /api/v1/runs/{runId}/attempts) is
+    // the read half of the catalogue's run:execute permission — the same
+    // run-scoped read capability as status/steps/result. No new permission is
+    // introduced. Cross-tenant reads stay masked 404 at the application layer
+    // (invariant 1); the matrix gates the capability only.
+    AccessMatrix matrix = new AccessMatrix();
+
+    assertThat(find(matrix, "GET", "/api/v1/runs/*/attempts").requiredPermission())
+        .isEqualTo(Permission.RUN_EXECUTE);
+  }
+
+  @Test
+  void cancelling_a_run_requires_run_execute() {
+    // S16-35: cancelling a run (POST /api/v1/runs/{runId}/cancel) is the
+    // "cancel" half of the catalogue's run:execute permission — the same run
+    // capability as starting and reading a run. No new permission is
+    // introduced. Cross-tenant masking stays at the application layer
+    // (invariant 1); the matrix gates the capability only.
+    AccessMatrix matrix = new AccessMatrix();
+
+    assertThat(find(matrix, "POST", "/api/v1/runs/*/cancel").requiredPermission())
+        .isEqualTo(Permission.RUN_EXECUTE);
+  }
+
+  @Test
+  void validating_a_workflow_definition_requires_workflow_read() {
+    // S16-35: validating a workflow definition (POST
+    // /api/v1/workflows/{workflowId}/validate) is a read-only preview —
+    // GraphValidationService writes nothing — so it is the catalogue's
+    // workflow:read permission, the same read capability as listing and
+    // reading definitions. No new permission is introduced.
+    AccessMatrix matrix = new AccessMatrix();
+
+    assertThat(find(matrix, "POST", "/api/v1/workflows/*/validate").requiredPermission())
+        .isEqualTo(Permission.WORKFLOW_READ);
+  }
+
+  @Test
+  void the_matrix_covers_twenty_endpoints() {
+    // S16-35: the four uncovered endpoints bring the matrix to twenty rules.
+    AccessMatrix matrix = new AccessMatrix();
+
+    assertThat(matrix.rules()).hasSize(20);
+  }
+
   private static EndpointRule find(AccessMatrix matrix, String method, String path) {
     return matrix.rules().stream()
         .filter(rule -> rule.method().equals(method) && rule.pathPattern().equals(path))
