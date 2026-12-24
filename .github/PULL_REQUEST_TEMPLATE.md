@@ -37,6 +37,7 @@ sprint gate for the selected task.
 - [ ] Docs (`docs/`) updated or `N/A`
 - [ ] CHANGELOG updated or `N/A`
 - [ ] Contracts (OpenAPI / JSON Schema / AsyncAPI) updated or `N/A`
+- [ ] Documentation checklist walked where docs changed (`docs/documentation-checklist.md`) or `N/A`
 
 ## Verification
 <!--

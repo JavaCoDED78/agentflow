@@ -19,12 +19,13 @@
 - Versions are SemVer (`MAJOR.MINOR.PATCH`); git tags are `v`-prefixed (e.g. `v0.9.4-rc.1`) and
   **immutable** — a tag is never re-tagged or moved (see [Immutability rules](#immutability-rules)).
 - A `-rc.N` suffix marks a **pre-release** of the version it names: `v0.9.4-rc.1` is a release
-  candidate of 0.9.4 until the documentation gate (S16-19) lands — S16-18 landed 2026-12-23
-  (CONDITIONAL). An RC tag never claims a reviewed release the sprint has not done.
+  candidate of 0.9.4 — the documentation gate (S16-19) landed 2026-12-24; S16-18 landed
+  2026-12-23 (CONDITIONAL). An RC tag never claims a reviewed release the sprint has not done.
 - First-tag precedent: `v0.9.4-rc.1` is the first tag in the repository's history (the repo
   carried no tags before 2026-12-23); it sets the format precedent every later tag follows.
-- Promotion path: after S16-19 lands (S16-18 landed 2026-12-23 — CONDITIONAL), a final `v0.9.4`
-  tag — or `v0.9.4-rc.2` if changes land in between. Always a NEW tag; never move an existing one.
+- Promotion path: after S16-19 landed (2026-12-24), a final `v0.9.4` tag — or `v0.9.4-rc.2` if
+  changes land in between. Always a NEW tag; never move an existing one.
+  The pre-release documentation gate (S16-19) is [documented in the documentation checklist](../documentation-checklist.md).
 
 ## Version-string mapping
 

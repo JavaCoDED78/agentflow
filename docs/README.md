@@ -31,6 +31,7 @@ docs/
 ├── product-scope.md                   ← MVP boundaries, v1 persona, in/out of scope
 ├── roadmap-v2.md                      ← v2 backlog: deferred optional work, priority + hypothesis (S16-17)
 ├── release-readiness.md               ← release-gate readiness verdict: the final-matrix walk with command/evidence + evidence labels + the accepted gaps + the derived CONDITIONAL verdict (S16-18)
+├── documentation-checklist.md         ← pre-release documentation verification gate: automated rules + manual procedures (S16-19)
 ├── domain-glossary.md                 ← shared terms, one concept one name
 ├── usage-and-costs.md                   — tokens, prices, cost budgets, reservation lifecycle, DLQ inspection/redrive (S12-15)
 ├── adr/                               ← architecture decision records
@@ -163,6 +164,7 @@ documentation, `contracts/` holds machine-readable integration contracts.
 | Release-tag procedure (tag, immutable image build, pinned-trivy SBOM, the manifest record, build-after-merge sequencing) | `docs/deployment/release.md` | S16-16 |
 | Release notes (one committed doc per versioned release) | `docs/release-notes/` | `v0.9.4-rc.1.md` (S16-16) |
 | Release readiness verdict (the final-matrix walk with command/evidence per claim item, evidence labels, the accepted-gaps table, the promotion-path note) | `docs/release-readiness.md` | `docs/release-readiness.md` (S16-18) |
+| Documentation verification checklist (pre-release docs gate: automated rule ids + reproducible manual procedures + recorded clean-environment evidence) | `docs/documentation-checklist.md` | `docs/documentation-checklist.md` (S16-19) |
 | Deployment/upgrade runbook (image update, migration ordering, rollback limitations, forward fixes) | `docs/runbooks/deployment.md` | S15-18 |
 | PostgreSQL operations runbook (status, primary/replica, connections, WAL/backup, events, capacity, scale change, maintenance window, restore drill, troubleshooting) | `docs/runbooks/postgresql-operations.md` | S15-35 |
 | PostgreSQL upgrade runbook (operator upgrade, minor update, major upgrade — pre-backup/extension gate/rehearsal/validation, rollback limits + forward fix) | `docs/runbooks/postgresql-upgrade.md` | S15-35 |
