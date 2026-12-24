@@ -2131,7 +2131,10 @@ The `--self-test` mode plants one synthetic violation per rule under a
 scratch dir (NEVER in the real tree; removed on exit), proves each rule
 detects its planting, then re-asserts the real tree is GREEN — a gate that
 cannot fail is not a gate. In normal mode the same plantings run after the
-real-tree rules (detect-only), so a green run proves both directions.
+real-tree rules (detect-only), so a green run proves both directions. Rules
+1, 2 and 4 additionally assert a non-empty scope (S16-34): zero files
+enumerated by a rule's pathspec fails the gate with exit 1, and `--self-test`
+plants one empty-pathspec probe per rule (empty stdin) to pin that assert.
 
 Exit codes: 0 — all four rules green (normal mode) / every planting detected
 and the real tree green (`--self-test`); 1 — a violation (normal mode prints
