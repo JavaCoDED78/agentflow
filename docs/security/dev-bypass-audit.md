@@ -75,7 +75,7 @@ scripts run against the local compose stack only.
    mechanical part of the audit as four CI rules with a planted-violation
    self-test; wired into `.github/workflows/security.yml` as the
    `dev-bypass-gate` job and documented in `scripts/README.md`
-   («check-dev-bypasses.sh (S16-09)», lines 2074-2137).
+   («check-dev-bypasses.sh (S16-09)», lines 2077-2143).
 
 The audit is a point-in-time grep sweep + classification; the gate pins the
 mechanical part continuously (see «Honest limits»).
@@ -106,7 +106,7 @@ Zero real review markers exist anywhere in the swept scope.
 
 The gate's Rule 1 pins this continuously (word-boundary, case-sensitive pattern
 over tracked files under `apps/`, `infra/`, `scripts/`; inline allowlist
-expected EMPTY — `scripts/check-dev-bypasses.sh:99-107`).
+expected EMPTY — `scripts/check-dev-bypasses.sh:114-122`).
 
 ### 2. Mock auth / test principals / permissive chains — verdict: CLOSED-STRUCTURAL
 
@@ -130,7 +130,7 @@ Zero CORS configuration anywhere in scope.
 | The only `cors` hits repo-side are S3 IAM action names in the credential-scope test: `StorageCredentialsSecurityTest.java:282-283` (`putbucketcors`, `getbucketcors`) | ABSENT-N/A |
 
 The gate's Rule 2 pins `@CrossOrigin` and allowed-origins assignments in both
-`src/main` trees (`scripts/check-dev-bypasses.sh:113-117`).
+`src/main` trees (`scripts/check-dev-bypasses.sh:128-132`).
 
 ### 4. Disabled TLS checks — prod-like verdict: ABSENT-N/A; local findings: LOCAL-ONLY-DOCUMENTED (marked, D4)
 
@@ -264,22 +264,22 @@ it enforces (the `infra/AGENTS.md` marking rule) and the prod-like scope (D1).
 
 | Rule | What it checks | Gate location |
 |---|---|---|
-| 1 — Review markers | word-boundary, case-sensitive `TODO`/`FIXME`/`HACK`/`XXX` over every tracked file under `apps/`, `infra/`, `scripts/` (`git ls-files` scope); inline allowlist expected EMPTY (entry = file + rationale) | `:99-107` (pattern + allowlist), `:151-179` (scan) |
-| 2 — Bypass shapes in production code | over both `src/main` trees: custom trust managers, `HostnameVerifier`, `@CrossOrigin`, allowed-origins assignment, `sslmode=disable`, `verify=false`/`verify_false`, `skip-tls`/`skip_tls`, mock/test/fake principals; comment lines are skipped so javadoc prose cannot trip the patterns | `:109-118` (patterns), `:181-213` (scan) |
-| 3 — Compose credential defaults | every credential-shaped `${VAR:-default}` in `infra/compose/docker-compose.yml` (var matching PASSWORD/SECRET/TOKEN/ACCESS_KEY/PRIVATE_KEY; usernames/db names/ports out of scope; `${VAR:?required}` never matched) must carry a comment containing `local` (case-insensitive) within 14 lines above | `:120-126` (constants), `:215-267` (scan) |
-| 4 — Helm values literals | `infra/helm/**/values*.yaml`: credential-shaped keys carry only name-only references, empties, placeholders or k8s booleans; the known local-default literals never appear as VALUES; complements the full-render scan of `scripts/check-helm-secrets.sh` (S15-09) and never duplicates it | `:128-137` (constants), `:269-331` (scan) |
+| 1 — Review markers | word-boundary, case-sensitive `TODO`/`FIXME`/`HACK`/`XXX` over every tracked file under `apps/`, `infra/`, `scripts/` (`git ls-files` scope); inline allowlist expected EMPTY (entry = file + rationale) | `:114-122` (pattern + allowlist), `:166-200` (scan) |
+| 2 — Bypass shapes in production code | over both `src/main` trees: custom trust managers, `HostnameVerifier`, `@CrossOrigin`, allowed-origins assignment, `sslmode=disable`, `verify=false`/`verify_false`, `skip-tls`/`skip_tls`, mock/test/fake principals; comment lines are skipped so javadoc prose cannot trip the patterns | `:124-133` (patterns), `:202-240` (scan) |
+| 3 — Compose credential defaults | every credential-shaped `${VAR:-default}` in `infra/compose/docker-compose.yml` (var matching PASSWORD/SECRET/TOKEN/ACCESS_KEY/PRIVATE_KEY; usernames/db names/ports out of scope; `${VAR:?required}` never matched) must carry a comment containing `local` (case-insensitive) within 14 lines above | `:135-141` (constants), `:242-294` (scan) |
+| 4 — Helm values literals | `infra/helm/**/values*.yaml`: credential-shaped keys carry only name-only references, empties, placeholders or k8s booleans; the known local-default literals never appear as VALUES; complements the full-render scan of `scripts/check-helm-secrets.sh` (S15-09) and never duplicates it | `:143-152` (constants), `:296-364` (scan) |
 
 **Self-test:** the normal run plants one synthetic violation per rule in a
 scratch dir under the system temp dir (NEVER in the real tree; removed by an
 EXIT trap) and asserts each rule detects it — "a gate that cannot fail is not a
-gate" (`:339-460`). `--self-test` runs the planting proof on its own and then
+gate" (`:372-512`). `--self-test` runs the planting proof on its own and then
 re-asserts the real tree is GREEN.
 
 **Wiring:** the `dev-bypass-gate` job in `.github/workflows/security.yml:744-770`
 (read-only over the checkout; no `${{ github.event.* }}` input reaches a
-run); the operator-facing section is `scripts/README.md:2074-2137`.
+run); the operator-facing section is `scripts/README.md:2077-2143`.
 
-**Exit codes** (gate header `:52-54`): `0` — all rules pass (and the self-test
+**Exit codes** (gate header `:59-61`): `0` — all rules pass (and the self-test
 detects every planting); `1` — a violation, or a self-test expectation failed;
 `2` — a usage error or a missing tool/scope.
 
@@ -388,7 +388,7 @@ configuration or the gate script itself; and before a release gate (the
 S16-18 release-readiness pass consumes this report).
 
 **How allowlist entries are added:** each rule's inline allowlist
-(`RULE1_ALLOWLIST` … `RULE4_ALLOWLIST`, `scripts/check-dev-bypasses.sh:107,118,126,137`)
+(`RULE1_ALLOWLIST` … `RULE4_ALLOWLIST`, `scripts/check-dev-bypasses.sh:122,133,141,152`)
 is EXPECTED EMPTY. An entry is a deliberate decision: file (or var) + a
 rationale comment, reviewed like any contract change. Weakening a pattern to
 make the audit pass is forbidden — the fix is the entry with a rationale, or

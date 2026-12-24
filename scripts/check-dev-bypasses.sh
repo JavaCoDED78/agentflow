@@ -49,8 +49,15 @@
 # is not a gate. `--self-test` runs the planted-violation proof on its own and
 # then re-asserts the real tree is green.
 #
+# Rules 1, 2 and 4 additionally assert a NON-EMPTY SCOPE (S16-34): each scan
+# counts the files its pathspec enumerated - before the self-reference
+# exclusion and the allowlist filter - and zero enumerated files means a
+# broken pathspec silently zeroed the rule, which is a failure (exit 1),
+# never a silent pass. Both self-test modes plant one empty-pathspec probe
+# per rule (empty stdin) and assert the scan reports it, pinning the assert.
+#
 #   Exit 0 — all rules pass (and the self-test detects every planting).
-#            Exit 1 — a violation, or a self-test expectation failed.
+#            Exit 1 — a violation, an empty-scope rule, or a self-test expectation failed.
 #            Exit 2 — a usage error or a missing tool/scope.
 #
 # Usage:
@@ -75,12 +82,20 @@ ROOT_NATIVE="$(cygpath -w "$ROOT" 2>/dev/null || echo "$ROOT")"
 # the gate would be circular. The exclusion is by exact path and nothing else.
 GATE_SELF="scripts/check-dev-bypasses.sh"
 
+#
+# Non-empty scope assertion (S16-34): rules 1/2/4 count the files their
+# pathspec enumerated; zero enumerated files is a failure, never a silent
+# pass. The scans increment these globals; the verdict paths turn a
+# non-zero SCOPE_FAILURES into exit 1.
+SCOPE_FAILURES=0
+SCOPE_EMPTY_RULES=""
+
 log() { printf '  %s\n' "$*"; }
 fail() { printf '  FAIL: %s\n' "$*" >&2; exit 1; }
 die() { echo "ERROR: $*" >&2; exit 2; }
 
 usage() {
-  sed -n '2,62p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,69p' "$0" | sed 's/^# \{0,1\}//'
   exit 0
 }
 
@@ -153,10 +168,11 @@ allowlisted() {
 RULE1_CHECKED=0; RULE1_HITS=0; RULE1_ALLOWLISTED=0
 
 rule1_scan() { # $1 = base dir; NUL-delimited base-relative paths on stdin
-  local base="$1" f hit line
+  local base="$1" f hit line scoped=0
   RULE1_CHECKED=0; RULE1_HITS=0; RULE1_ALLOWLISTED=0
   while IFS= read -r -d '' f; do
     [[ -n "$f" ]] || continue
+    scoped=$((scoped + 1))
     # Self-reference exclusion — see GATE_SELF above (documented, by exact path).
     if [[ "$f" == "$GATE_SELF" ]]; then continue; fi
     if allowlisted RULE1_ALLOWLIST "$f"; then
@@ -171,6 +187,11 @@ rule1_scan() { # $1 = base dir; NUL-delimited base-relative paths on stdin
       printf '  hint: fix or remove the marker, or add an inline allowlist entry with a rationale (the allowlist is expected EMPTY)\n'
     done <<< "$hit"
   done
+  if ((scoped == 0)); then
+    printf 'EMPTY-SCOPE [rule 1] zero files enumerated - the scope pathspec returned nothing (broken pathspec?); refusing to pass silently\n'
+    SCOPE_FAILURES=$((SCOPE_FAILURES + 1))
+    SCOPE_EMPTY_RULES="${SCOPE_EMPTY_RULES:+$SCOPE_EMPTY_RULES }1"
+  fi
   return 0
 }
 
@@ -183,10 +204,11 @@ rule1_over_real_tree() {
 RULE2_CHECKED=0; RULE2_HITS=0; RULE2_ALLOWLISTED=0
 
 rule2_scan() { # $1 = base dir; NUL-delimited base-relative paths on stdin
-  local base="$1" f hit line
+  local base="$1" f hit line scoped=0
   RULE2_CHECKED=0; RULE2_HITS=0; RULE2_ALLOWLISTED=0
   while IFS= read -r -d '' f; do
     [[ -n "$f" ]] || continue
+    scoped=$((scoped + 1))
     if allowlisted RULE2_ALLOWLIST "$f"; then
       RULE2_ALLOWLISTED=$((RULE2_ALLOWLISTED + 1)); continue
     fi
@@ -204,6 +226,11 @@ rule2_scan() { # $1 = base dir; NUL-delimited base-relative paths on stdin
       printf '  hint: remove the bypass shape; permissions and trust decisions belong to the backend (invariant 7)\n'
     done <<< "$hit"
   done
+  if ((scoped == 0)); then
+    printf 'EMPTY-SCOPE [rule 2] zero files enumerated - the scope pathspec returned nothing (broken pathspec?); refusing to pass silently\n'
+    SCOPE_FAILURES=$((SCOPE_FAILURES + 1))
+    SCOPE_EMPTY_RULES="${SCOPE_EMPTY_RULES:+$SCOPE_EMPTY_RULES }2"
+  fi
   return 0
 }
 
@@ -271,11 +298,12 @@ rule3_over_real_tree() { rule3_scan "$ROOT"; }
 RULE4_CHECKED=0; RULE4_HITS=0; RULE4_ALLOWLISTED=0
 
 rule4_scan() { # $1 = base dir; NUL-delimited base-relative paths on stdin
-  local base="$1" f line key val kl t lit i
+  local base="$1" f line key val kl t lit i scoped=0
   local -a lines
   RULE4_CHECKED=0; RULE4_HITS=0; RULE4_ALLOWLISTED=0
   while IFS= read -r -d '' f; do
     [[ -n "$f" ]] || continue
+    scoped=$((scoped + 1))
     if allowlisted RULE4_ALLOWLIST "$f"; then
       RULE4_ALLOWLISTED=$((RULE4_ALLOWLISTED + 1)); continue
     fi
@@ -322,6 +350,11 @@ rule4_scan() { # $1 = base dir; NUL-delimited base-relative paths on stdin
       fi
     done
   done
+  if ((scoped == 0)); then
+    printf 'EMPTY-SCOPE [rule 4] zero files enumerated - the scope pathspec returned nothing (broken pathspec?); refusing to pass silently\n'
+    SCOPE_FAILURES=$((SCOPE_FAILURES + 1))
+    SCOPE_EMPTY_RULES="${SCOPE_EMPTY_RULES:+$SCOPE_EMPTY_RULES }4"
+  fi
   return 0
 }
 
@@ -402,7 +435,7 @@ SELFTEST_FAILED=0
 # dir, assert each rule detects it (RED on the fixture), and (in "full" mode)
 # re-assert the real tree is GREEN. Prints the per-rule result table.
 run_self_test() { # $1 = detect-only | full
-  local mode="$1" fix out
+  local mode="$1" fix out probe_rule
   ensure_scratch
   fix="$SCRATCH_DIR/fixtures"
   rm -rf "$fix"
@@ -441,6 +474,25 @@ run_self_test() { # $1 = detect-only | full
     log "  FAIL: rule 4 did not detect its planted violation"
     SELFTEST_FAILED=1
   fi
+
+  # Empty-pathspec probes (S16-34): each scan fed EMPTY stdin must report
+  # the EMPTY-SCOPE marker - a broken pathspec that silently zeroes a rule is
+  # a failure, and this probe pins the non-empty scope assert. The scans run
+  # in command substitution, so their SCOPE_FAILURES increments stay in the
+  # subshell and never pollute the verdict counters.
+  for probe_rule in 1 2 4; do
+    case "$probe_rule" in
+      1) out="$(rule1_scan "$fix" < /dev/null)" ;;
+      2) out="$(rule2_scan "$fix" < /dev/null)" ;;
+      4) out="$(rule4_scan "$fix" < /dev/null)" ;;
+    esac
+    if grep -qF "EMPTY-SCOPE [rule $probe_rule]" <<< "$out"; then
+      log "  rule $probe_rule: empty-scope probe DETECTED"
+    else
+      log "  FAIL: rule $probe_rule empty-scope probe not detected"
+      SELFTEST_FAILED=1
+    fi
+  done
 
   if [[ "$mode" == "full" ]]; then
     log "self-test: re-asserting the real tree is GREEN"
@@ -482,6 +534,11 @@ if [[ "$MODE" == "selftest" ]]; then
     echo "==> DEV-BYPASS AUDIT GATE: FAIL ($TOTAL_HITS violation(s))" >&2
     exit 1
   fi
+  if ((SCOPE_FAILURES > 0)); then
+    echo
+    echo "==> DEV-BYPASS AUDIT GATE: FAIL (empty scope on rules: $SCOPE_EMPTY_RULES)" >&2
+    exit 1
+  fi
   echo
   echo "==> DEV-BYPASS AUDIT GATE: PASS (self-test + real tree)"
   exit 0
@@ -511,6 +568,12 @@ TOTAL_HITS=$((RULE1_HITS + RULE2_HITS + RULE3_HITS + RULE4_HITS))
 if ((TOTAL_HITS > 0)); then
   echo
   echo "==> DEV-BYPASS AUDIT GATE: FAIL ($TOTAL_HITS violation(s) — fix them or allowlist with a rationale)" >&2
+  exit 1
+fi
+
+if ((SCOPE_FAILURES > 0)); then
+  echo
+  echo "==> DEV-BYPASS AUDIT GATE: FAIL (empty scope on rules: $SCOPE_EMPTY_RULES)" >&2
   exit 1
 fi
 
