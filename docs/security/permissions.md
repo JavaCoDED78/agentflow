@@ -95,11 +95,15 @@ Each rule (`AccessMatrix.EndpointRule`) is an HTTP `method`, an Ant-style
 | `GET`   | `/api/v1/workflows/*`  | `workflow:read`   |
 | `POST`  | `/api/v1/workflows/{workflowId}/versions` | `workflow:write` |
 | `POST`  | `/api/v1/workflows/{workflowId}/versions/{versionId}/activate` | `workflow:activate` |
+| `POST`  | `/api/v1/workflows/*/validate` | `workflow:read` |
 | `POST`  | `/api/v1/runs/*/approvals/*` | `run:approve` |
 | `GET`   | `/api/v1/runs/*` | `run:execute` |
 | `GET`   | `/api/v1/runs/*/steps` | `run:execute` |
 | `GET`   | `/api/v1/runs/*/result` | `run:execute` |
 | `GET`   | `/api/v1/runs/*/approvals` | `run:execute` |
+| `POST`  | `/api/v1/runs` | `run:execute` |
+| `GET`   | `/api/v1/runs/*/attempts` | `run:execute` |
+| `POST`  | `/api/v1/runs/*/cancel` | `run:execute` |
 | `POST`  | `/api/v1/knowledge-bases` | `document:write` |
 | `POST`  | `/api/v1/knowledge-bases/*/documents` | `document:write` |
 | `GET`   | `/api/v1/documents/*` | `document:read` |
@@ -127,6 +131,18 @@ discovery view for the decision endpoint: it carries each approval's public iden
 status, redacted action summary, requester, expiry and decision metadata — never the internal
 columns the decision path guards on (payload fingerprint, idempotency pair, version fence, creator,
 tenant; invariant 8).
+
+S16-35 follow-up (access-matrix completeness): the four previously uncovered endpoints —
+`POST /api/v1/runs`, `GET /api/v1/runs/{runId}/attempts`, `POST /api/v1/runs/{runId}/cancel`
+and `POST /api/v1/workflows/{workflowId}/validate` — now have explicit rules, pinned in
+`AccessMatrixTest` (18 tests) and `SecurityFilterChainTest` (37 tests) and guarded by the
+completeness guard (`scripts/check-access-matrix.sh`, wired into `.github/workflows/security.yml`
+per D2=1/D3=1 — both directions, empty exception allowlist). The three run endpoints reuse the
+catalogue's `run:execute` (the "create runs … and cancel" grant); no new permission is
+introduced. `validate` is gated by `workflow:read` under D1=1: it is a read-only preview
+(`GraphValidationService` writes nothing — no write, no audit), so it takes the same read
+capability as listing and reading definitions. Cross-tenant masking stays at the application
+layer (invariant 1) — the matrix gates the capability, never the tenant.
 
 The chain applies the matrix by iterating its rules and gating each action on its
 own permission (`authorize.requestMatchers(method, pattern).hasAuthority(requiredPermission.id())`),
