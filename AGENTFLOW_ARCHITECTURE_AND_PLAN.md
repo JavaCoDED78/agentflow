@@ -2745,6 +2745,18 @@ agentflow/
 Результат: AccessMatrix, тесты, docs/security/permissions.md.
 Приёмка: каждый endpoint инвентаря имеет явное правило AccessMatrix или зафиксированное исключение; guard падает в CI на unmapped endpoint.
 
+### S16-36 — Contracts documentation accuracy: the CI-claim wording and the envelope field-list wording (P2)
+Контекст: зарегистрировано по итогам S16-19 (2026-12-24): (1) `contracts/AGENTS.md:20` и `contracts/events/README.md:41-42` утверждают, что валидация fixture'ов выполняется «в CI», но единственный CI-workflow (`security.yml`) не содержит Gradle-джобы — утверждение верно только для локального pre-PR тира (Gradle-тест `EventContractTest`); (2) `contracts/AGENTS.md:16` перечисляет все 10 полей envelope как «contains», тогда как `envelope-v1.json` требует 9 (`causationId` — optional; schema + `contracts/events/README.md:20-21`).
+Действия: выбрать disposition — либо добавить CI Gradle-джобу для contracts-тира, либо исправить формулировки в `contracts/AGENTS.md` + `contracts/events/README.md` (agent-instruction файлы — правка формулировок требует явной команды пользователя).
+Результат: документация contracts соответствует реальности; disposition зафиксирован (новый CI-джоб или исправленная формулировка).
+Приёмка: каждое утверждение в документации contracts ре-derivable из конфигурации CI/схем; если добавлен CI-джоб — workflow проходит actionlint и зелёный на push.
+
+### S16-37 — ADR register status-row fix (ADR-012) and the .gitignore __pycache__ entry (P2)
+Контекст: зарегистрировано по итогам ревью S16-19 (2026-12-24): (1) строка реестра `docs/adr/README.md:30` для ADR-012 стоит в статусе `Accepted`, тогда как заголовок файла `ADR-012-local-tenant-default-bypass.md:3` — `Status: Superseded by ADR-026 (2026-11-29)`: пропущен шаг 3 конвенции `docs/adr/README.md:108-118` (в реестре статус → `Superseded` + `→ ADR-026` в ячейку заголовка); шаги 1–2 конвенции выполнены (у ADR-026 есть `Supersedes: ADR-012` на :7, маркер superseded стоит у ADR-012). Предмет security-adjacent — ADR-012 описывает tenant-isolation bypass (local-skeleton default `agentflow.local.tenant-id` / `agentflow.local.actor`), а изоляция арендаторов — инвариант №1: читающий только реестр может принять bypass за актуально утверждённую практику вместо bounded-решения по ADR-026. (2) В `.gitignore` (59 строк) нет записей `__pycache__/` / `*.pyc`: при импорте python-модулей (не запуске как скрипт) CPython оставляет `__pycache__/` рядом с исходниками — untracked residue в `git status` и риск утащить `.pyc` в индекс через `git add -A`. Гейт S16-19 residue не производит (`check-docs.sh:157` вызывает `check-links.py` как скрипт).
+Действия: привести строку реестра ADR-012 к конвенции (статус `Superseded` + `→ ADR-026` в title cell); добавить в `.gitignore` `__pycache__/` и `*.pyc`. Изменения тривиальные, но лежат вне allowlist S16-19 (дисциплина «один PR — одна проблема») — поэтому отдельная задача.
+Результат: реестр ADR согласован с файлами-носителями; python-артефакты не создают untracked-шума.
+Приёмка: статус ADR-012 в реестре = `Superseded` с `→ ADR-026`; ручная проверка «status-column currency» (`docs/documentation-checklist.md` §3) не имеет известных хитов; `git check-ignore` на тестовом пути `__pycache__` exit 0.
+
 **Release gate Sprint 16:** другой разработчик запускает проект с чистого состояния, воспроизводит сценарий, проверяет security/recovery и видит end-to-end trace.
 
 ---

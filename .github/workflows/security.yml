@@ -790,6 +790,35 @@ jobs:
         # See scripts/check-access-matrix.sh.
         run: bash scripts/check-access-matrix.sh
 
+  docs-gate:
+    # No ${{ github.event.* }} input anywhere in this job — nothing untrusted
+    # reaches a run: step. The gate is read-only over the checkout (bash +
+    # python3 stdlib + git; no Gradle, no network). fetch-depth: 0 because
+    # the CHANGELOG tag cross-check (R5) needs the local git tags, which the
+    # sibling jobs' default shallow fetch does not carry.
+    name: documentation verification gate (S16-19)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Documentation verification gate
+        # The S16-19 documentation gate: (R1) relative markdown links and
+        # heading-slug fragments resolve tree-wide — inline code spans
+        # skipped, the docs/superpowers/plans/ template-quote class exempt
+        # (living plan records quote template shapes by design); (R2)
+        # fenced code blocks balanced; (R3) mermaid block types within the
+        # docs/AGENTS.md allowlist; (R5) CHANGELOG structure + every local
+        # git tag has a version section; (R6/R7) contract JSON parses,
+        # schema-example pairs complete, event catalog 8/8/8 consistent;
+        # (R8) every ADR registered in docs/adr/README.md; (R9) every alert
+        # runbook_url target exists. Every rule asserts its own non-empty
+        # scope — a silently zeroed pathspec fails nothing. The gate's
+        # --self-test mode plants one violation per rule in a scratch dir
+        # outside the tree and proves the gate fails on it — a gate that
+        # cannot fail is not a gate. See scripts/check-docs.sh.
+        run: bash scripts/check-docs.sh
+
   dependency-scan:
     name: dependency vuln scan (trivy fs)
     runs-on: ubuntu-latest
