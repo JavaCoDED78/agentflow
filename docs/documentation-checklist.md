@@ -97,7 +97,7 @@ Per `docs/AGENTS.md:33` (*"A superseded ADR is not deleted — it gets a link to
 
 ### Manual — status-column currency
 
-Compare each register row's Status against the ADR file's own `**Status:**` header; they must agree. Re-derived as of 2026-12-24 this check has one known hit: the ADR-012 register row (`docs/adr/README.md:30`) still reads `Accepted` while the ADR file header (`docs/adr/ADR-012-local-tenant-default-bypass.md:3`) reads `Superseded by ADR-026` — a pre-existing inconsistency outside S16-19's allowlist, recorded here so the check has a concrete baseline — registered as follow-up S16-37 (root plan, after S16-36).
+Compare each register row's Status against the ADR file's own status header — the `- **Status:**` bullet or the YAML-frontmatter `status:` key (ADR-009 and ADR-014 carry the frontmatter shape; the status VALUE is what must agree) — they must agree. Re-derived as of 2026-12-25 (S16-37) this check has no known hits: the ADR-012 register row (`docs/adr/README.md:30`) now reads `Superseded` with `→ ADR-026` in the title cell, matching the ADR file header (`docs/adr/ADR-012-local-tenant-default-bypass.md:3`); the 2026-12-24 re-derivation's single known hit (the same row, then `Accepted`) is resolved by S16-37.
 
 ---
 
