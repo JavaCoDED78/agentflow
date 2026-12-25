@@ -98,7 +98,7 @@ Established in code — the module's root package is its public API; sub-package
 8. **Secrets** — not in Git, build args, logs, metrics, traces, Kafka, prompts or Actuator. `.env` stays out of the repository.
 9. **Metrics:** no `tenantId`, `userId`, `runId`, `documentId` or prompt in labels. Identifiers live only in traces/logs.
 10. **Data:** forward-only migrations (never edit an applied one); `timestamptz`; UUID; money is `NUMERIC`/Decimal, not float; time and randomness via injectable `Clock`/source; large payloads go to Garage, the DB keeps ref + checksum.
-11. **API:** `/api/v1` prefix, OpenAPI in CI, RFC 9457 errors, pagination with a max size, `Idempotency-Key` for create-run / upload-finalize / approval, `202` for starting a workflow, tenant never from body.
+11. **API:** `/api/v1` prefix, OpenAPI contract checked by the local `check` gate (CI verifies its shape), RFC 9457 errors, pagination with a max size, `Idempotency-Key` for create-run / upload-finalize / approval, `202` for starting a workflow, tenant never from body.
 12. **Errors** are classified by the error taxonomy; retry only for transient ones. Do not add retries/timeouts blindly.
 13. **Immutability:** an activated workflow version, an active agent profile version and a published event contract never change — only a new version.
 
