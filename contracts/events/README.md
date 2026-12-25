@@ -38,8 +38,10 @@ wrong `schemaVersion`, and a non-object payload are all rejected.
 
 ## Envelope contract tests (S06-13)
 
-Producer fixtures validate against the committed schema in CI; a breaking schema change fails
-`./gradlew check`. The `EventContractTest` suite loads
+Producer fixtures validate against the committed schema in the local pre-PR tier
+(`./gradlew check`); a breaking schema change fails that gate. CI checks structural
+integrity only (the `docs-gate` job runs `scripts/check-docs.sh`, rules R6/R7). The
+`EventContractTest` suite loads
 [`envelope-v1.json`](json-schema/envelope-v1.json) (draft 2020-12) once and asserts, against the
 canonical producer fixture [`envelope-v1.example.json`](json-schema/envelope-v1.example.json) and
 mutated variants:

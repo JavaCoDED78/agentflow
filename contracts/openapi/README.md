@@ -1,8 +1,9 @@
 # `contracts/openapi/` — HTTP API contract
 
 OpenAPI specification for the REST API (`/api/v1`). The spec is generated
-deterministically and checked in CI; breaking changes require an explicit
-baseline update.
+deterministically and checked by a local gate (`./gradlew check` runs
+`OpenApiContractCheckTest`); CI verifies its shape only (the `docs-gate` job runs
+`scripts/check-docs.sh` R6). Breaking changes require an explicit baseline update.
 
 ## Generation
 

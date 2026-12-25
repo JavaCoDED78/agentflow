@@ -360,7 +360,7 @@ The `/api/v1` REST API is documented in full in
 [`docs/architecture/api-conventions.md`](docs/architecture/api-conventions.md):
 endpoints, pagination, RFC 9457 Problem Details, optimistic locking, the
 tenant-scoped lookup policy and the procedure for changing the contract. The
-machine-readable contract is generated deterministically and checked in CI — see
+machine-readable contract is generated deterministically and checked by the local `check` gate (CI verifies its shape) — see
 [`contracts/openapi/README.md`](contracts/openapi/README.md).
 
 ## Observability
