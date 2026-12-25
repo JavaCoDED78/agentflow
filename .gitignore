@@ -57,3 +57,8 @@ docs/load-tests/results/
 
 # ---- Plan-execution workspace (SDD ledger/briefs scratch) ----
 .superpowers/
+
+# ---- Python artifacts ----
+# Bytecode caches from the python scripts and the check-links slugger recipe.
+__pycache__/
+*.pyc
